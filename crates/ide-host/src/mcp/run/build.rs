@@ -63,7 +63,8 @@ pub async fn build_once(
     });
     // One call may build several targets: none clears what another reported.
     let clear = target.is_none().then(Vec::new);
-    let build = crate::ops::build::run_menu_build(&host, call.window(), kind, target, None, request, clear, channel);
+    let build =
+        crate::ops::build::run_menu_build(&host, call.window(), kind, target, None, false, request, clear, channel);
     tokio::pin!(build);
     let remaining = deadline.saturating_duration_since(Instant::now());
     tokio::select! {
@@ -87,7 +88,7 @@ pub fn build_project() -> Tool {
         "Triggers building of the project or specified files, waits for completion, and returns build errors.
 For fast per-file diagnostics after edits without a confirmation prompt, prefer `check_files`; use `build_project`
 when you need a full module or project compilation and detailed compiler errors and warnings.
-In OpenIDEA the project's build system builds it (Maven, Gradle, Cargo, Go or TypeScript); with `filesToRebuild`, the \
+In OpenIDEA the project's build system builds it (Maven, Gradle, Cargo, Go, TypeScript or Unreal Engine); with `filesToRebuild`, the \
 modules containing those files. Asks the user first for every call. Problems have the project-relative \
 `file` and 1-based `line` / `column`; at most 300 problems are listed, and `isSuccess` is false whenever one of them \
 is an ERROR. On timeout (0 times out at once) the build is stopped.",
@@ -165,6 +166,10 @@ is an ERROR. On timeout (0 times out at once) the build is stopped.",
             let mut result = Map::new();
             result.insert("isSuccess".into(), is_success(timed_out, &results).into());
             result.insert("problems".into(), problems.into());
+            if let Some(changes) = results.iter().find_map(|r| r.engine_changes.as_ref()) {
+                // Only the user allows these, in the IDE.
+                result.insert("engineChanges".into(), serde_json::to_value(changes).unwrap_or_default());
+            }
             if timed_out {
                 result.insert("timedOut".into(), true.into());
             }
@@ -205,6 +210,7 @@ mod tests {
             warnings: 0,
             duration_ms: 0.0,
             output_dirs: Vec::new(),
+            engine_changes: None,
             messages: severities
                 .iter()
                 .map(|s| BuildMessage { severity: *s, text: "m".into(), path: None, range: None, code: None })

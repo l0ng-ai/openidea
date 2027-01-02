@@ -1,4 +1,4 @@
-//! Desktop glue for the built-in loopback HTTP server's `/api/file/<path>:<line>` endpoint.
+//! Desktop glue for file and link requests from the built-in loopback server.
 
 use crate::events::TauriSink;
 use crate::state::{AppState, Host};
@@ -15,20 +15,28 @@ use std::time::Duration;
 use tauri::{AppHandle, Manager};
 use tokio::sync::oneshot;
 
+mod url;
+
+/// In the local data folder, readable by this user only: the port and the token of this run, for
+/// programs that open files without a confirmation.
+const ACCESS_FILE: &str = "built-in-server.json";
+
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Process-wide coordinator for the built-in server's `/api/file` endpoint and its pending
 /// frontend confirmation prompts.
 #[derive(Clone, Default)]
 pub struct BuiltInServer {
+    pub(crate) urls: url::Requests,
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<bool>>>>,
     next_id: Arc<AtomicU64>,
+    applying: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl BuiltInServer {
-    /// Starts or reconfigures [`Host::web`] on `preferred_port` (falling back to consecutive ports)
-    /// and attaches the desktop `/api/file` handler.
-    pub fn apply(&self, app: AppHandle, host: Arc<Host>, preferred_port: u16) {
+    /// Brings [`Host::web`] in line with the settings: stopped, or listening on the configured
+    /// port (falling back to consecutive ports) with the desktop `/api/file` handler.
+    pub fn apply(&self, app: AppHandle, host: Arc<Host>) {
         let handler = Arc::new(DesktopFileApiHandler {
             app,
             host: host.clone(),
@@ -36,9 +44,35 @@ impl BuiltInServer {
             next_id: self.next_id.clone(),
         });
         let runtime_host = host.clone();
+        let applying = self.applying.clone();
         host.runtime.spawn(async move {
-            if let Err(error) = runtime_host.web.start_file_api(preferred_port, handler).await {
-                tracing::warn!(port = preferred_port, %error, "could not start built-in web server");
+            // Read under the lock, so the last of several quick changes is the one that stays.
+            let _applying = applying.lock().await;
+            let host = runtime_host;
+            let (enabled, port) = host
+                .global_settings
+                .read_effective(|s| (s.debugger.built_in_server_enabled, s.debugger.built_in_server_port));
+            let access = host.local_data_dir.join(ACCESS_FILE);
+            if !enabled {
+                host.web.stop_file_api().await;
+                let _ = tokio::fs::remove_file(&access).await;
+                return;
+            }
+            let port = match host.web.start_file_api(port, handler).await {
+                Ok(port) => port,
+                Err(error) => {
+                    tracing::warn!(port, %error, "could not start built-in web server");
+                    return;
+                }
+            };
+            let token = host.web.file_api_token().await;
+            let written = ide_host::ops::blocking(move || {
+                let access = serde_json::json!({ "port": port, "token": token }).to_string();
+                std::fs::create_dir_all(&host.local_data_dir)?;
+                Ok(ide_core::private_temp::write_private(&host.local_data_dir.join(ACCESS_FILE), access.as_bytes())?)
+            });
+            if let Err(error) = written.await {
+                tracing::warn!(%error, "could not write the built-in web server's access file");
             }
         });
     }
@@ -102,6 +136,11 @@ impl FileApiHandler for DesktopFileApiHandler {
                 }
             }
         })
+    }
+
+    fn offer_url(&self, url: tauri::Url) -> Pin<Box<dyn Future<Output = ide_web::file_api::UrlOutcome> + Send>> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        Box::pin(url::offer(self.app.clone(), id, url))
     }
 
     fn open_file(&self, project_root: PathBuf, file: PathBuf, line: Option<u32>, column: Option<u32>) -> IdeResult<()> {

@@ -601,6 +601,7 @@ describe("string clipboard", () => {
     ["TSX", "typescriptreact", "\\u{1f600}\\x21", "😀!"],
     ["Python", "python", "\\U0001f600\\x21\\141", "😀!a"],
     ["Rust", "rust", "\\u{1f600}\\x21", "😀!"],
+    ["Rust", "rust", "\\u{01_f6_00} \\u{0000041}", "😀 \\u{0000041}"],
     ["Go", "go", "\\U0001f600\\x21\\141", "😀!a"],
     ["JavaScript", "javascript", "\\u{bad_name}\\xZZ", "\\u{bad_name}\\xZZ"],
     ["Rust", "rust", "\\xFF\\u{d800}", "\\xFF\\u{d800}"],

@@ -29,7 +29,7 @@ export interface MergeChange {
   /** Where the change is in the left and the right version, for the side panes. */
   leftRange: readonly [number, number];
   rightRange: readonly [number, number];
-  /** The word-level merge of a conflict whose sides changed different words. */
+  /** The word-level merge of a conflict whose sides changed different words (see `TextChange.auto`). */
   auto: string | null;
   /** The sides that were accepted or ignored. */
   done: { readonly left: boolean; readonly right: boolean };
@@ -60,31 +60,51 @@ const setChange = StateEffect.define<Placed>({
   }),
 });
 
+/**
+ * Changes can touch: a line one side inserted, then lines whose indentation it changed. An edit
+ * where they meet maps into both. It belongs to the later one, whose first line it starts, unless
+ * the transaction `placed` them.
+ */
+function keepApart(changes: MergeChange[], placed: ReadonlySet<number>): MergeChange[] {
+  let end = 0;
+  changes.forEach((c, i) => {
+    if (placed.has(i)) end = c.to;
+    else if (c.from < end) changes[i] = { ...c, from: end, to: Math.max(c.to, end) };
+  });
+  let start = Infinity;
+  for (let i = changes.length - 1; i >= 0; i--) {
+    const c = changes[i]!;
+    if (!placed.has(i) && c.to > start) changes[i] = { ...c, from: Math.min(c.from, start), to: start };
+    start = changes[i]!.from;
+  }
+  return changes;
+}
+
 /** The changes of the merge, in document order. Typing at the edge of a change stays inside it. */
 export const mergeField = StateField.define<readonly MergeChange[]>({
   create: () => [],
   update(value, tr) {
-    let next = tr.docChanged
-      ? value.map((c) => ({ ...c, from: tr.changes.mapPos(c.from, -1), to: tr.changes.mapPos(c.to, 1) }))
-      : value;
-    for (const e of tr.effects) {
-      if (!e.is(setChange)) continue;
-      if (next === value) next = [...value];
-      (next as MergeChange[])[e.value.index] = e.value.change;
-    }
-    return next;
+    const placed = tr.effects.filter((e) => e.is(setChange)).map((e) => e.value);
+    if (!tr.docChanged && !placed.length) return value;
+    const next = value.map((c) => ({ ...c, from: tr.changes.mapPos(c.from, -1), to: tr.changes.mapPos(c.to, 1) }));
+    for (const { index, change } of placed) next[index] = change;
+    return keepApart(next, new Set(placed.map((p) => p.index)));
   },
 });
 
 /**
  * Undo and redo of the editor's history bring back the text only; this brings back the
- * state of the changes with it, so an undone resolution can be made again.
+ * state of the changes with it, so an undone resolution can be made again. An edit's own
+ * changes come back where they were: text put back where two of them touch could be of either.
  */
 export const mergeHistory = invertedEffects.of((tr) => {
   const before = tr.startState.field(mergeField);
-  return tr.effects
-    .filter((e) => e.is(setChange))
-    .map((e) => setChange.of({ index: e.value.index, change: before[e.value.index]! }));
+  const placed = new Set(tr.effects.flatMap((e) => (e.is(setChange) ? [e.value.index] : [])));
+  return before.flatMap((change, index) =>
+    placed.has(index) || (tr.docChanged && tr.changes.touchesRange(change.from, change.to))
+      ? [setChange.of({ index, change })]
+      : [],
+  );
 });
 
 /** The result's starting text, the base, and the changes waiting in it. */
@@ -146,18 +166,20 @@ interface Plan {
 /** The transaction applying `plans`, or null when there is nothing to do. */
 function commit(state: EditorState, plans: readonly Plan[], userEvent: string): TransactionSpec | null {
   if (!plans.length) return null;
-  const changes = ChangeSet.of(
-    plans.flatMap((p) => (p.edit ? [p.edit] : [])),
-    state.doc.length,
-  );
+  const ordered = [...plans].sort((a, b) => a.index - b.index);
+  // Mapping would put the text of a touching change into this one.
+  let shift = 0;
+  const effects = ordered.map(({ index, next, edit }) => {
+    const from = next.from + shift;
+    if (edit) shift += edit.insert.length - (edit.to - edit.from);
+    return setChange.of({ index, change: { ...next, from, to: next.to + shift } });
+  });
   return {
-    changes,
-    effects: plans.map((p) =>
-      setChange.of({
-        index: p.index,
-        change: { ...p.next, from: changes.mapPos(p.next.from, -1), to: changes.mapPos(p.next.to, 1) },
-      }),
+    changes: ChangeSet.of(
+      ordered.flatMap((p) => (p.edit ? [p.edit] : [])),
+      state.doc.length,
     ),
+    effects,
     userEvent,
   };
 }
@@ -209,8 +231,8 @@ export function canResolveAutomatically(doc: Text, c: MergeChange, side: MergeSi
 function resolveAutomatically(doc: Text, c: MergeChange, index: number, side: MergeSide | "base"): Plan | null {
   if (!canResolveAutomatically(doc, c, side)) return null;
   if (isConflict(c)) return { index, next: settled(c), edit: replace(c, c.auto!) };
-  const from = side === "base" ? (changesSide(c, "left") ? "left" : "right") : side;
-  return { index, next: settled(c), edit: replace(c, textOf(c, from)) };
+  const text = side === "base" ? (c.auto ?? textOf(c, changesSide(c, "left") ? "left" : "right")) : textOf(c, side);
+  return { index, next: settled(c), edit: replace(c, text) };
 }
 
 /** What the user can do with the changes in the merge editor. */

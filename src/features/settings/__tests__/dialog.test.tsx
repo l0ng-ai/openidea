@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { DEFAULT_SSH_CONFIG } from "@/platform/remoteSettings";
 import { commands, type Settings } from "@/platform/ipc";
+import * as sound from "@/platform/sound";
 
 const settingsSet = vi.fn();
 const settingsGet = vi.fn();
@@ -88,6 +89,64 @@ async function openDialog(page?: string) {
 }
 
 describe("Settings dialog", () => {
+  it("previews the staged terminal bell volume and only saves it on Apply", async () => {
+    const play = vi.spyOn(sound, "playTerminalBell").mockImplementation(() => {});
+    try {
+      const dialog = within(await openDialog("tools.terminal"));
+      fireEvent.change(dialog.getByRole("slider", { name: "Bell volume" }), { target: { value: "75" } });
+      fireEvent.click(dialog.getByRole("button", { name: "Preview bell" }));
+      expect(play).toHaveBeenCalledExactlyOnceWith(75);
+      expect(settingsSet).not.toHaveBeenCalled();
+      await act(async () => fireEvent.click(dialog.getByRole("button", { name: "Apply" })));
+      expect(settingsSet).toHaveBeenCalledExactlyOnceWith("global", "terminal.bellVolume", "75");
+    } finally {
+      play.mockRestore();
+    }
+  });
+
+  it("previews the staged notification volume and only saves it on Apply", async () => {
+    const play = vi.spyOn(sound, "playSound").mockImplementation(() => {});
+    try {
+      const dialog = within(await openDialog("notifications"));
+      const slider = dialog.getByRole("slider", { name: "Notification volume" });
+      expect(slider).toHaveValue("50");
+      // Play sound stays off: the volume can still be adjusted and previewed.
+      expect(dialog.getByRole("checkbox", { name: "Play sound" })).not.toBeChecked();
+      fireEvent.change(slider, { target: { value: "75" } });
+      fireEvent.click(dialog.getByRole("button", { name: "Preview notification sound" }));
+      expect(play).toHaveBeenCalledExactlyOnceWith("chime", 75);
+      fireEvent.change(slider, { target: { value: "0" } });
+      expect(dialog.getByRole("button", { name: "Preview notification sound" })).toBeDisabled();
+      expect(settingsSet).not.toHaveBeenCalled();
+      fireEvent.change(slider, { target: { value: "75" } });
+      await act(async () => fireEvent.click(dialog.getByRole("button", { name: "Apply" })));
+      expect(settingsSet).toHaveBeenCalledExactlyOnceWith("global", "notifications.volume", "75");
+    } finally {
+      play.mockRestore();
+    }
+  });
+
+  it("links from Notifications to the separate audible bell in Tools › Terminal", async () => {
+    const dialog = await openDialog("notifications");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Audible bell in Tools › Terminal" }));
+    expect(useSettingsDialog.getState().pageId).toBe("tools.terminal");
+    expect(useSettingsDialog.getState().query).toBe("Audible bell");
+  });
+
+  it("previews an agent tone at the draft notification volume", async () => {
+    const play = vi.spyOn(sound, "playSound").mockImplementation(() => {});
+    try {
+      const dialog = within(await openDialog("notifications"));
+      fireEvent.change(dialog.getByRole("slider", { name: "Notification volume" }), { target: { value: "60" } });
+      fireEvent.click(dialog.getByRole("button", { name: "Sound when an agent finishes" }));
+      fireEvent.click(screen.getByRole("option", { name: "Chime" }));
+      expect(play).toHaveBeenCalledExactlyOnceWith("chime", 60);
+      expect(settingsSet).not.toHaveBeenCalled();
+    } finally {
+      play.mockRestore();
+    }
+  });
+
   it("keeps automatic run configuration detection on by default and stages the global switch", async () => {
     const dialog = await openDialog("build.run");
     const toggle = within(dialog).getByRole("checkbox", { name: "Automatically detect run configurations" });

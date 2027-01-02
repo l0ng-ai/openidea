@@ -1583,6 +1583,7 @@ mod tests {
                     DYNAMIC_ANDROID_BUILD,
                     DYNAMIC_XCODE_BUILD,
                     DYNAMIC_CMAKE_BUILD,
+                    DYNAMIC_UNREAL_BUILD,
                     DYNAMIC_PLUGIN_TOOLS,
                     DYNAMIC_LAYOUTS
                 ],

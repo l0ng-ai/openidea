@@ -226,8 +226,11 @@ struct Turn {
     start: Arc<worktree::TurnStart>,
     dir: PathBuf,
     enabled: bool,
-    /// Its prompt is not sent yet: what changes meanwhile is not its agent's.
+    /// Its prompt is not sent yet: of what changes meanwhile, only its subagents' edits are its
+    /// agent's.
     starting: bool,
+    /// The turn has ended and subagents of it work on: only their edits are its agent's.
+    over: bool,
     seen: BTreeMap<PathBuf, String>,
     ignored_changed: bool,
     /// Which turn started later: its record of the files is the newer one.
@@ -263,8 +266,9 @@ impl Turn {
         let rules =
             at.iter().flat_map(|at| &at.repos).map(|repo| (repo.root().to_owned(), ignore_rules(repo))).collect();
         let index = BTreeMap::new();
-        let (starting, seen, ignored_changed) = (false, BTreeMap::new(), false);
-        Self { task, start, dir, enabled, starting, seen, ignored_changed, order, at, rules, index }
+        let (starting, over, ignored_changed) = (false, false, false);
+        let seen = BTreeMap::new();
+        Self { task, start, dir, enabled, starting, over, seen, ignored_changed, order, at, rules, index }
     }
 
     /// Whether what changes now may be its agent's on review.
@@ -480,6 +484,10 @@ fn read(path: &Path) -> Option<String> {
     (!loaded.binary && !loaded.too_large).then(|| loaded.text.replace("\r\n", "\n"))
 }
 
+fn modified(path: &Path) -> Option<f64> {
+    std::fs::metadata(path).ok().map(|m| ide_vfs::mtime_ms(&m))
+}
+
 impl Shared {
     /// The user's "Review edits in the editor".
     pub(super) fn review_option(&self) -> bool {
@@ -586,10 +594,10 @@ impl State {
         (self.revision, self.mid_turn(), self.heads.clone(), self.unsaved.len())
     }
 
-    /// A background command alone does not count: what changes while only it runs is taken
-    /// for the user's.
+    /// A background command or subagent alone does not count: should the IDE die while only it
+    /// runs, what changed by the next start is taken for the user's.
     fn mid_turn(&self) -> bool {
-        self.turns.values().any(Turn::reviewed)
+        self.turns.values().any(|turn| turn.reviewed() && !turn.over)
     }
 
     /// An undone change may have come back to a file nothing else is watched in.
@@ -797,6 +805,15 @@ impl State {
 
         for (id, turn) in &self.turns {
             let Some(task) = turn.task.upgrade() else { continue };
+            if turn.starting || turn.over {
+                if task.subagent_wrote(path, modified) {
+                    if turn.starting && turn.enabled {
+                        return Some(Author::Agent);
+                    }
+                    reported.push(id);
+                }
+                continue;
+            }
             let (cwd, _, _) = task.last_turn();
             if task.reported_turn_files(&cwd, &cwd).iter().any(|rel| cwd.join(rel) == path) {
                 reported.push(id);
@@ -810,6 +827,8 @@ impl State {
             likely |= windows.zip(modified).is_none_or(|(w, m)| !w.written_by_others(m, crate::now_ms()));
         }
         let on = if let [id] = reported.as_slice() { enabled.contains(*id) } else { !enabled.is_empty() };
+        // Another task's command says nothing of a turn that is over.
+        likely &= tool || enabled.iter().any(|id| self.turns.get(id).is_none_or(|turn| !turn.over));
         if !on {
             Some(Author::Other)
         } else if likely || !reported.is_empty() {
@@ -856,9 +875,7 @@ impl State {
             Origin::AgentTool | Origin::Ide | Origin::Closed => {}
         }
         let enabled = self.turns.iter().filter(|(_, t)| t.reviewed()).map(|(id, _)| id.clone()).collect();
-        let modified = (edit.origin == Origin::Disk)
-            .then(|| std::fs::metadata(&edit.path).ok().map(|m| ide_vfs::mtime_ms(&m)))
-            .flatten();
+        let modified = (edit.origin == Origin::Disk).then(|| modified(&edit.path)).flatten();
         let author = if matches!(edit.origin, Origin::Disk | Origin::AgentTool) {
             self.attribute(&edit.path, &enabled, edit.origin == Origin::AgentTool, modified)
         } else {
@@ -909,8 +926,7 @@ impl State {
             Some((text, Some(author))) if text == edit.after => author,
             _ => {
                 let enabled = self.turns.iter().filter(|(_, t)| t.reviewed()).map(|(id, _)| id.clone()).collect();
-                let modified = std::fs::metadata(&edit.path).ok().map(|m| ide_vfs::mtime_ms(&m));
-                self.attribute(&edit.path, &enabled, false, modified).unwrap_or(Author::Other)
+                self.attribute(&edit.path, &enabled, false, modified(&edit.path)).unwrap_or(Author::Other)
             }
         };
         self.change(edit.path, Some(&unsaved.disk), edit.after, author);
@@ -920,8 +936,7 @@ impl State {
     /// the user chooses a version.
     fn written_under(&mut self, path: &Path) {
         let enabled = self.turns.iter().filter(|(_, t)| t.reviewed()).map(|(id, _)| id.clone()).collect();
-        let modified = std::fs::metadata(path).ok().map(|m| ide_vfs::mtime_ms(&m));
-        let author = self.attribute(path, &enabled, false, modified);
+        let author = self.attribute(path, &enabled, false, modified(path));
         let Some(unsaved) = self.unsaved.get_mut(path) else { return };
         let Some(text) = read(path) else { return };
         if text == unsaved.disk {
@@ -1419,7 +1434,7 @@ impl State {
     /// Whether no other turn is on review. Beside one, what changed is its agent's: a second
     /// look at the checkout would take for seen what that agent wrote since the first.
     fn alone(&self, id: &str) -> bool {
-        !self.turns.iter().any(|(other, turn)| other != id && turn.reviewed())
+        !self.turns.iter().any(|(other, turn)| other != id && turn.reviewed() && !turn.over)
     }
 
     /// The checkpoint is taken while the session starts, the prompt sent later: whatever
@@ -1429,9 +1444,15 @@ impl State {
             return;
         }
         let Some(at) = self.turns.get(id).and_then(|turn| turn.at.clone()) else { return };
+        let over = self.turns.iter().filter(|(other, turn)| *other == id || turn.over);
+        let tasks: Vec<_> = over.filter_map(|(_, turn)| turn.task.upgrade()).collect();
         let mut gone = Vec::new();
         for rel in changed {
             let path = at.base.join(&rel);
+            // By a subagent that works on since an earlier turn: still to be taken in.
+            if tasks.iter().any(|task| task.subagent_wrote(&path, modified(&path))) {
+                continue;
+            }
             if let Some(text) = read(&path) {
                 if let Ok(bytes) = std::fs::read(&path) {
                     self.vouch(&path, &bytes);
@@ -1779,20 +1800,27 @@ impl Shared {
         *self.review.store.lock() = Some(store);
     }
 
-    fn reconcile(self: &Arc<Self>, paths: &[PathBuf], full: bool, action: impl FnOnce(&mut State)) {
+    fn reconcile(
+        self: &Arc<Self>,
+        paths: &[PathBuf],
+        full: bool,
+        action: impl FnOnce(&mut State),
+    ) -> Option<worktree::TurnEndSnapshot> {
         if !crate::git_enabled(self) || !self.review_trusted() {
-            return;
+            return None;
         }
         let root = &self.paths.project_root;
         let known = crate::known_repos(self, root);
         let git = self.git_executable.read().as_ref().and_then(|hook| hook());
         ide_vcs::with_git_executable(git.as_deref(), || {
             worktree::with_known_repos(known, || {
-                let Ok(Some(at)) = worktree::TurnRepos::of(root) else { return };
+                let Ok(Some(at)) = worktree::TurnRepos::of(root) else { return None };
                 let checkout = ide_core::canonicalize(&at.base).unwrap_or_else(|_| at.base.clone());
                 self.review.state.lock().checkout = Some(checkout);
+                let mut shared_end = None;
                 let scan = (full || !paths.is_empty()).then(|| {
-                    let changed = self.review_changes(&at, paths, full);
+                    let (changed, captured_end) = self.review_changes(&at, paths, full);
+                    shared_end = captured_end;
                     Scan { at: &at, paths, full, changed }
                 });
                 let heads = at.repos.iter().map(|repo| (repo.as_ref(), None)).collect();
@@ -1800,6 +1828,11 @@ impl Shared {
                     // The turn that ends here is the one whose cards name the files.
                     state.confirm_reported();
                     action(state);
+                    // Only here: a partial scan may have passed over what the last one wrote.
+                    if full {
+                        let works = |turn: &Turn| turn.task.upgrade().is_some_and(|task| task.subagent_works());
+                        state.turns.retain(|_, turn| !turn.over || works(turn));
+                    }
                     // A file the IDE is moving is not deleted: `review_move` waits for this update.
                     let moving = self.review.moving.read().as_ref().is_some_and(|moving| moving());
                     if state.turns.is_empty() && !moving {
@@ -1808,12 +1841,21 @@ impl Shared {
                         }
                     }
                 });
+                shared_end
             })
-        });
+        })
     }
 
-    /// Reads, with the queue free, which files changed in the turns.
-    fn review_changes(&self, at: &worktree::TurnRepos, paths: &[PathBuf], full: bool) -> Changed {
+    /// Reads, with the queue free, which files changed in the turns. When a full scan is needed,
+    /// shares one checkout snapshot across all turns observing the same [`worktree::TurnRepos`] set
+    /// and returns it so the caller (`record_turn_changes` / `review_before_prompt`) can reuse it
+    /// without rescanning.
+    fn review_changes(
+        &self,
+        at: &worktree::TurnRepos,
+        paths: &[PathBuf],
+        full: bool,
+    ) -> (Changed, Option<worktree::TurnEndSnapshot>) {
         let turns: Vec<_> = {
             let state = self.review.state.lock();
             state.turns.values().map(|t| (t.order, t.task.clone(), t.start.clone())).collect()
@@ -1827,12 +1869,29 @@ impl Shared {
                 .collect();
             scoped.extend(folders.into_iter().map(|dir| dir.join(".gitignore")));
         }
+        let canon = |p: &Path| ide_core::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let canon_base = canon(&at.base);
+        let at_repo_roots: Vec<PathBuf> = at.repos.iter().map(|repo| canon(repo.root())).collect();
+        let mut shared_end: Option<worktree::TurnEndSnapshot> = None;
         let mut all_changed = Changed::new();
         for (order, task, start) in turns {
             let Some(task) = task.upgrade() else { continue };
             let (cwd, _, _) = task.last_turn();
             let changed = if full {
-                worktree::changed_in_turn(&cwd, &start)
+                let matches_at = worktree::TurnRepos::of(&cwd).ok().flatten().is_some_and(|turn_at| {
+                    canon(&turn_at.base) == canon_base
+                        && turn_at.repos.len() == at_repo_roots.len()
+                        && turn_at.repos.iter().zip(&at_repo_roots).all(|(repo, root)| canon(repo.root()) == *root)
+                });
+                if matches_at {
+                    let end_res = match &shared_end {
+                        Some(end) => Ok(end),
+                        None => worktree::snapshot_end(at, None).map(|end| shared_end.insert(end) as &_),
+                    };
+                    end_res.and_then(|end| worktree::changed_in_turn_from_end(at, &start, end, None))
+                } else {
+                    worktree::changed_in_turn(&cwd, &start)
+                }
             } else {
                 worktree::changed_in_turn_scoped(
                     &cwd,
@@ -1848,12 +1907,17 @@ impl Shared {
                 all_changed.insert(order, changed);
             }
         }
-        all_changed
+        (all_changed, shared_end)
     }
 
     /// Ends the start of a turn. The checkout is read with the queue free: what is saved
     /// meanwhile finds the turn `starting`.
-    fn review_before_prompt(self: &Arc<Self>, id: &str, cwd: &Path) {
+    fn review_before_prompt(
+        self: &Arc<Self>,
+        id: &str,
+        cwd: &Path,
+        precomputed_end: Option<&worktree::TurnEndSnapshot>,
+    ) {
         let start = {
             let state = self.review.state.lock();
             state.turns.get(id).filter(|_| state.alone(id)).map(|turn| turn.start.clone())
@@ -1862,7 +1926,17 @@ impl Shared {
         let changed = start.and_then(|start| {
             let known = crate::known_repos(self, &self.paths.project_root);
             let git = self.git_executable.read().as_ref().and_then(|hook| hook());
-            let read = || worktree::with_known_repos(known, || worktree::changed_in_turn(cwd, &start));
+            let read = || {
+                worktree::with_known_repos(known, || {
+                    if let Some(end) = precomputed_end
+                        && let Ok(Some(at)) = worktree::TurnRepos::of(cwd)
+                        && end.matches(&at)
+                    {
+                        return worktree::changed_in_turn_from_end(&at, &start, end, None);
+                    }
+                    worktree::changed_in_turn(cwd, &start)
+                })
+            };
             Some(ide_vcs::with_git_executable(git.as_deref(), read).ok()?.1)
         });
         self.review_update(|state| {
@@ -1951,11 +2025,12 @@ impl Shared {
             if except == Some(task.id.as_str()) || self.review.state.lock().turns.contains_key(&task.id) {
                 continue;
             }
-            let under_way = {
+            let (under_way, over) = {
                 let s = task.state.lock();
                 let turns = crate::turn_starts(&s.history.conversation.main.entries).len();
+                let working = s.busy || crate::has_active_subagent(&s.history.conversation);
                 // Before its start is recorded, the last record is the previous turn's.
-                s.task.isolation == Isolation::Local && s.busy && s.history.turns.len() == turns
+                (s.task.isolation == Isolation::Local && working && s.history.turns.len() == turns, !s.busy)
             };
             let (cwd, Some(checkpoint), dir) = task.last_turn() else { continue };
             if !under_way {
@@ -1966,7 +2041,8 @@ impl Shared {
                 state.started += 1;
                 state.started
             };
-            let turn = Turn::new(Arc::downgrade(&task), &cwd, checkpoint, dir, false, order);
+            let mut turn = Turn::new(Arc::downgrade(&task), &cwd, checkpoint, dir, false, order);
+            turn.over = over;
             self.review.state.lock().turns.insert(task.id.clone(), turn);
             joined = true;
         }
@@ -2038,7 +2114,48 @@ impl Shared {
     }
 }
 
+/// The files an edit card names, as it does; none for any other entry and for an edit that failed.
+fn edited(entry: &crate::AgentEntry) -> impl Iterator<Item = &PathBuf> {
+    let (diffs, locations) = match entry {
+        crate::AgentEntry::Tool { status: crate::AgentToolStatus::Failed, .. } => (&[][..], &[][..]),
+        crate::AgentEntry::Tool { kind, locations, diffs, .. } => {
+            (diffs.as_slice(), if crate::is_edit_tool_kind(kind) { locations.as_slice() } else { &[] })
+        }
+        _ => (&[][..], &[][..]),
+    };
+    diffs.iter().map(|d| &d.path.0).chain(locations.iter().map(|l| &l.0))
+}
+
 impl Task {
+    /// Whether an edit card of a subagent names `path` and ran when that was last `modified`.
+    /// Unlike the cards of a turn under way, they go on beside the user's own work, so the name
+    /// alone is not enough.
+    fn subagent_wrote(&self, path: &Path, modified: Option<f64>) -> bool {
+        let state = self.state.lock();
+        let (conversation, cwd) = (&state.history.conversation, &state.task.cwd.0);
+        let since = conversation.main.entries.iter().find_map(|entry| match entry {
+            crate::AgentEntry::User { sent_ms, .. } => *sent_ms,
+            _ => None,
+        });
+        let now = crate::now_ms();
+        conversation.subagent_entries().flat_map(|(_, entries)| entries).any(|entry| {
+            let crate::AgentEntry::Tool { started_ms: Some(started), ended_ms, .. } = entry else { return false };
+            let window = (*started, ended_ms.unwrap_or(now));
+            let ran = worktree::WriteWindows { turn_start: since.unwrap_or(*started), windows: vec![window] };
+            modified.is_none_or(|at| !ran.written_by_others(at, now))
+                && edited(entry).any(|name| {
+                    let name = worktree::normalize_lexical(&cwd.join(name));
+                    name == path || name.file_name() == path.file_name() && known_as(&name) == path
+                })
+        })
+    }
+
+    /// Whether a subagent is still at work, in a turn or after it.
+    fn subagent_works(&self) -> bool {
+        self.live.lock().as_ref().is_some_and(|live| !live.peer.is_closed())
+            && crate::has_active_subagent(&self.state.lock().history.conversation)
+    }
+
     /// The files the turn's edit cards name, its subagents' included, relative to the checkout at
     /// `cwd`. The paths stay as reported: the queue is keyed by them, not by claim keys.
     fn reported_turn_files(&self, cwd: &Path, base_root: &Path) -> BTreeSet<String> {
@@ -2047,12 +2164,7 @@ impl Task {
         let mut reported = BTreeSet::new();
         let Some(start) = crate::turn_starts(&conversation.main.entries).last().copied() else { return reported };
         crate::walk_turn_entries(conversation, start, |entry| {
-            let crate::AgentEntry::Tool { kind, locations, diffs, status, .. } = entry else { return };
-            if *status == crate::AgentToolStatus::Failed {
-                return;
-            }
-            let locations = if crate::is_edit_tool_kind(kind) { locations.as_slice() } else { &[] };
-            for path in diffs.iter().map(|d| &d.path.0).chain(locations.iter().map(|l| &l.0)) {
+            for path in edited(entry) {
                 if let Ok(rel) = worktree::rel_in(base_root, &worktree::normalize_lexical(&cwd.join(path))) {
                     reported.insert(rel);
                 }
@@ -2074,12 +2186,12 @@ impl Task {
         .await
     }
 
-    pub(super) async fn review_turn(self: &Arc<Self>, start: bool) {
+    pub(super) async fn review_turn(self: &Arc<Self>, start: bool) -> Option<worktree::TurnEndSnapshot> {
         if self.state.lock().task.isolation != Isolation::Local {
-            return;
+            return None;
         }
         let task = self.clone();
-        let _ = crate::blocking(move || {
+        crate::blocking(move || {
             let (cwd, checkpoint, dir) = task.last_turn();
             let active = task.shared.review.active.load(Ordering::Acquire);
             let next = task.state.lock().snapshot();
@@ -2090,10 +2202,10 @@ impl Task {
             // recorded by `review_join` if that changes. With it on, the checkout is recorded
             // now even in a mode not reviewed: the mode may change mid-turn.
             if start && !active && !task.shared.review_option() {
-                return Ok(());
+                return Ok(None);
             }
             if !start && !active && !task.shared.review.state.lock().turns.contains_key(&task.id) {
-                return Ok(());
+                return Ok(None);
             }
             if start && (active || enabled) {
                 task.shared.review_join(Some(&task.id));
@@ -2118,24 +2230,30 @@ impl Task {
                     }
                 } else {
                     state.flush(true);
-                    state.turns.remove(&task.id);
+                    match state.turns.get_mut(&task.id) {
+                        Some(turn) if task.subagent_works() => turn.over = true,
+                        _ => drop(state.turns.remove(&task.id)),
+                    }
                 }
             };
             // Even a disabled turn may switch mode later or overlap another task.
-            if active || enabled {
+            let shared_end = if active || enabled {
                 // In full at the start too: what waits is read before the prompt is sent.
-                task.shared.reconcile(&[], true, update);
+                task.shared.reconcile(&[], true, update)
             } else {
                 let git = task.shared.git_executable.read().as_ref().and_then(|hook| hook());
                 ide_vcs::with_git_executable(git.as_deref(), || task.shared.review_update(update));
-            }
+                None
+            };
             if start {
-                task.shared.review_before_prompt(&task.id, &cwd);
+                task.shared.review_before_prompt(&task.id, &cwd, shared_end.as_ref());
             }
             task.shared.save_review();
-            Ok(())
+            Ok(shared_end)
         })
-        .await;
+        .await
+        .ok()
+        .flatten()
     }
 
     pub(super) fn review_background(&self) {
@@ -2683,6 +2801,21 @@ mod rules_metadata {
         state.turns.get_mut("turn").unwrap().starting = false;
         write(&mut state, "the user's\n", "someone's\n");
         assert_eq!(state.pending.len(), 1);
+    }
+
+    /// Should the IDE die then, what the files hold by the next start is not put down to an agent.
+    #[test]
+    fn a_turn_that_only_subagents_outlive_is_watched_but_not_under_way() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
+        assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&root).status().unwrap().success());
+        let dir = root.join("copies");
+        let start = Arc::new(worktree::start_turn(&root, &dir).unwrap());
+        let mut state = State::default();
+        state.turns.insert("turn".into(), Turn::new(Weak::new(), &root, start, dir, true, 1));
+        assert!(state.active() && state.saved().mid_turn);
+        state.turns.get_mut("turn").unwrap().over = true;
+        assert!(state.active() && !state.saved().mid_turn);
     }
 
     #[test]

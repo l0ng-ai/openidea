@@ -1,5 +1,7 @@
 use super::{Channel, Emit};
 use crate::Host;
+use crate::mcp::run::agent::Actor;
+use crate::mcp::run::config_runs::ConfigRun;
 use ide_command::command;
 use ide_core::remote_settings::RunTargetKind;
 use ide_core::{IdeError, IdeResult, RunId};
@@ -637,15 +639,16 @@ async fn run_start_with_password(
         Some(agent) => agent.wrap_output(on_output),
         None => on_output,
     };
-    // `execute_run_configuration` asked the Run tool window to start it.
-    let mcp = crate::mcp::run::configs::config_run_launch(&config);
-    let on_output = match &mcp {
-        Some(mcp) => mcp.wrap_output(on_output),
-        None => on_output,
-    };
     let capture = crate::mcp::run::configs::process_capture_launch(&config);
     let on_output = match &capture {
         Some(capture) => capture.wrap_output(on_output),
+        None => on_output,
+    };
+    // An agent tab has its own record. A plugin runs its operations for the user or for an agent.
+    let by = if capture.is_some() { Some(Actor::Agent) } else { operation.as_ref().map(|_| Actor::Unknown) };
+    let run = if agent.is_none() { project.config_runs.record(&project.root, &config, by) } else { None };
+    let on_output = match &run {
+        Some(run) => run.wrap_output(on_output),
         None => on_output,
     };
     let (on_output, plugin_output) = match host.plugin_host().filter(|_| project.require_trust().is_ok()) {
@@ -663,12 +666,13 @@ async fn run_start_with_password(
         None => on_output,
     };
     let result =
-        start_inner(host, window, config, client, on_output, agent.as_ref(), &cancel, elevation_password).await;
+        start_inner(host, window, config, client, on_output, agent.as_ref(), run.as_ref(), &cancel, elevation_password)
+            .await;
     if let Some(agent) = &agent {
         agent.started(&result);
     }
-    if let Some(mcp) = &mcp {
-        mcp.started(&result);
+    if let Some(run) = &run {
+        run.started(&result);
     }
     if let Some(plugin_output) = &plugin_output {
         plugin_output.started(&result);
@@ -694,6 +698,7 @@ async fn start_inner(
     client: RunClient,
     on_output: Emit<OutputChunk>,
     agent: Option<&crate::mcp::run::agent::Launch>,
+    run: Option<&Arc<ConfigRun>>,
     cancel: &ide_core::CancellationToken,
     elevation_password: Option<ide_core::elevated::ElevationPassword>,
 ) -> IdeResult<RunInfo> {
@@ -726,6 +731,9 @@ async fn start_inner(
     }
     if let Some(agent) = agent {
         sink = agent.wrap_sink(sink);
+    }
+    if let Some(run) = run {
+        sink = run.wrap_sink(sink);
     }
     if config.command.is_empty() {
         return Err(IdeError::invalid("run configuration has no command"));
@@ -1335,6 +1343,8 @@ pub fn run_stop(host: &Host, window: &str, id: RunId) -> IdeResult<()> {
         plugins.run_operation_stopped(id);
     }
     host.mcp_agent_runs.stopping(id);
+    // An agent's `stop_run` has said so already.
+    crate::mcp::run::configs::stopping(host, id, Actor::User);
     let settings = match host.project(window) {
         Ok(p) => p.settings.effective(),
         Err(_) => host.global_settings.effective(),

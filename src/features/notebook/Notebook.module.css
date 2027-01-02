@@ -175,6 +175,39 @@
   max-height: 640px;
   user-select: text;
 }
+.outputBlock {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+}
+.outputContent {
+  flex: 1;
+  min-width: 0;
+}
+.outputCopy {
+  position: sticky;
+  top: 0;
+  flex: none;
+  opacity: 0;
+}
+.outputBlock:hover > .outputCopy,
+.outputBlock:focus-within > .outputCopy,
+.outputCopy:focus-visible,
+.outputCopy[data-copied] {
+  opacity: 1;
+}
+.outputCopy[data-copied] {
+  color: var(--success);
+}
+@media (hover: none) {
+  .outputCopy {
+    opacity: 1;
+  }
+}
+:global(:root[data-touch]) .outputCopy {
+  opacity: 1;
+}
 .textOutput,
 .errorOutput,
 .rawCell pre {

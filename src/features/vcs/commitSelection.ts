@@ -18,7 +18,7 @@ import {
   useCommitCheckProviders,
   type CommitChanges,
 } from "@/workbench/contributions";
-import { commitRepos, planCommit, type CommitPlan } from "./changes";
+import { commitRepos, editedAfterUndo, planCommit, type CommitPlan } from "./changes";
 import type { CommitProblem } from "./commitChecks";
 import { dialogListChecks, useChangelists } from "./changelists";
 import { protectedAmendBranches } from "./amendTargets";
@@ -29,6 +29,7 @@ import { baseName, rootOf, stripSlash } from "./model";
 import { saveAll } from "./ops";
 import { currentRepo, refreshNow, useVcs, vcsKindOf, type VcsState } from "./store";
 import { staleDiff } from "./stagingDiffEdits";
+import type { UndoneFiles } from "./undoneFiles";
 
 let revision = 1;
 
@@ -80,7 +81,7 @@ export function installDraftRevision(): () => void {
     // Amend is Git's: once only another system's files are checked, it goes, with the message
     // it loaded (the checkbox is hidden then; the commit would be a plain Subversion one).
     if (!s.committingHunk && s.amend && s.checks !== p.checks && !commitTargetsGit()) void setAmend(false);
-    if (!sameCommitDraft(s, p)) {
+    if (!sameCommitDraft(s, p) || s.undone !== p.undone) {
       revision++;
       invalidateReview();
     }
@@ -149,6 +150,15 @@ export interface PlannedCommit extends CommitPlan {
   stagedRepositorySelection: boolean;
   /** Nothing is checked and a merge is in progress: the commit takes the merge as the index holds it. */
   concludesMerge: boolean;
+  /** Files taken whole only because Undo Commit brought them back. */
+  undone: UndoneFiles;
+}
+
+/** `options` as of now: once something else is staged in a file of `plan.undone`, that is committed instead. */
+export function followStaging(options: CommitOptions, plan: PlannedCommit): CommitOptions {
+  const { undone } = useCommit.getState();
+  const same = (path: string) => plan.undone.get(stripSlash(path)) === undone.get(stripSlash(path));
+  return { ...options, stage: options.stage?.filter((path) => !plan.undone.has(stripSlash(path)) || same(path)) };
 }
 
 export function mergeInProgress(repo: string | null): boolean {
@@ -245,6 +255,11 @@ export function currentPlan(press?: CommitPress): PlannedCommit {
     ),
     stagedRepositorySelection: scope !== null,
     concludesMerge,
+    undone: new Map(
+      plan.included
+        .filter((f) => editedAfterUndo(f) && !overrides.has(f.path))
+        .map((f) => [stripSlash(f.path), f.stagedVersion!]),
+    ),
   };
 }
 

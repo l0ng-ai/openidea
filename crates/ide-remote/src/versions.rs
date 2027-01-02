@@ -58,6 +58,8 @@ pub(crate) async fn digest(
     cancel: &CancellationToken,
 ) -> IdeResult<blake3::Hash> {
     let mut file = tokio::fs::File::open(path).await?;
+    // Before the content, so that a save while it is read doesn't give these bytes its time.
+    let meta = file.metadata().await?;
     let mut buf = vec![0; 64 * 1024];
     let mut hash = blake3::Hasher::new();
     loop {
@@ -68,7 +70,6 @@ pub(crate) async fn digest(
         if n == 0 {
             if let Some(mut out) = copy {
                 out.flush().await?;
-                let meta = file.metadata().await?;
                 #[cfg(unix)]
                 out.set_permissions(meta.permissions()).await?;
                 if let Ok(time) = meta.modified() {

@@ -248,40 +248,57 @@ function approximateAggregates(numbers: number[]): { sum: Cell; avg: Cell; media
   };
 }
 
-/** IDEA's Aggregates view of the selected cells. */
+/** `compute`, run on the first call only. */
+function once<T>(compute: () => T): () => T {
+  let result: { value: T } | undefined;
+  return () => (result ??= { value: compute() }).value;
+}
+
+/**
+ * IDEA's Aggregates view of the selected cells. Each figure is worked out when it is read: the status
+ * bar shows one for every selection, and sorting a large one for the others would take long.
+ */
 export function aggregates(cells: readonly Cell[]): Aggregates {
   const present = cells.filter((c): c is string => c !== null);
-  const numericTexts = present.filter((c) => NUMBER.test(c));
-  const numeric = numericTexts.length > 0 && numericTexts.length === present.length;
-  const sorted = [...present].sort(compareCells);
-  let sum: Cell = null;
-  let avg: Cell = null;
-  let median: Cell = null;
-  if (numeric) {
-    const total = sumDecimal(numericTexts);
-    if (total === null) ({ sum, avg, median } = approximateAggregates(numericTexts.map(Number)));
-    else {
-      sum = decimalText(total);
-      avg = decimalText(divideDecimal(total, BigInt(numericTexts.length)));
-      const ordered = [...numericTexts].sort(compareCells);
-      const mid = Math.floor(ordered.length / 2);
-      if (ordered.length % 2) median = ordered[mid]!;
-      else {
+  const sorted = once(() => [...present].sort(compareCells));
+  const numbers = once((): Pick<Aggregates, "sum" | "avg" | "median"> => {
+    if (!present.length || !present.every((c) => NUMBER.test(c))) return { sum: null, avg: null, median: null };
+    const total = sumDecimal(present);
+    if (total === null) return approximateAggregates(present.map(Number));
+    return {
+      sum: decimalText(total),
+      avg: decimalText(divideDecimal(total, BigInt(present.length))),
+      get median() {
+        const ordered = sorted();
+        const mid = Math.floor(ordered.length / 2);
+        if (ordered.length % 2) return ordered[mid]!;
         // The mean of the two middle values; halving a decimal sum is always exact.
         const middle = addDecimal(parseDecimal(ordered[mid - 1]!), parseDecimal(ordered[mid]!));
-        median = middle === null ? null : decimalText(divideDecimal(middle, 2n));
-      }
-    }
-  }
+        return middle === null ? null : decimalText(divideDecimal(middle, 2n));
+      },
+    };
+  });
   return {
     count: cells.length,
-    distinct: new Set(cells).size,
+    get distinct() {
+      return new Set(cells).size;
+    },
     nulls: cells.length - present.length,
-    sum,
-    avg,
-    min: sorted[0] ?? null,
-    max: sorted.at(-1) ?? null,
-    median,
+    get sum() {
+      return numbers().sum;
+    },
+    get avg() {
+      return numbers().avg;
+    },
+    get min() {
+      return sorted()[0] ?? null;
+    },
+    get max() {
+      return sorted().at(-1) ?? null;
+    },
+    get median() {
+      return numbers().median;
+    },
   };
 }
 
@@ -303,9 +320,9 @@ export function aggregateText(a: Aggregates, key: keyof Aggregates): string | nu
   return v === null ? null : typeof v === "number" ? formatNumber(v) : v;
 }
 
-/** What Copy Aggregation Result copies by default: the Sum of numbers, else the Count. */
-export function defaultAggregate(a: Aggregates): keyof Aggregates {
-  return a.sum !== null ? "sum" : "count";
+/** The aggregate shown for a selection: the chosen one, else (Sum of text) the Count, which every selection has. */
+export function shownAggregate(a: Aggregates, chosen: keyof Aggregates): keyof Aggregates {
+  return a[chosen] !== null ? chosen : "count";
 }
 
 /** A number for display: integers as is, others to at most 6 significant decimals. */

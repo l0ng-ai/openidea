@@ -93,13 +93,15 @@ async fn a_closed_file_gets_the_changes_of_an_open_one() {
         let files = vec![KnownText { path: f.path.clone(), text: text.into() }];
         fs_diff_texts(&f.host, "main", files).await.unwrap().remove(0)
     };
+    // Few enough lines to compare within `ide_text::DIFF_BUDGET` on a busy machine: past it the two
+    // results may be coarser in different places.
     let rewritten = |name: &str, at: usize| {
-        (0..300).map(|i| if i == at { "run()\n".into() } else { format!("{name}{i}()\n") }).collect::<String>()
+        (0..60).map(|i| if i == at { "run()\n".into() } else { format!("{name}{i}()\n") }).collect::<String>()
     };
     for (old, new) in [
         ("a()\nb()\nc()\na()\n".to_owned(), "c()\nb()\nd()\nd()\n".to_owned()),
         ("a\n}\n\nb\n}\n".into(), "a\n}\n\nnew\n}\n\nb\n}\n".into()),
-        (rewritten("old", 125), rewritten("new", 126)),
+        (rewritten("old", 25), rewritten("new", 26)),
         ("one\r\ntwo\r\n".into(), "zero\r\none\r\ntwo\r\n".into()),
         ("one\ntwo\n".into(), String::new()),
     ] {

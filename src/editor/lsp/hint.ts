@@ -26,7 +26,7 @@ interface Hint {
 
 const setHint = StateEffect.define<Hint | null>();
 
-const hintField = StateField.define<Hint | null>({
+export const hintField = StateField.define<Hint | null>({
   create: () => null,
   update(value, tr) {
     for (const e of tr.effects) if (e.is(setHint)) return e.value;

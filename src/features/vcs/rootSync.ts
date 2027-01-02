@@ -177,8 +177,7 @@ export function installRootSync(): () => void {
   const visibleRoots = () => {
     const { available, roots } = useVcs.getState();
     if (!available || !workflowSettings().vcs.git.showBranchInProjectView) return [];
-    const git = roots.filter((root) => vcsKindOf(root) === "git");
-    return git.length > 1 ? git : [];
+    return roots.filter((root) => vcsKindOf(root) === "git");
   };
 
   const update = async () => {

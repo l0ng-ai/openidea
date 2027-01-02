@@ -543,6 +543,33 @@ describe("functions of the file's own", () => {
   });
 });
 
+describe("strings with variables or escapes", () => {
+  it.each([
+    ["a combined assignment", '$row["new_$k"] = $row["old_$k"] + 1;'],
+    ["a chain of concatenations", '$row["new_$k"] = $row["old_$k"] . "a" . "b";'],
+    ["an isset ternary", '$r = isset($row["new_$k"]) ? $row["old_$k"] : 0;'],
+    ["a negated isset ternary", '$r = !isset($row["new_$k"]) ? 0 : $row["old_$k"];'],
+    ["a short ternary", '$r = $row["new_$k"] ? $row["old_$k"] : 0;'],
+    ["a null check", '$r = $row["new_$k"] !== null ? $row["old_$k"]->id : null;'],
+    ["braces around the variable", '$row["{$k}_new"] = $row["{$k}_old"] + 1;'],
+    ["text between two variables", '$row["$a-$b"] = $row["$a.$b"] + 1;'],
+    ["a space at the end", '$row["$k "] = $row["$k"] + 1;'],
+    ["a string and the variable in it", '$row["$k"] = $row[$k] . "x";'],
+    ["an escape", '$row["a\\n"] = $row["b\\n"] + 1;'],
+  ])("compares their text in %s", (_, body) => {
+    expect(rewrites(body)).toEqual([]);
+  });
+
+  it.each([
+    ['$row["new_$k"] = $row[ "new_$k" ] + 1;', '$row["new_$k"] += 1;'],
+    ['$r = isset($row["{$k}\\n"]) ? $row["{$k}\\n"] : 0;', '$r = $row["{$k}\\n"] ?? 0;'],
+    ['$r = $row["new_$k"] ? $row["new_$k"] : 0;', '$r = $row["new_$k"] ?: 0;'],
+    ['$r = $row["new_$k"] !== null ? $row["new_$k"]->id : null;', '$r = $row["new_$k"]?->id;'],
+  ])("%s", (body, result) => {
+    expect(rewrites(body).map(([, r]) => r)).toEqual([result]);
+  });
+});
+
 describe("spacing around the rewrite", () => {
   it.each([
     ["return(int) 5;", "return 5;"],

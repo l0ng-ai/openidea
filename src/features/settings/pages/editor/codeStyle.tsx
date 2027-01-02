@@ -691,7 +691,16 @@ function JavaFormatter({
     <section aria-label={tx("Formatting profile")}>
       <Row
         label="Formatting profile"
-        hint="Changes take effect after Apply without restarting the Java language server."
+        hint={
+          <>
+            <T>Changes take effect after Apply without restarting the Java language server.</T>
+            <br />
+            <T>
+              java-analyzer uses only indentation and line width from profiles. It ignores mixed indentation and other
+              options, including Javadoc rules.
+            </T>
+          </>
+        }
       >
         <Select
           value={style.formatter ?? "default"}

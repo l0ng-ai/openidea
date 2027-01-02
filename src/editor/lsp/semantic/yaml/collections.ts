@@ -124,12 +124,16 @@ function blockText(
       if (key === undefined) {
         const text = nested ? blockText(nested, indent + 2, unit, expands) : keptText(value);
         const own = nested && value.props ? `${value.props.trimEnd()}\n${" ".repeat(indent + 2)}` : "";
-        return `- ${own}${text}`.trimEnd();
+        // Unicode spaces at the end of a plain scalar are part of its value.
+        return text ? `- ${own}${text}` : "-";
       }
       // In column zero a plain key can become a document marker.
       const name = indent === 0 && /^(?:---|\.\.\.)[ \t]/.test(key) ? JSON.stringify(key) : key;
       const at = indent + unit;
-      if (!nested) return `${name}: ${keptText(value)}`.trimEnd();
+      if (!nested) {
+        const text = keptText(value);
+        return text ? `${name}: ${text}` : `${name}:`;
+      }
       return `${`${name}: ${value.props}`.trimEnd()}\n${" ".repeat(at)}${blockText(nested, at, unit, expands)}`;
     })
     .join(`\n${" ".repeat(indent)}`);

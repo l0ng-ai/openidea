@@ -5,6 +5,7 @@ import { tx } from "@/platform/i18n";
 import { resolveJavaLaunch } from "@/platform/javaLaunch";
 import { followLaunchBuild } from "@/workbench/contributions";
 import type { RunConfigTypeContribution } from "@/workbench/contributions";
+import { browserField } from "./browserField";
 import { updatePolicyDefaults, updatePolicyFields } from "./updatePolicies";
 import { enhancedRedefinitionField } from "./jvmTypes";
 import { runUpdateBuild, updateBuildError } from "./buildUpdate";
@@ -85,6 +86,7 @@ export const tomcatType: RunConfigTypeContribution = {
       control: "checkbox",
     },
     { key: "openBrowser", label: "Open browser after launch", control: "checkbox" },
+    browserField,
     {
       key: "browserUrl",
       label: "Browser URL",

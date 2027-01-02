@@ -3,7 +3,7 @@
  * menu, the modal Commit dialog and the non-modal Commit window defaults. Git is stubbed at the IPC layer.
  */
 import type { Locator, Page } from "@playwright/test";
-import { expect, openFromTree, stubDesktop, stubSettingsWrites, test } from "./fixtures";
+import { expect, fieldText, ipcCalls, openFromTree, stubDesktop, stubSettingsWrites, test } from "./fixtures";
 
 const ROOT = "/dev/acme-api";
 const FILE = "build.gradle.kts";
@@ -133,7 +133,7 @@ test("F4 in the changes tree opens the source file even where activation opens t
   await expect(diffTab(page)).toHaveCount(0);
 });
 
-test("modal Commit dialog shows the selected file's diff below the message, and Preview Diff hides it", async ({
+test("modal Commit dialog shows the selected file's diff below the message, and both controls toggle it", async ({
   workbench: page,
 }, info) => {
   await stubRepository(page);
@@ -147,8 +147,34 @@ test("modal Commit dialog shows the selected file's diff below the message, and 
   await expect(diff.locator(".cm-content").first()).toContainText("plugins {}");
   await expect(page.getByRole("tab", { name: FILE })).toHaveCount(0);
   await page.screenshot({ path: info.outputPath("commit-dialog-diff.png"), animations: "disabled" });
-  await dialog.getByRole("button", { name: "Preview Diff", exact: true }).click();
+  const toggle = dialog.getByRole("button", { name: "Diff", exact: true });
+  const preview = dialog.getByRole("button", { name: "Preview Diff", exact: true });
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await toggle.click();
   await expect(diff).toHaveCount(0);
-  await dialog.getByRole("button", { name: "Preview Diff", exact: true }).click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(preview).toHaveAttribute("aria-pressed", "false");
+  await expect(toggle).toBeFocused();
+  await toggle.press("Space");
+  await expect(diff.locator(".cm-content").first()).toContainText("plugins {}");
+  await preview.click();
+  await expect(diff).toHaveCount(0);
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await preview.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  const message = dialog.getByRole("textbox", { name: "Commit message" });
+  await message.fill("Update build settings");
+  await expect(dialog.getByRole("button", { name: "Commit", exact: true })).toBeEnabled();
+  await toggle.press("Enter");
+  await expect(diff).toHaveCount(0);
+  await expect(dialog.getByRole("checkbox", { name: `Include ${FILE} in commit` })).toBeChecked();
+  await expect.poll(() => fieldText(message)).toBe("Update build settings");
+  expect(await ipcCalls(page, "vcs_commit")).toHaveLength(0);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await page.keyboard.press("Meta+k");
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
   await expect(diff.locator(".cm-content").first()).toContainText("plugins {}");
 });

@@ -89,6 +89,62 @@ test("changes left out of a commit stay unchecked (#1539)", async ({ workbench: 
   }
 });
 
+for (const input of ["mouse", "Space"] as const) {
+  test(`a partially staged file says what the commit takes, by ${input}`, async ({ workbench: page }) => {
+    await stubTwentyChanges(page);
+    await page.evaluate(async (path) => {
+      const h = window.__ipc.handlers;
+      const status = h.vcs_status!;
+      h.vcs_status = async (args) =>
+        ((await status(args)) as { path: string }[])
+          .filter((file) => file.path === path)
+          .map((file) => ({ ...file, staged: "modified" }));
+      // The arguments are what is checked: nothing is committed, so the file stays in the tree.
+      h.vcs_commit = () => {
+        throw { kind: "invalid", message: "Commit rejected", data: null };
+      };
+      const vcsModule = "/src/features/vcs/store.ts";
+      const { refreshNow } = await import(/* @vite-ignore */ vcsModule);
+      await refreshNow();
+    }, `${ROOT}/${NAMES[0]}`);
+    await page.keyboard.press("Meta+k");
+    const panel = page.getByRole("region", { name: "Commit", exact: true });
+    const row = panel.getByRole("treeitem").filter({ hasText: "f0.ts" });
+    const box = row.getByRole("checkbox", { name: "Include f0.ts in commit" });
+    const stagedOnly = row.getByTitle("Partially staged: only staged hunks are committed");
+    const message = panel.getByRole("textbox", { name: "Commit message" });
+    const toggle = async () => {
+      if (input === "mouse") return box.click();
+      await row.getByText("f0.ts").click();
+      await page.keyboard.press("Space");
+    };
+    const commitArgs = async () => {
+      const before = (await ipcCalls(page, "vcs_commit")).length;
+      await message.fill("Update f0");
+      await panel.getByRole("button", { name: "Commit", exact: true }).click();
+      await expect.poll(async () => (await ipcCalls(page, "vcs_commit")).length).toBe(before + 1);
+      const { stage, partial, exclude } = (await ipcCalls(page, "vcs_commit"))[before]!.options as Record<
+        string,
+        string[]
+      >;
+      return { stage, partial, exclude };
+    };
+
+    await expect(box).toHaveAttribute("aria-checked", "mixed");
+    await expect(stagedOnly).toBeVisible();
+    expect(await commitArgs()).toEqual({ stage: [], partial: [], exclude: [] });
+
+    await toggle();
+    await expect(box).toHaveAttribute("aria-checked", "false");
+    await expect(stagedOnly).toHaveCount(0);
+
+    await toggle();
+    await expect(box).toHaveAttribute("aria-checked", "true");
+    await expect(stagedOnly).toHaveCount(0);
+    expect(await commitArgs()).toEqual({ stage: [`${ROOT}/${NAMES[0]}`], partial: [], exclude: [] });
+  });
+}
+
 test.describe("phone changes", () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 320, height: 568 } });
   test("tapping a checkbox or opening the file menu keeps the commit page open", async ({ page }) => {

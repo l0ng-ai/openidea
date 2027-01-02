@@ -243,6 +243,7 @@ export function yamlScalar(name: string, quote: Quote = ""): string {
   const plain =
     /^[^\s\-?:,[\]{}#&*!|>'"%@`]/.test(name) &&
     !/[,[\]{}]|:(?=\s|$)|\s#|\s$/.test(name) &&
-    !/^(?:[-+.\d][\d_.:eE+-]*|0[xo][\da-f]+|true|false|yes|no|on|off|null|~)$/i.test(name);
+    !/^(?:[-+.\d][\d_.:eE+-]*|\+?0(?:[xo][\da-f_]+|b[01_]+)|\+?\.inf|\.nan)$/i.test(name) &&
+    !/^(?:true|false|yes|no|on|off|null|~)$/i.test(name);
   return plain ? name : `'${name.replaceAll("'", "''")}'`;
 }

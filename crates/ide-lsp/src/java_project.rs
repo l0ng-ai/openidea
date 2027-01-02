@@ -685,6 +685,10 @@ impl LspManager {
                 tracing::debug!("{CLASSPATH}: {e}");
                 Err(IdeError::cancelled())
             }
+            Ok(Err(ide_jsonrpc::RpcError::Server { message, .. })) if no_module_for_path(&message) => {
+                tracing::debug!("{CLASSPATH}: {message}; resolving the classpath from the build model");
+                Ok(None)
+            }
             Ok(Err(e)) => Err(crate::rpc_err(&server.name, CLASSPATH, e)),
             Err(_) => Err(IdeError::unavailable(format!(
                 "{}: {CLASSPATH} timed out after {} s",
@@ -759,6 +763,13 @@ fn disk_class_params(path: &Path, name: &str) -> Value {
 
 fn classpath_params(path: &Path, test: bool) -> Value {
     json!({"uri": uri::path_to_uri_string(path), "scope": if test { "test" } else { "runtime" }})
+}
+
+/// Errors that say the same as a `null` answer: the server has no module for the path.
+/// java-analyzer fails the request instead of answering `null` for a module whose folder it
+/// recorded through a `<module>../…</module>` entry, which it matches unnormalized (#16037).
+fn no_module_for_path(message: &str) -> bool {
+    message.to_ascii_lowercase().contains("does not belong to any module")
 }
 
 /// `None` for a `null` answer (the server has no module for the path).

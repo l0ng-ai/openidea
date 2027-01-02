@@ -5,6 +5,7 @@ import { useContext } from "react";
 import { LogIdContext } from "./logContext";
 import { setContext } from "@/platform/context";
 import { maybeEditorService, notifications } from "@/workbench/contributions";
+import { useFormFactor } from "@/platform/formFactor";
 import { tx } from "@/platform/i18n";
 import type { Branch, BranchInfo, Commit, LogQuery } from "@/bindings";
 import { call, commands, nextRequestId, onIdeEvent, type RequestId } from "@/platform/ipc";
@@ -152,6 +153,12 @@ export interface LogTab {
 }
 
 export const PAGE = 300;
+/** A phone shows a dozen rows and loads them over its link: a page is what a flick scrolls past. */
+export const PHONE_PAGE = 50;
+const onPhone = () => useFormFactor.getState().formFactor === "phone";
+const pageSize = () => (onPhone() ? PHONE_PAGE : PAGE);
+/** How many rows before the end the next page is requested: on a phone, not before the user scrolls. */
+export const prefetchRows = () => (onPhone() ? PHONE_PAGE / 2 : PAGE);
 
 export const emptyFilters = (): LogFilters => ({
   branches: [],
@@ -329,6 +336,14 @@ export function initLogBranchFilter(): boolean {
   const next = resolveLogBranches(remembered, names);
   useGitLog.setState({ filters: { ...s.filters, branches: next, branchTargets: undefined }, branchScope: repo });
   return true;
+}
+
+/** Whether the main Log's remembered branches still wait for the branch list ({@link initLogBranchFilter}). */
+export function logBranchFilterPending(): boolean {
+  const s = useGitLog.getState();
+  const vcs = useVcs.getState();
+  const repo = currentRepoRoot();
+  return vcs.roots.length === 1 && !vcs.branchesLoaded && s.shownLog === "log" && !!repo && s.branchScope !== repo;
 }
 
 /** The Branch filter's setter: a choice in the main Log is remembered for the repository. */
@@ -621,6 +636,14 @@ function historyRepo(target: string): string | null {
   return logPathRepository(target, useVcs.getState().roots);
 }
 
+export function openNewLogTab(location: LogTab["location"], source?: string | null) {
+  const targets = new Set(useGitLog.getState().logTabs.map((tab) => tab.target));
+  let number = 1;
+  while (targets.has(String(number))) number++;
+  if (source && isLogTab(source)) focusLogView(source);
+  openLogTab("log", String(number), location);
+}
+
 /**
  * Opens (or selects) a log tab of its own, leaving the main Log and its filters as
  * they are: Show History for a file, Show Git Log for a branch. With `revision` a file's
@@ -664,7 +687,8 @@ export function openLogTab(
   const reveal = (id: string) => {
     if (location === "editor" && maybeEditorService()) {
       showLogView(id);
-      void maybeEditorService()!.openInput({ kind: "git-log", key: `git-log:${id}`, data: { id, label: target } });
+      const label = kind === "log" ? tx`Log: ${target}` : target;
+      void maybeEditorService()!.openInput({ kind: "git-log", key: `git-log:${id}`, data: { id, label } });
     } else selectGitTab(id);
   };
   const existing =
@@ -1446,7 +1470,8 @@ function loadPage(replace: boolean, id: string, before = false): Promise<void> {
         setViewState(id, { commits: [], done: true, loading: false, error: null });
         return;
       }
-      const limit = Math.min(replace ? Math.max(PAGE, s.commits.length) : PAGE, cap - loaded);
+      const rows = pageSize();
+      const limit = Math.min(replace ? Math.max(rows, s.commits.length) : rows, cap - loaded);
       const nonNullRoots = roots.filter((r): r is string => !!r);
       const refs: Record<string, Branch[]> = Object.fromEntries(
         nonNullRoots.flatMap((r) => {
@@ -1623,14 +1648,14 @@ function loadPage(replace: boolean, id: string, before = false): Promise<void> {
               stopAt,
               retainUntil: replace ? (previous.at(-1)?.id ?? null) : null,
               skip: before
-                ? Math.max(0, firstPosition - PAGE)
+                ? Math.max(0, firstPosition - rows)
                 : replace
                   ? 0
                   : previous.at(-1)?.logPosition != null
                     ? previous.at(-1)!.logPosition! + 1
                     : previous.length,
               seek: replace ? (s.seek?.repo === repo ? s.seek.id : null) : null,
-              limit: before ? Math.min(PAGE, firstPosition) : limit,
+              limit: before ? Math.min(rows, firstPosition) : limit,
               order: o.sort,
               firstParent: o.firstParent,
               noMerges: o.noMerges,
@@ -1788,7 +1813,8 @@ function loadPage(replace: boolean, id: string, before = false): Promise<void> {
       if (replace && !failures.length) staleAuthors.delete(id);
       // Hydrate branch metadata in the background (never blocking the first log page) for every
       // repo whose branches were not yet cached when its log rows were built.
-      const unhydrated = [...needsHydration];
+      // The whole branch list is larger than the page: a phone reads it when a row's menu needs it.
+      const unhydrated = onPhone() ? [] : [...needsHydration];
       if (unhydrated.length) {
         void Promise.all(
           unhydrated.map(

@@ -1,26 +1,48 @@
-/** Rollback… and Keep in the file headers of a local task's Changes tab (#11595). */
+/** Rollback… and Keep or Accept… in the file headers of a task's Changes tab (#11595). */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentChange, AgentReviewFile, AgentReviewKeep, AgentTask } from "@/bindings";
+import type {
+  AgentAcceptOutcome,
+  AgentChange,
+  AgentCommit,
+  AgentReviewFile,
+  AgentReviewKeep,
+  AgentTask,
+  KnownText,
+} from "@/bindings";
 import type { CombinedDiffHandle, CombinedDiffItem } from "@/features/vcs/CombinedDiff";
 import { useProject } from "@/platform/project";
 import { provideEditorService } from "@/workbench/contributions";
 
+/** What accepting is told was shown: versions by path, and the text of the first. */
+type Shown = { versions: Record<string, string>; text?: string };
+
 const mocks = vi.hoisted(() => ({
   changes: [] as AgentChange[],
   turn: null as AgentChange[] | null,
+  commits: [] as AgentCommit[],
   recorded: [] as object[],
   /** Path → text and stamp; a missing file has no entry. */
   disk: new Map<string, { text: string; time: number }>(),
   /** What the diffs show, when it isn't what is on disk. */
   shown: new Map<string, string | null | undefined>(),
   stamps: true,
+  /** Holds back the next reads of the lists. */
+  reading: null as Promise<void> | null,
   reveal: vi.fn<(key: string) => void>(),
   confirm: vi.fn(async () => true),
   rollback: vi.fn<(paths: string[]) => void>(),
   keep: vi.fn<(targets: AgentReviewKeep[]) => string[]>(),
   hunks: vi.fn<(path: string) => object>(),
-  notify: vi.fn<(notice: { title: string }) => void>(),
+  /** What an earlier commit or turn changed too: a diff against `HEAD` or the last turn leaves that out. */
+  earlier: [] as string[],
+  /** What there is to accept, when it isn't what is listed: relative paths. */
+  net: null as string[] | null,
+  /** Relative path → text in the local checkout. */
+  checkout: new Map<string, string>(),
+  accept: vi.fn<(paths: string[] | null, shown?: Shown) => Promise<AgentAcceptOutcome>>(),
+  saveAll: vi.fn(async () => {}),
+  notify: vi.fn<(notice: { title: string; body?: string }) => void>(),
 }));
 
 vi.mock("@/features/vcs/CombinedDiff", async () => {
@@ -30,17 +52,22 @@ vi.mock("@/features/vcs/CombinedDiff", async () => {
       items: CombinedDiffItem[];
       files?: { content: React.ReactNode };
       toolbarStart?: React.ReactNode;
+      toolbarEnd?: React.ReactNode;
       fileActions?: (key: string) => React.ReactNode;
       folded: ReadonlySet<string>;
       handle?: React.Ref<CombinedDiffHandle>;
     }) => {
       React.useImperativeHandle(props.handle, () => ({
         reveal: mocks.reveal,
-        shownText: (key) => (mocks.shown.has(key) ? mocks.shown.get(key) : (mocks.disk.get(key)?.text ?? "")),
+        shownText: (key) => {
+          const path = key.slice(key.lastIndexOf(":") + 1);
+          return mocks.shown.has(path) ? mocks.shown.get(path) : (mocks.disk.get(path)?.text ?? "");
+        },
       }));
       return (
         <div data-combined-scroll tabIndex={-1}>
           {props.toolbarStart}
+          {props.toolbarEnd}
           {props.files?.content}
           {props.items.map(({ key }) => (
             <section key={key} aria-label={key} data-folded={props.folded.has(key)}>
@@ -57,6 +84,37 @@ vi.mock("@/workbench/contributions", async (original) => ({
   ...(await original<object>()),
   notifications: () => ({ notify: mocks.notify }),
 }));
+/** The host's side of accepting, as `worktree.rs` does it. */
+const toAccept = () => mocks.net ?? mocks.changes.map((c) => c.relPath);
+const inTask = (path: string) => mocks.disk.get(`/repo/${path}`)?.text;
+const version = (path: string) => (inTask(path) === undefined ? "" : `bytes of ${inTask(path)}`);
+/** Each row with what accepting it copies, unless it shows a file that is gone, or one that is back. */
+const marked = (rows: readonly AgentChange[], whole = (path: string) => !mocks.earlier.includes(path)) =>
+  rows.map((row): AgentChange => {
+    const now = version(row.relPath);
+    if (!toAccept().includes(row.relPath) || (now === "") !== (row.kind === "deleted")) return { ...row };
+    const accepted = inTask(row.relPath) === mocks.checkout.get(row.relPath);
+    return { ...row, accept: { version: now, accepted, whole: whole(row.relPath) } };
+  });
+const copy = async (paths: string[] | null, shown?: Shown) => {
+  const outcome: AgentAcceptOutcome = { accepted: [], skipped: [] };
+  const seen = (path: string) =>
+    shown?.text !== undefined && path === paths![0]
+      ? shown.text === inTask(path)
+      : !shown || shown.versions[path] === version(path);
+  for (const path of paths ?? toAccept()) {
+    if (!toAccept().includes(path)) outcome.skipped.push({ path, reason: "no longer has a change" });
+    else if (!seen(path)) outcome.skipped.push({ path, reason: "no longer the same" });
+    else if (mocks.checkout.get(path) === "mine") outcome.skipped.push({ path, reason: "has its own changes" });
+    else {
+      outcome.accepted.push(path);
+      if (inTask(path) === undefined) mocks.checkout.delete(path);
+      else mocks.checkout.set(path, inTask(path)!);
+    }
+  }
+  return outcome;
+};
+
 vi.mock("@/platform/ipc", async (original) => {
   const real = await original<typeof import("@/platform/ipc")>();
   const ok = (data: unknown) => Promise.resolve({ status: "ok", data });
@@ -66,9 +124,15 @@ vi.mock("@/platform/ipc", async (original) => {
     onIdeEvent: () => () => {},
     commands: {
       ...real.commands,
-      agentChanges: (_: string, view: string | null) =>
-        ok([...(view === "lastTurn" ? (mocks.turn ?? mocks.changes) : mocks.changes)]),
-      agentGroupedChanges: () => ok({ uncommitted: [...mocks.changes], commits: [] }),
+      agentChanges: async (_: string, view: string | null) => {
+        await mocks.reading;
+        return ok(view === "lastTurn" ? marked(mocks.turn ?? mocks.changes) : marked(mocks.changes, () => true));
+      },
+      agentGroupedChanges: () =>
+        ok({
+          uncommitted: marked(mocks.changes),
+          commits: mocks.commits.map((commit) => ({ ...commit, files: marked(commit.files, () => false) })),
+        }),
       agentRecordedChanges: () => ok(mocks.recorded),
       agentBaseText: () => ok(""),
       vcsBranchInfo: () => ok({ head: "main" }),
@@ -76,10 +140,23 @@ vi.mock("@/platform/ipc", async (original) => {
         mocks.rollback(paths);
         return ok(null);
       },
+      agentAcceptChanges: async (
+        _: string,
+        paths: string[] | null,
+        versions: Record<string, string> | null,
+        text: KnownText | null,
+      ) => ok(await mocks.accept(paths, versions ? { versions, text: text?.text } : undefined)),
+      agentSwapAcceptedChanges: async () => ok(await mocks.accept(null)),
+      agentUnacceptChanges: async () => {
+        mocks.checkout = new Map(toAccept().map((path) => [path, "base"]));
+        return ok({ accepted: [], skipped: [] });
+      },
+      vcsOpenExternalLog: () => ok(null),
       agentReviewKeep: async (targets: AgentReviewKeep[]) => ok(mocks.keep(targets)),
       agentReviewHunks: async (path: string) => ok(mocks.hunks(path)),
       fsProbe: (path: string) => {
-        const text = mocks.disk.get(path)?.text ?? "";
+        const text = mocks.disk.get(path)?.text;
+        if (text === undefined) return Promise.reject(new Error("No such file"));
         return ok({ binary: text.includes("\0") });
       },
       fsStamps: async (paths: string[]) => {
@@ -105,8 +182,8 @@ import { setChangesOptions } from "../changesOptions";
 import { closeAnswers } from "../review/answers";
 import { keepFiles } from "../review/keep";
 import { forgetAnswered, receiveReview, resetReview, useReview } from "../review/store";
-import { refreshChanges, useAgents } from "../store";
-import { ChangesTab } from "./ChangesTab";
+import { acceptChanges, refreshChanges, swapAcceptedChanges, unacceptChanges, useAgents } from "../store";
+import { acceptTaskFile, ChangesTab } from "./ChangesTab";
 
 const NAMES = ["a.ts", "b.ts", "c.ts"];
 const at = (name: string) => `/repo/${name}`;
@@ -156,11 +233,11 @@ const refresh = async () => {
   });
 };
 /** A turn of the agent, during which `edit` runs. */
-const turn = async (edit: () => void) => {
-  setTask({ status: "running" });
+const turn = async (edit: () => void, patch: Partial<AgentTask> = {}) => {
+  setTask({ ...patch, status: "running" });
   edit();
   await refresh();
-  setTask({ status: "ready" });
+  setTask({ ...patch, status: "ready" });
   await refresh();
 };
 
@@ -192,18 +269,36 @@ beforeEach(() => {
     hunks: [],
   }));
   mocks.stamps = true;
+  mocks.reading = null;
   mocks.turn = null;
   mocks.recorded = [];
+  mocks.commits = [];
+  mocks.net = null;
+  mocks.earlier = [];
+  mocks.checkout = new Map(NAMES.map((name) => [name, "base"]));
+  mocks.accept.mockReset().mockImplementation(copy);
   mocks.shown.clear();
   mocks.disk.clear();
   mocks.changes = NAMES.map((name) => change(name));
   NAMES.forEach((name) => write(name, `${name} by the agent`));
-  provideEditorService({ openFile: vi.fn(), openInput: vi.fn(), closeInput: vi.fn() } as never);
+  provideEditorService({
+    openFile: vi.fn(),
+    openInput: vi.fn(),
+    closeInput: vi.fn(),
+    saveAll: mocks.saveAll,
+  } as never);
   useProject.setState({ project: { name: "repo", root: "/repo", trusted: true, isGit: true } as never });
   setChangesOptions({ scope: "task", groupByCommit: true });
   resetReview();
   reviewEdits(false);
-  useAgents.setState({ loaded: true, changes: new Map(), turnChanges: new Map(), entries: new Map() });
+  useAgents.setState({
+    loaded: true,
+    changes: new Map(),
+    turnChanges: new Map(),
+    groupedChanges: new Map(),
+    copies: [],
+    entries: new Map(),
+  });
 });
 afterEach(cleanup);
 
@@ -310,10 +405,9 @@ describe("Keep in a file's header", () => {
     elsewhere.remove();
   });
 
-  it("is there for local tasks only", async () => {
-    await open({ isolation: "worktree", branch: "agent/x", cwd: "/repo/.wt" });
-    expect(screen.queryByRole("button", { name: "Keep" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Rollback…" })).toBeNull();
+  it("isn't there for a worktree made outside the IDE, and neither is Accept…", async () => {
+    await open({ branch: "agent/x", cwd: "/elsewhere/wt" });
+    expect(screen.queryByRole("button", { name: /^(Keep|Accept…|Rollback…)$/ })).toBeNull();
   });
 
   it("counts in Whole Task and Last Turn alike", async () => {
@@ -736,5 +830,386 @@ describe("answers and disk versions", () => {
     await act(async () => {});
     expect(isKept("a.ts")).toBe(false);
     expect(mocks.notify).toHaveBeenCalledOnce();
+  });
+});
+
+describe("Accept… in a worktree task's file header", () => {
+  const worktree = { isolation: "worktree", branch: "agent/x", cwd: "/repo/.wt" } as const;
+  const settle = () => act(async () => void (await new Promise((done) => setTimeout(done, 8))));
+  const region = (key: string) => screen.getByRole("region", { name: key.replace(/(?=[^:]*$)/, "/repo/") });
+  /** What a file's header offers; "accepted" only when it is folded and says so. */
+  const head = (key: string) => {
+    const labels = [...region(key).querySelectorAll("button")].map((b) =>
+      b.disabled ? `(${b.textContent})` : b.textContent,
+    );
+    const accepted = within(region(key)).queryByText("Accepted");
+    expect(!!accepted).toBe(region(key).dataset.folded === "true");
+    return accepted
+      ? "accepted"
+      : (within(region(key)).queryByText("Copying…")?.textContent.trim() ?? labels.join(" "));
+  };
+  const heads = () => NAMES.map((name) => head(name));
+  const waits = "Rollback… Accept…";
+  const press = async (key: string) => {
+    fireEvent.click(within(region(key)).getByRole("button", { name: "Accept…" }));
+    await settle();
+  };
+  const all = () => heads().map((label) => label === "accepted");
+  const notices = () => mocks.notify.mock.calls.map(([{ title, body }]) => [title, body]);
+  const acceptAll = async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Accept All Changes…" }));
+    await settle();
+  };
+  const lastTurn = async (...rows: AgentChange[]) => {
+    mocks.turn = rows;
+    fireEvent.click(screen.getByRole("tab", { name: "Last Turn" }));
+    await settle();
+  };
+  /** Copies that end when told: the first begun is `ends[0]`. */
+  const slowly = () => {
+    const ends: (() => void)[] = [];
+    mocks.accept.mockImplementation(async (paths, shown) => {
+      await new Promise<void>((resolve) => ends.push(resolve));
+      return copy(paths, shown);
+    });
+    return async (n: number) => {
+      await act(async () => ends[n]!());
+      await settle();
+    };
+  };
+  const cannot = "Cannot accept the changes";
+
+  beforeEach(() => setChangesOptions({ groupByCommit: false }));
+  // Saving would write over newer files, or ask where to put an untitled one.
+  afterEach(() => expect(mocks.saveAll).not.toHaveBeenCalled());
+
+  it("asks, copies that file alone, folds it, checks it off and goes to the next", async () => {
+    await open(worktree);
+    expect(heads()).toEqual([waits, waits, waits]);
+    await press("a.ts");
+    expect(mocks.confirm).toHaveBeenCalledOnce();
+    expect(Object.fromEntries(mocks.checkout)).toEqual({ "a.ts": "a.ts by the agent", "b.ts": "base", "c.ts": "base" });
+    expect(all()).toEqual([true, false, false]);
+    expect(screen.getByRole("img", { name: "Accepted" })).toBeVisible();
+    await waitFor(() => expect(button("b.ts", "Accept…")).toHaveFocus());
+    expect(mocks.reveal).toHaveBeenLastCalledWith(at("b.ts"));
+    // The list shows it: no message for each of them.
+    expect(mocks.notify).not.toHaveBeenCalled();
+    expect(fireEvent.keyDown(button("b.ts", "Accept…")!, { key: "Enter", repeat: true })).toBe(false);
+  });
+
+  it("copies nothing when cancelled, folded, or not the text the diff showed at the click", async () => {
+    await open(worktree);
+    mocks.confirm.mockResolvedValueOnce(false);
+    await press("a.ts");
+    mocks.shown.set(at("a.ts"), undefined);
+    await press("a.ts");
+    expect(mocks.reveal).toHaveBeenLastCalledWith(at("a.ts"));
+    expect(mocks.confirm).toHaveBeenCalledOnce();
+    mocks.shown.clear();
+    // It is written while the question is open, and the diff has caught up by the answer.
+    mocks.confirm.mockImplementationOnce(async () => {
+      write("a.ts", "newer");
+      return true;
+    });
+    await press("a.ts");
+    expect(notices()).toEqual([[cannot, "a.ts: no longer the same"]]);
+    expect(mocks.checkout.get("a.ts")).toBe("base");
+    expect(all()).toEqual([false, false, false]);
+    // Its buttons were away meanwhile.
+    expect(button("a.ts", "Accept…")).toHaveFocus();
+    await press("a.ts");
+    expect(all()).toEqual([true, false, false]);
+  });
+
+  it.each([
+    ["is older than the list", "older"],
+    ["couldn't be read", null],
+  ])("copies nothing of a text while its diff %s", async (_, shown) => {
+    await open(worktree);
+    mocks.shown.set(at("a.ts"), shown);
+    await press("a.ts");
+    expect(notices()).toEqual([[cannot, "a.ts: no longer the same"]]);
+    expect(mocks.checkout.get("a.ts")).toBe("base");
+  });
+
+  it.each([
+    ["a binary file rewritten since", waits, () => write("a.ts", "\0two, never shown")],
+    ["a binary file gone since", "Rollback…", () => mocks.disk.delete(at("a.ts"))],
+  ])("copies nothing of %s", async (_, after, edit) => {
+    write("a.ts", "\0one");
+    mocks.shown.set(at("a.ts"), null);
+    await open(worktree);
+    edit();
+    await press("a.ts");
+    expect(notices()).toEqual([[cannot, expect.stringMatching(/no longer the same|No such file/)]]);
+    expect(mocks.checkout.get("a.ts")).toBe("base");
+    // The list was read again.
+    expect(head("a.ts")).toBe(after);
+  });
+
+  it("copies nothing of a deletion that is back", async () => {
+    mocks.changes[0] = change("a.ts", "deleted");
+    mocks.disk.delete(at("a.ts"));
+    await open(worktree);
+    write("a.ts", "never shown");
+    await press("a.ts");
+    expect(notices()).toEqual([[cannot, "a.ts: no longer the same"]]);
+    expect(mocks.checkout.get("a.ts")).toBe("base");
+    // The row that still says deleted offers nothing.
+    expect(head("a.ts")).toBe("Rollback…");
+  });
+
+  it("says why a file wasn't accepted, and lets it be tried again", async () => {
+    await open(worktree);
+    mocks.checkout.set("a.ts", "mine");
+    await press("a.ts");
+    mocks.accept.mockRejectedValueOnce(new Error("the agent is working"));
+    await press("a.ts");
+    mocks.net = ["b.ts", "c.ts"];
+    await press("a.ts");
+    expect(notices()).toEqual([
+      [cannot, "a.ts: has its own changes"],
+      [cannot, "the agent is working"],
+      [cannot, "a.ts: no longer has a change"],
+    ]);
+    expect(heads()).toEqual(["Rollback…", waits, waits]);
+    expect(mocks.reveal).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the agent changes it", () => write("a.ts", "again")],
+    ["it is changed back in the checkout", () => mocks.checkout.set("a.ts", "base")],
+  ])("asks again once %s, in every view", async (_, edit) => {
+    setChangesOptions({ groupByCommit: true });
+    await open(worktree);
+    await press("uncommitted:a.ts");
+    await press("uncommitted:b.ts");
+    await turn(edit, worktree);
+    expect(NAMES.map((name) => head(`uncommitted:${name}`))).toEqual([waits, "accepted", waits]);
+    await lastTurn(change("a.ts"), change("b.ts"));
+    expect([head("a.ts"), head("b.ts")]).toEqual([waits, "accepted"]);
+  });
+
+  it("asks again for a file deleted after it was accepted", async () => {
+    await open(worktree);
+    await press("a.ts");
+    await turn(() => {
+      mocks.disk.delete(at("a.ts"));
+      mocks.changes[0] = change("a.ts", "deleted");
+    }, worktree);
+    expect(all()).toEqual([false, false, false]);
+    await press("a.ts");
+    expect(all()).toEqual([true, false, false]);
+    expect(mocks.checkout.has("a.ts")).toBe(false);
+  });
+
+  const commit = { id: "1", shortId: "1", summary: "", message: "", timeMs: 1, parent: "0" };
+
+  it("isn't on a diff that leaves out what an earlier commit or turn changed", async () => {
+    setChangesOptions({ groupByCommit: true });
+    mocks.earlier = ["b.ts"];
+    mocks.commits = [{ ...commit, files: [change("b.ts")] }];
+    await open(worktree);
+    const labels = () => ["uncommitted:a.ts", "uncommitted:b.ts", "uncommitted:c.ts", "commit:1:b.ts"].map(head);
+    expect(labels()).toEqual([waits, "Rollback…", waits, ""]);
+    await press("uncommitted:a.ts");
+    await waitFor(() =>
+      expect(within(region("uncommitted:c.ts")).getByRole("button", { name: "Accept…" })).toHaveFocus(),
+    );
+    await lastTurn(change("a.ts"), change("b.ts"));
+    expect([head("a.ts"), head("b.ts")]).toEqual(["accepted", "Rollback…"]);
+    // The list of everything since the start shows all of it.
+    act(() => setChangesOptions({ groupByCommit: false }));
+    fireEvent.click(screen.getByRole("tab", { name: "Whole Task" }));
+    await refresh();
+    expect(heads()).toEqual(["accepted", waits, waits]);
+  });
+
+  it("checks off the files of commits that are in the checkout", async () => {
+    setChangesOptions({ groupByCommit: true });
+    mocks.earlier = ["a.ts"];
+    mocks.commits = [
+      { ...commit, id: "2", files: [change("a.ts"), change("d.ts")] },
+      { ...commit, files: [change("d.ts", "deleted")] },
+    ];
+    mocks.net = ["a.ts", "b.ts", "c.ts", "d.ts"];
+    write("d.ts", "d.ts by the agent");
+    await open(worktree);
+    const labels = () => ["uncommitted:a.ts", "commit:2:a.ts", "commit:2:d.ts", "commit:1:d.ts"].map(head);
+    expect(labels()).toEqual(["Rollback…", "", "", ""]);
+    await act(async () => void (await acceptTaskFile({ id: "t" }, ["a.ts"])));
+    expect(labels()).toEqual(["accepted", "accepted", "", ""]);
+    await act(async () => void (await acceptChanges("t", null)));
+    // A commit's row that shows a file gone doesn't show the one there is.
+    expect(labels()).toEqual(["accepted", "accepted", "accepted", ""]);
+    for (const shut of screen.getAllByRole("treeitem", { expanded: false }))
+      fireEvent.mouseDown(shut.querySelector("[data-tree-toggle]")!);
+    const checked = screen.getAllByRole("treeitem").flatMap((row) => {
+      const name = /[a-d]\.ts/.exec(row.textContent)?.[0];
+      return name && within(row).queryByRole("img", { name: "Accepted" }) ? [name] : [];
+    });
+    expect(checked).toEqual(["a.ts", "b.ts", "c.ts", "a.ts", "d.ts"]);
+  });
+
+  it("copies from the chat what is there at the click", async () => {
+    await open(worktree);
+    act(() => setChangesOptions({ groupByCommit: true }));
+    await refresh();
+    // The list kept for the chat isn't read again for this view.
+    await turn(() => write("a.ts", "again"), worktree);
+    await act(async () => void (await acceptTaskFile({ id: "t" }, "a.ts")));
+    expect(notices()).toEqual([["Changes accepted", undefined]]);
+    expect(mocks.checkout.get("a.ts")).toBe("again");
+    mocks.confirm.mockClear();
+    mocks.reading = Promise.reject(new Error("the host is gone"));
+    await act(async () => void (await acceptTaskFile({ id: "t" }, "b.ts")));
+    expect(notices().slice(1)).toEqual([[cannot, "the host is gone"]]);
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    mocks.reading = null;
+  });
+
+  it("names the old name of a rename as gone, unless it has a row of its own", async () => {
+    mocks.changes = [change("a.ts"), { ...change("b.ts"), oldPath: "a.ts" }, { ...change("c.ts"), oldPath: "old.ts" }];
+    await open(worktree);
+    await press("c.ts");
+    await acceptAll();
+    const named = mocks.accept.mock.calls.map(([, shown]) => shown!.versions);
+    const c = { "old.ts": "", "c.ts": version("c.ts") };
+    expect(named).toEqual([c, { ...c, "a.ts": version("a.ts"), "b.ts": version("b.ts") }]);
+  });
+
+  it("isn't on commits, nor on a file that is as the task found it", async () => {
+    setChangesOptions({ groupByCommit: true });
+    mocks.commits = [{ ...commit, files: [change("d.ts")] }];
+    mocks.net = ["a.ts", "c.ts", "d.ts"];
+    await open(worktree);
+    const labels = ["uncommitted:a.ts", "uncommitted:b.ts", "uncommitted:c.ts", "commit:1:d.ts"].map(head);
+    expect(labels).toEqual([waits, "Rollback…", waits, ""]);
+    // On to the next one there is.
+    await press("uncommitted:a.ts");
+    await waitFor(() =>
+      expect(within(region("uncommitted:c.ts")).getByRole("button", { name: "Accept…" })).toHaveFocus(),
+    );
+    await press("uncommitted:c.ts");
+    await waitFor(() => expect(document.activeElement).toHaveAttribute("data-combined-scroll"));
+  });
+
+  it("copies with Accept All the files it asked about, as they were then", async () => {
+    await open(worktree);
+    mocks.confirm.mockImplementationOnce(async () => {
+      write("c.ts", "written while it asks");
+      mocks.changes.push(change("d.ts"));
+      write("d.ts", "new, not asked about");
+      return true;
+    });
+    mocks.checkout.set("b.ts", "mine");
+    // And one edited as soon as its copy is made.
+    mocks.accept.mockImplementationOnce(async (paths, shown) => {
+      const outcome = await copy(paths, shown);
+      write("a.ts", "edited after its copy");
+      return outcome;
+    });
+    await acceptAll();
+    expect(mocks.accept.mock.calls[0]![0]).toEqual(NAMES);
+    expect(Object.fromEntries(mocks.checkout)).toEqual({ "a.ts": "a.ts by the agent", "b.ts": "mine", "c.ts": "base" });
+    expect(notices()).toEqual([
+      ["Changes accepted, some files kept", "b.ts: has its own changes\nc.ts: no longer the same"],
+    ]);
+    expect([...all(), head("d.ts")]).toEqual([false, false, false, waits]);
+  });
+
+  it("has nothing for Accept All in a last turn that only put files back", async () => {
+    await open(worktree);
+    mocks.changes = [];
+    await lastTurn(change("a.ts"));
+    expect(head("a.ts")).toBe("Rollback…");
+    await acceptAll();
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(notices()).toEqual([["Nothing to apply", undefined]]);
+  });
+
+  it("names a few of many files left alone", async () => {
+    mocks.changes = Array.from({ length: 1000 }, (_, i) => change(`f${i}.ts`));
+    mocks.changes.forEach((c) => write(c.relPath, "x"));
+    mocks.checkout = new Map(mocks.changes.map((c) => [c.relPath, "mine"]));
+    setTask(worktree);
+    await act(async () => void (await acceptTaskFile({ id: "t" }, null)));
+    expect(notices()).toEqual([[cannot, "f0.ts, f1.ts, f2.ts, f3.ts, f4.ts … (+995): has its own changes"]]);
+  });
+
+  it("is the same answer from the chat or swapped in, and undone by Undo Accept", async () => {
+    await open(worktree);
+    await act(async () => void (await acceptTaskFile({ id: "t" }, "c.ts")));
+    expect(all()).toEqual([false, false, true]);
+    await act(async () => void (await unacceptChanges("t")));
+    expect(all()).toEqual([false, false, false]);
+    await act(async () => void (await swapAcceptedChanges("other", "t")));
+    expect(all()).toEqual([true, true, true]);
+  });
+
+  it("shows a copy under way and offers nothing else until it ended", async () => {
+    await open(worktree);
+    const end = slowly();
+    await press("a.ts");
+    expect(heads()).toEqual(["Copying…", "(Rollback…) (Accept…)", "(Rollback…) (Accept…)"]);
+    expect(screen.getByRole("button", { name: "Accept All Changes…" })).toBeDisabled();
+    fireEvent.click(button("b.ts", "Accept…")!);
+    expect(mocks.confirm).toHaveBeenCalledOnce();
+    await end(0);
+    expect(heads()).toEqual(["accepted", waits, waits]);
+    await waitFor(() => expect(button("b.ts", "Accept…")).toHaveFocus());
+  });
+
+  it.each([
+    [0, 1],
+    [1, 0],
+  ])("waits for both of two copies, whichever ends first (%i)", async (first, second) => {
+    await open(worktree);
+    const end = slowly();
+    await press("a.ts");
+    // From the chat, which has its own button.
+    await act(async () => void acceptTaskFile({ id: "t" }, ["b.ts"]));
+    await settle();
+    await end(first);
+    const running = heads().map((label) => label === "Copying…");
+    expect(running).toEqual([first === 1, first === 0, false]);
+    expect(head("c.ts")).toBe("(Rollback…) (Accept…)");
+    await end(second);
+    expect(heads()).toEqual(["accepted", "accepted", waits]);
+  });
+
+  it("gives the buttons back when only the list never comes", async () => {
+    await open(worktree);
+    let come!: () => void;
+    vi.useFakeTimers();
+    try {
+      mocks.reading = new Promise((done) => (come = done));
+      fireEvent.click(button("a.ts", "Accept…")!);
+      await act(() => vi.advanceTimersByTimeAsync(9000));
+      expect(head("a.ts")).toBe("Copying…");
+      await act(() => vi.advanceTimersByTimeAsync(2000));
+      expect(heads()).toEqual([waits, waits, waits]);
+    } finally {
+      vi.useRealTimers();
+      await act(async () => come());
+    }
+  });
+
+  it("knows a file accepted while the tab was closed", async () => {
+    const tab = await open(worktree);
+    const end = slowly();
+    await press("a.ts");
+    tab.unmount();
+    closeAnswers("t");
+    await end(0);
+    await open(worktree);
+    await settle();
+    expect(all()).toEqual([true, false, false]);
+  });
+
+  it("waits while the agent works", async () => {
+    await open({ ...worktree, status: "running" });
+    expect(head("a.ts")).toBe("(Rollback…) (Accept…)");
   });
 });

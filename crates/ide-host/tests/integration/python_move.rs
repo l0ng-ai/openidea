@@ -85,6 +85,11 @@ impl Project {
             let text = self.text(&file).await;
             std::fs::write(self.root.join(file), text).unwrap();
         }
+        self.run()
+    }
+
+    /// Runs `main.py` with the files as they are on disk, opening none of them.
+    fn run(&self) -> String {
         let out = std::process::Command::new(if cfg!(windows) { "python" } else { "python3" })
             .args(["-B", "main.py"])
             .current_dir(&self.root)
@@ -423,6 +428,95 @@ async fn refuses_a_move_that_a_local_name_would_capture() {
     assert!(fine.contains("    f = f()\n\n    def m(self):\n        return f()\n"), "{fine}");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs pylsp on PATH"]
+async fn refuses_a_destination_that_assigns_the_moved_name() {
+    let source = "limit = 10\ntable = {}\n";
+    let p = Project::new(&[
+        ("a.py", source),
+        ("store.py", "import a\n\n\ndef put():\n    a.limit = 3\n"),
+        ("add.py", "import a\n\n\ndef put():\n    a.limit += 3\n"),
+        ("top.py", "import a\n\na.limit = 3\n"),
+        ("drop.py", "import a\n\n\ndef put():\n    del a.limit\n"),
+        ("shared.py", "from a import limit\n\n\ndef put():\n    global limit\n    limit = 3\n"),
+        ("again.py", "from a import limit\n\nlimit = 3\n"),
+        (
+            "item.py",
+            "import a\nfrom a import table\n\n\ndef put():\n    global table\n    a.table['x'] = 3\n    return table\n",
+        ),
+        ("main.py", "import item\n\nprint(item.put())\n"),
+    ])
+    .await;
+    let before = p.output().await;
+    for (dest, reason) in [
+        ("store.py", "store.py:5: 'a.limit' is assigned here"),
+        ("add.py", "add.py:5: 'a.limit' is assigned here"),
+        ("top.py", "top.py:3: 'a.limit' is assigned here"),
+        ("drop.py", "drop.py:5: 'a.limit' is assigned here"),
+        ("shared.py", "'limit' is written through 'global' in shared.py"),
+        ("again.py", "'limit' is already defined in again.py"),
+    ] {
+        let error = p.try_move("a.py", &["limit"], dest).await.unwrap_err();
+        assert!(error.contains(reason), "{dest}: {error}");
+    }
+    assert_eq!(p.text("a.py").await, source);
+    // changing what the name holds is not assigning the name, `global` alone is not either
+    p.try_move("a.py", &["table"], "item.py").await.unwrap();
+    assert!(p.text("item.py").await.contains("    table['x'] = 3\n"));
+    assert_eq!(p.output().await, before);
+}
+
+/// `helper = wrap(helper)` after the import: importing `helper` again would lose the wrapper.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs pylsp on PATH"]
+async fn refuses_moved_code_that_needs_an_import_assigned_again() {
+    let source = "from lib import helper, plain, typed\n\n\ndef wrap(f):\n    return lambda: 'wrapped ' + f()\n\n\n\
+                  helper = wrap(helper)\nif helper:\n    plain = wrap(plain)\ntyped: object\n\n\n\
+                  def f():\n    return helper()\n\n\ndef g():\n    return plain()\n\n\ndef h():\n    return typed()\n";
+    let fallback = "try:\n    from lib import helper\nexcept ImportError:\n    helper = None\n\n\n\
+                    def k():\n    return helper()\n";
+    let p = Project::new(&[
+        ("a.py", source),
+        ("fallback.py", fallback),
+        ("lib.py", "def helper():\n    return 'helper'\n\n\nplain = typed = helper\n"),
+        ("main.py", "from a import f, g, h\nfrom fallback import k\n\nprint(f(), g(), h(), k())\n"),
+    ])
+    .await;
+    let before = p.output().await;
+    for (name, import) in [("f", "helper"), ("g", "plain")] {
+        for dest in ["lib.py", "new.py"] {
+            let error = p.try_move("a.py", &[name], dest).await.unwrap_err();
+            assert!(error.contains(&format!("'{import}' is imported or assigned in several places")), "{error}");
+        }
+    }
+    // an annotation assigns nothing, and a fallback for a failed import is still an import
+    p.try_move("a.py", &["h"], "new.py").await.unwrap();
+    assert!(p.text("new.py").await.starts_with("from lib import typed\n"));
+    p.try_move("fallback.py", &["k"], "lib.py").await.unwrap();
+    assert!(!p.text("lib.py").await.contains("import"));
+    assert_eq!(p.output().await, before);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs pylsp on PATH"]
+async fn warns_when_a_later_assignment_no_longer_reaches_a_module() {
+    let p = Project::new(&[
+        (
+            "a.py",
+            "state = None\n\n\ndef init():\n    global state\n    state = 5\n\n\ndef read():\n    return state\n\n\n\
+             def fetch():\n    return 1\n\n\ndef alone():\n    return 2\n\n\ndef run():\n    return fetch()\n",
+        ),
+        ("has.py", "from a import state\n"),
+        ("fake.py", "import a\n\na.fetch = lambda: 3\na.alone = lambda: 4\n"),
+    ])
+    .await;
+    // also when the destination imports the name already
+    let warnings = p.try_move("a.py", &["read"], "has.py").await.unwrap();
+    assert_eq!(warnings, ["'state' is written through 'global' in a.py; has.py won't see the new value."]);
+    let warnings = p.try_move("a.py", &["fetch", "alone"], "c.py").await.unwrap();
+    assert_eq!(warnings, ["fake.py:3: 'fetch' is assigned here; a no longer sees the new value."]);
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "needs pylsp on PATH"]
@@ -447,7 +541,8 @@ async fn closed_files_in_other_encodings_and_package_imports() {
     .await;
     // GBK, not UTF-8
     std::fs::write(p.root.join("gbk.py"), b"# -*- coding: gbk -*-\n# \xd6\xd0\nimport os\n").unwrap();
-    let before = p.output_without(&["gbk.py"]).await;
+    // `output` would open the files and write them back without the byte order mark.
+    let before = p.run();
     p.try_move("pkg/__init__.py", &["helper"], "pkg/tools.py").await.unwrap();
     assert!(std::fs::read(p.root.join("bom.py")).unwrap().starts_with("\u{feff}import os\n".as_bytes()));
     assert!(p.text("pkg/__init__.py").await.starts_with("# Copyright ACME"));

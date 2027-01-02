@@ -20,12 +20,29 @@ vi.mock("@/platform/ipc", async (orig) => {
   return {
     ...real,
     isTauri: () => true,
-    commands: { ...real.commands, lspWorkspaceSymbols, fsFindPackageDir, fsReadText, fsProbe, lspGoto },
+    commands: {
+      ...real.commands,
+      lspWorkspaceSymbols,
+      fsFindPackageDir,
+      fsReadText,
+      fsProbe,
+      lspGoto,
+      lspGotoDefinition: async (
+        doc: Parameters<typeof lspGoto>[0],
+        pos: Parameters<typeof lspGoto>[1],
+        exact: Parameters<typeof lspGoto>[3],
+      ) => {
+        const answer = await lspGoto(doc, pos, "definition", exact);
+        if (answer.status !== "ok") return answer;
+        return { status: "ok" as const, data: { targets: answer.data, origin: null } };
+      },
+    },
   };
 });
 vi.mock("./syntaxFallback", async (orig) => ({ ...(await orig<object>()), indexDefinitions }));
 
-const { javaServiceTypeAt, javaServiceTypeProbe, splitServiceType } = await import("./javaServiceTypeNavigation");
+const { javaServiceTypeAt, javaServiceTypeProbe, javaServiceTypeTarget, splitServiceType } =
+  await import("./javaServiceTypeNavigation");
 const { javaPackageAt } = await import("./javaPackageNavigation");
 const { gotoTargets, navigationExtension } = await import("./navigation");
 const { invalidateConfigurationNavigation } = await import("./configurationNavigation");
@@ -203,6 +220,23 @@ describe("Go to Declaration on a module-info service type", () => {
     view.dispatch({ selection: { anchor: offset } });
     await gotoTargets(view, "definition");
     expect(open).toHaveBeenCalledExactlyOnceWith(SYSTEM, { line: 123, col: 18 });
+  });
+
+  it.each(["Outer.Inner", "Outer$Inner"])("distinguishes the service in %s from namesakes", async (owner) => {
+    const name = "com.acme.api.Outer.Inner.Service";
+    const path = "/p/com/acme/api/Outer.java";
+    const symbol = (container: string, line: number) => ({
+      name: "Service",
+      kind: "interface" as const,
+      container,
+      location: { path, range: { start: { line, col: 12 }, end: { line, col: 19 } } },
+    });
+    lspWorkspaceSymbols.mockResolvedValue({
+      status: "ok",
+      data: [symbol("com.acme.api", 1), symbol("com.acme.api.Outer", 3), symbol(`com.acme.api.${owner}`, 5)],
+    });
+    const target = await javaServiceTypeTarget(view, APP, { name, from: 0, to: name.length });
+    expect(target).toEqual({ path, line: 5, col: 12 });
   });
 
   it("falls back to the package's source file when workspace symbols have no answer", async () => {
