@@ -24,6 +24,7 @@
     "gen:bindings": "cargo test -p openidea --test export_bindings",
     "gen:icons": "node scripts/gen-icons.ts",
     "gen:windows-icons": "node scripts/gen-icons.ts --windows",
+    "gen:file-type-icons": "node scripts/gen-icons.ts --file-types",
     "gen:angular-grammar": "lezer-generator src/editor/core/cm/angular/angular.grammar --typeScript -o src/editor/core/cm/angular/parser.ts",
     "gen:ejs-grammar": "lezer-generator src/editor/core/cm/ejs/ejs.grammar --typeScript --noTerms -o src/editor/core/cm/ejs/parser.ts",
     "gen:jsp-grammar": "lezer-generator src/editor/core/cm/jsp/jsp.grammar --typeScript -o src/editor/core/cm/jsp/parser.ts",

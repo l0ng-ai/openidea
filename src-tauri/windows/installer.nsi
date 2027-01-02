@@ -767,6 +767,9 @@ Section Install
     DeleteRegKey SHCTX "Software\Classes\Directory\Background\shell\OpenIDEA"
   ${EndIf}
 
+  ; Offer OpenIDEA for its file types, without changing any default app.
+  !insertmacro InstallFileTypes
+
   ; Create uninstaller
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
@@ -903,11 +906,12 @@ Section Uninstall
   {{/each}}
 
 
-  ; Remove Explorer entries unless this is an in-place update.
+  ; Remove Explorer entries and file types unless this is an in-place update.
   ${If} $UpdateMode <> 1
     DeleteRegKey SHCTX "Software\Classes\Directory\shell\OpenIDEA"
     DeleteRegKey SHCTX "Software\Classes\*\shell\OpenIDEA"
     DeleteRegKey SHCTX "Software\Classes\Directory\Background\shell\OpenIDEA"
+    !insertmacro UninstallFileTypes
   ${EndIf}
 
   ; Delete uninstaller
