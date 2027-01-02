@@ -523,6 +523,27 @@
 .docBody {
   padding: 10px 14px;
 }
+/* A plugin's picture, on the image viewer's checkerboard so that a transparent one is seen in
+   either theme. */
+.docImage {
+  max-width: 100%;
+  margin-top: var(--space-2);
+  border-radius: var(--radius-small);
+  overflow: hidden;
+  background-color: var(--bg-elev);
+  background-image:
+    linear-gradient(45deg, var(--bg-hover) 25%, transparent 25%, transparent 75%, var(--bg-hover) 75%),
+    linear-gradient(45deg, var(--bg-hover) 25%, transparent 25%, transparent 75%, var(--bg-hover) 75%);
+  background-size: 16px 16px;
+  background-position:
+    0 0,
+    8px 8px;
+}
+.docImage img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
 .docBody :global(mark[data-doc-search-match]) {
   border-radius: 2px;
   background: var(--bg-search-match);

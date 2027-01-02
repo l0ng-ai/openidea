@@ -37,6 +37,7 @@ import {
 import { DocFindBar } from "./DocFindBar";
 import type { DocEntry } from "./popupStore";
 import { activateDocMatch, clearDocSearch, highlightDocSearch, type DocSearchMatch } from "./docSearch";
+import { hoverImage } from "./hoverImage";
 import { renderMarkup } from "./markdown";
 import { useDocumentationFontZoomSurface } from "./fontZoom";
 import styles from "./Popups.module.css";
@@ -275,7 +276,10 @@ export function DocView({
           build={() => {
             const dom = renderMarkup(entry.markup, entry.language, docLinkHandler(host), prepareDocSignature);
             linkSignatureTypes(dom, host, entry);
-            return dom;
+            if (!entry.image) return dom;
+            const body = document.createElement("div");
+            body.append(dom, hoverImage(entry.image, onResize));
+            return body;
           }}
         />
       )}

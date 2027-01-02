@@ -4766,6 +4766,14 @@ pub(crate) mod hover_bindings {
     });
 }
 
+/// The optional `hover-image-provider` export (API 1.28), bound on its own when present.
+pub(crate) mod hover_image_bindings {
+    wasmtime::component::bindgen!({
+        world: "hover-image-exports", path: "../../wit",
+        with: { "openidea:plugin/types": super::bindings::openidea::plugin::types },
+    });
+}
+
 pub(crate) mod inlay_bindings {
     wasmtime::component::bindgen!({
         world: "inlay-hints", path: "../../wit",

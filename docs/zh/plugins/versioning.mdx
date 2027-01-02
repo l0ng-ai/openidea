@@ -45,6 +45,8 @@ description: "engines.openidea、插件 API 从 1.0 到 1.28 的各个版本，�
 
 在 1.28.0 中，`net:setting:<key>` 也可以指定 `array` 设置：字符串列表的每一项，或表格中标了 `"format": "uri"` 的列，各填一个主机。
 
+可选导出 `hover-image-provider`（`HoverProvider::hover_image`，`register_plugin!(T, hover_image)`）：悬停可以附带项目内的图片路径，由 IDE 读取并在文本下方显示缩略图。需要 `project.read` 权限和受信任的项目。只导出 `hover-provider` 的插件不受影响。
+
 可选导出 `definition-origin-provider`（`Providers::definition_origin`，`register_plugin!(T, providers, definition_origin)`）：跳转到声明可以给出符号的源范围。插件返回该范围时，⌘ 悬停会给它加下划线，⌘ 点击以它为命中区域；指针在范围内移动不会再次询问插件。省略该导出的插件仍使用编辑器分词。查找用法和重命名的语义不变。
 
 `net.fetch-with-options`、`net.fetch-stream-with-options` 和 `net.start-with-options`（`host::fetch_with_options` 等）接受 `HttpOptions::default().follow_redirects(false)`：此时原样返回 `3xx` 响应，不会访问重定向目标。
@@ -96,6 +98,7 @@ engines.openidea = "^1.4"
 | `markdown.codeBlock` 菜单                                                                                                                                                                                                                                                                                                                  | `^1.28` |
 | `[[contributes.dialogs]]` 的 `dismissOnOutsideClick`                                                                                                                                                                                                                                                                                       | `^1.28` |
 | 可选导出 `definition-origin-provider`                                                                                                                                                                                                                                                                                                      | `^1.28` |
+| 可选导出 `hover-image-provider`                                                                                                                                                                                                                                                                                                            | `^1.28` |
 | `editor.language-for-path`（`host::language_for_path`）                                                                                                                                                                                                                                                                                    | `^1.28` |
 | `Debugger::LaunchBuilt`（调试时先构建，再启动程序）                                                                                                                                                                                                                                                                                        | `^1.28` |
 
