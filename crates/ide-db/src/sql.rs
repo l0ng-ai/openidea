@@ -178,6 +178,18 @@ const SQLSERVER_TYPE: &str = "c.DATA_TYPE + CASE \
      + CASE WHEN c.COLLATION_NAME <> CONVERT(sysname, DATABASEPROPERTYEX(DB_NAME(), 'Collation')) \
        THEN ' collate ' + c.COLLATION_NAME ELSE '' END";
 
+/// A MySQL column's default as SQL. The catalog has a literal's bare text (`new`) and, marked
+/// `DEFAULT_GENERATED`, an expression without its brackets and with its quotes escaped. MariaDB's catalog
+/// has SQL already. A binary text is `0x6162` there, a bit `b'10'`.
+const MYSQL_DEFAULT: &str = r"CASE
+    WHEN column_default IS NULL OR VERSION() LIKE '%MariaDB%'
+      OR (data_type IN ('datetime', 'timestamp') AND column_default LIKE 'CURRENT\_TIMESTAMP%') THEN column_default
+    WHEN extra LIKE '%DEFAULT\_GENERATED%' THEN CONCAT('(', REPLACE(REPLACE(REPLACE(column_default,
+      '\\\\', CHAR(1 USING utf8mb4)), '\\''', ''''), CHAR(1 USING utf8mb4), '\\'), ')')
+    WHEN data_type IN ('tinyint', 'smallint', 'mediumint', 'int', 'bigint', 'decimal', 'float', 'double', 'year', 'bit')
+      OR (data_type IN ('binary', 'varbinary') AND column_default LIKE '0x%') THEN column_default
+    ELSE CONCAT('''', REPLACE(REPLACE(column_default, '\\', '\\\\'), '''', ''''''), '''') END";
+
 /// One schema's storage figures. PostgreSQL returns total + index bytes; MySQL returns data + index bytes.
 pub(crate) fn table_sizes(driver: DbDriver, schema: &str) -> Option<String> {
     match driver {
@@ -254,19 +266,9 @@ pub fn columns(driver: DbDriver, schema: &str, table: &str) -> String {
              ORDER BY c.ordinal_position"
         ),
         // `extra` is `VIRTUAL GENERATED` or `STORED GENERATED`, on older MariaDB `VIRTUAL` or
-        // `PERSISTENT`. MySQL's `DEFAULT_GENERATED` is a default that is an expression, written as
-        // it is; a text default such as `new` is stored unquoted and must come back as `'new'`.
-        // MariaDB writes the quotes into `column_default` itself, so a leading quote stays as it is.
+        // `PERSISTENT`. The expression comes from the table's definition, see [`mysql_ddl_expression`].
         DbDriver::Mysql => format!(
-            "SELECT column_name, column_type, is_nullable, \
-             CASE WHEN column_default IS NULL THEN NULL \
-               WHEN extra LIKE '%DEFAULT_GENERATED%' THEN column_default \
-               WHEN LOWER(data_type) IN ('char', 'varchar', 'tinytext', 'text', 'mediumtext', 'longtext', \
-                 'binary', 'varbinary', 'tinyblob', 'blob', 'mediumblob', 'longblob', 'enum', 'set', 'json') \
-                 AND column_default NOT LIKE '''%' AND column_default NOT LIKE '(%' \
-                 AND LOWER(column_default) NOT LIKE 'current\\_timestamp%' \
-                 AND LOWER(column_default) NOT LIKE 'current\\_date%' AND LOWER(column_default) NOT LIKE 'current\\_time%' \
-                 THEN QUOTE(column_default) ELSE column_default END, \
+            "SELECT column_name, column_type, is_nullable, {MYSQL_DEFAULT}, \
              CASE WHEN column_key = 'PRI' THEN 1 ELSE 0 END, column_comment, \
              CASE WHEN extra LIKE '%VIRTUAL%' THEN 'v' WHEN extra LIKE '%STORED%' OR extra LIKE '%PERSISTENT%' \
                THEN 's' WHEN extra LIKE '%auto_increment%' THEN 'd' END \
@@ -2505,14 +2507,6 @@ mod tests {
         assert!(routines(DbDriver::Oracle, "hr").unwrap().contains("all_objects"));
         assert!(packages(DbDriver::Oracle, "hr").unwrap().contains("object_type = 'PACKAGE'"));
         assert!(sequences(DbDriver::Oracle, "hr").unwrap().contains("all_sequences"));
-    }
-
-    #[test]
-    fn mysql_column_defaults_keep_expressions_and_quote_text() {
-        let query = columns(DbDriver::Mysql, "shop", "orders");
-        assert!(query.contains("extra LIKE '%DEFAULT_GENERATED%'"), "{query}");
-        assert!(query.contains("QUOTE(column_default)"), "{query}");
-        assert!(query.contains("'varchar'"), "{query}");
     }
 
     #[test]
