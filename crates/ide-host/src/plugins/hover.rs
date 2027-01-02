@@ -1,5 +1,33 @@
-use ide_lsp::types::{Hover, Markup};
+use ide_lsp::types::{Hover, HoverImage, Markup};
 use ide_plugin::PluginHover;
+use std::path::Path;
+
+/// Largest picture file a hover shows.
+const MAX_IMAGE_BYTES: u64 = 10 << 20;
+/// Most pixels the webview decodes for one: 128 MiB as RGBA.
+const MAX_IMAGE_PIXELS: u64 = 32 << 20;
+
+/// The first picture named by `hovers` that the hover can show, for a document of the project at
+/// `root`. The caller checks that the project is trusted.
+pub(crate) fn shown_image(root: &Path, hovers: &[PluginHover]) -> Option<HoverImage> {
+    hovers.iter().filter_map(|h| h.image.as_deref()).find_map(|path| project_image(root, path))
+}
+
+/// `path` when it is a picture inside the project, or a member of its workspace, within the limits.
+fn project_image(root: &Path, path: &str) -> Option<HoverImage> {
+    let file = ide_plugin::resolve_in_root(root, path)
+        .or_else(|_| ide_plugin::resolve_in_roots(&crate::project::workspace_member_roots(root), path))
+        .ok()?;
+    if !matches!(ide_vfs::image_mime(&file)?, "image/png" | "image/jpeg" | "image/gif" | "image/webp") {
+        return None;
+    }
+    let meta = std::fs::metadata(&file).ok()?;
+    if !meta.is_file() || meta.len() > MAX_IMAGE_BYTES {
+        return None;
+    }
+    let (width, height) = crate::ops::bytes::image_size(&file, &[root.to_path_buf()]).ok()??;
+    (u64::from(width) * u64::from(height) <= MAX_IMAGE_PIXELS).then(|| HoverImage { path: file.into(), width, height })
+}
 
 pub(crate) fn merge(server: Option<Hover>, plugin: Vec<PluginHover>) -> Option<Hover> {
     if plugin.is_empty() {
@@ -17,7 +45,7 @@ pub(crate) fn merge(server: Option<Hover>, plugin: Vec<PluginHover>) -> Option<H
         range = range.or(h.range);
         parts.push(h.markdown);
     }
-    Some(Hover { contents: Markup { kind: "markdown".into(), value: parts.join("\n\n---\n\n") }, range })
+    Some(Hover { contents: Markup { kind: "markdown".into(), value: parts.join("\n\n---\n\n") }, range, image: None })
 }
 
 fn escape(plain: &str) -> String {
@@ -46,11 +74,11 @@ mod tests {
     }
 
     fn plugin(markdown: &str, at: Option<Range>) -> PluginHover {
-        PluginHover { markdown: markdown.into(), range: at }
+        PluginHover { markdown: markdown.into(), range: at, image: None }
     }
 
     fn server(kind: &str, value: &str, at: Option<Range>) -> Hover {
-        Hover { contents: Markup { kind: kind.into(), value: value.into() }, range: at }
+        Hover { contents: Markup { kind: kind.into(), value: value.into() }, range: at, image: None }
     }
 
     #[test]

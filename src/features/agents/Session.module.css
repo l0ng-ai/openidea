@@ -31,12 +31,20 @@
 .fitWidth .stream {
   --session-content-width: 100%;
 }
+.wideWidth {
+  --session-content-width: max(var(--agent-conversation-width), var(--agent-conversation-width-wide));
+}
+.wideWidth .userMessage > .user,
+.wideWidth .userMessage > .editCard,
+.wideWidth .userMessage > .editNote,
+.wideWidth .userMessage > .editError,
 .fitWidth .userMessage > .user,
 .fitWidth .userMessage > .editCard,
 .fitWidth .userMessage > .editNote,
 .fitWidth .userMessage > .editError {
   max-width: var(--session-card-width);
 }
+.wideWidth .userMessage > .editCard,
 .fitWidth .userMessage > .editCard {
   width: var(--edit-width, var(--session-card-width));
 }
@@ -747,6 +755,27 @@
 }
 .stream ::highlight(agent-find-current) {
   background-color: var(--bg-text-search-result-current);
+}
+
+@keyframes searchHitFlash {
+  0% {
+    background-color: var(--bg-text-search-result-current);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+.stream [data-search-hit] {
+  border-radius: var(--radius-control);
+  animation: searchHitFlash 1.8s var(--ease);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stream [data-search-hit] {
+    animation: none;
+    outline: 1px solid var(--focus-ring);
+  }
 }
 
 .user {
@@ -3085,6 +3114,13 @@
   color: var(--fg);
   font-weight: 600;
 }
+.sessionInfoAccount {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--fg);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .sessionInfoValue {
   color: var(--fg);
   font-size: var(--fs-small);
@@ -3860,6 +3896,10 @@
     min-height: 36px;
     min-width: 36px;
   }
+  /* As tall as its buttons, which the rule above makes 36px. */
+  .subagentChip {
+    height: 36px;
+  }
   .question .questionOption {
     align-items: center;
   }
@@ -3881,5 +3921,16 @@
   }
   .composerArea > * {
     flex-shrink: 0;
+  }
+}
+:global(:root[data-form-factor="phone"][data-keyboard]) {
+  .permissionBody {
+    gap: var(--space-1);
+  }
+  .permissionAnswers {
+    position: sticky;
+    bottom: 0;
+    background: var(--bg-feedback-warning);
+    padding-block: var(--space-1);
   }
 }

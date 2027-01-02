@@ -120,6 +120,61 @@ test("includes and excludes original and working lines in a unified diff selecti
   await expect(toolbar).not.toContainText("0 included");
 });
 
+test("word highlights follow the text when the commit checkboxes appear", async ({ workbench: page }) => {
+  await stubDesktop(page);
+  await page.evaluate(async () => {
+    const path = "/dev/acme-api/config.txt";
+    const line = "theme = ocean";
+    // The long line keeps the content width unchanged when the gutter shifts the text.
+    const before = line + "\n" + "x".repeat(200) + "\n";
+    const after = before.replace("ocean", "sunset");
+    const handlers = window.__ipc.handlers;
+    handlers.vcs_file_at = () => before;
+    const ready = new Promise<void>((resolve) =>
+      window.addEventListener("show-hunks", () => resolve(), { once: true }),
+    );
+    handlers.vcs_diff_hunks = async () => {
+      await ready;
+      return [{ kind: "modified", start: 0, lines: 1, oldStart: 0, oldLines: 1, oldText: line + "\n" }];
+    };
+    handlers.fs_probe = () => ({ size: after.length, binary: false, tooLarge: false });
+    const backendPath = "/src/editor/core/backend.ts";
+    const { docBackend } = await import(/* @vite-ignore */ backendPath);
+    (docBackend() as MemoryBackend).files.set(path, after);
+    const storePath = "/src/features/vcs/store.ts";
+    const { useVcs } = await import(/* @vite-ignore */ storePath);
+    const status = { path, relPath: "config.txt", unstaged: "modified", staged: null, renamedFrom: null };
+    useVcs.setState({ status: [status], byPath: new Map([[path, status]]) });
+    const inputPath = "/src/features/vcs/diffInput.ts";
+    const { openDiff } = await import(/* @vite-ignore */ inputPath);
+    await openDiff({ path, left: { type: "rev", rev: "HEAD" }, right: { type: "worktree" }, mode: "split" });
+  });
+
+  // Let both panes paint their words before the hunk request returns.
+  await expect(page.locator(".cm-diffWordLayer .cm-diffWord")).toHaveCount(2);
+  await page.evaluate(() => window.dispatchEvent(new Event("show-hunks")));
+  await expect(page.locator(".cm-include-hunk")).toBeChecked();
+  for (const [side, word] of [
+    ["a", "ocean"],
+    ["b", "sunset"],
+  ] as const) {
+    const pane = page.locator(`.cm-merge-${side}`);
+    await expect
+      .poll(() =>
+        pane.evaluate((el, word) => {
+          const view = (el.querySelector(".cm-content") as HTMLElement & { cmTile: { view: EditorView } }).cmTile.view;
+          const start = view.state.doc.line(1).text.indexOf(word);
+          const rect = el.querySelector(".cm-diffWord")!.getBoundingClientRect();
+          return Math.max(
+            Math.abs(rect.left - view.coordsAtPos(start)!.left),
+            Math.abs(rect.right - view.coordsAtPos(start + word.length, -1)!.right),
+          );
+        }, word),
+      )
+      .toBeLessThan(1);
+  }
+});
+
 // #9508: the checkbox column emptied on every edit until the blocks were rechecked; when it came back
 // the text moved right and the caret stayed drawn where the text had been.
 const recheckCases = [
@@ -422,6 +477,56 @@ test("combined diff file actions stay visible beside a long name in a narrow pan
   await expect(file.getByRole("button", { name: "Expand File", exact: true })).toBeVisible();
   await open.click();
   await expect(page.getByRole("tab", { name: new RegExp(longName), selected: true })).toBeVisible();
+});
+
+test("combined diff paints the file header border over its sticky cover", async ({ workbench: page }) => {
+  await page.evaluate(async () => {
+    const inputPath = "/src/features/vcs/diffInput.ts";
+    const optionsPath = "/src/features/vcs/allInOneDiff.ts";
+    const { openDiff, withChain } = await import(inputPath);
+    const { setAllInOneDiff } = await import(optionsPath);
+    setAllInOneDiff(true);
+    const files = ["first.ts", "second.ts"].map((name) => ({
+      path: `/dev/acme-api/${name}`,
+      left: { type: "text" as const, text: "before\n".repeat(60), label: "HEAD" },
+      right: { type: "text" as const, text: "after\n".repeat(60), label: "Working tree" },
+    }));
+    await openDiff(withChain(files, 0));
+  });
+
+  const scroll = page.locator("[data-combined-scroll]");
+  const block = page.locator("[data-combined-block]").first();
+  const header = block.locator("[data-combined-header]");
+  const headerPixels = async () => {
+    const png = await header.screenshot({ scale: "css", animations: "disabled" });
+    return header.evaluate(async (_, data) => {
+      const image = new Image();
+      image.src = "data:image/png;base64," + data;
+      await image.decode();
+      const context = document.createElement("canvas").getContext("2d")!;
+      context.drawImage(image, 0, 0);
+      const pixel = (x: number, y: number) => Array.from(context.getImageData(x, y, 1, 1).data);
+      return { top: pixel(30, 0), side: pixel(0, 20), corner: pixel(0, 0), inside: pixel(30, 3) };
+    }, png.toString("base64"));
+  };
+  await expect(block.getByRole("button", { name: "Collapse File" })).toBeVisible();
+  for (const offset of [0, 64]) {
+    await scroll.evaluate((element, y) => (element.scrollTop = y), offset);
+    await expect.poll(() => scroll.evaluate((element) => element.scrollTop)).toBe(offset);
+    const edges = await headerPixels();
+    expect(edges.top).toEqual(edges.side);
+    expect(edges.top).not.toEqual(edges.corner);
+    expect(edges.top).not.toEqual(edges.inside);
+  }
+
+  await block.getByRole("button", { name: "Collapse File" }).click();
+  await expect(block).toHaveAttribute("data-collapsed", "true");
+  await scroll.evaluate((element) => (element.scrollTop = 0));
+  await expect.poll(() => scroll.evaluate((element) => element.scrollTop)).toBe(0);
+  const edges = await headerPixels();
+  expect(edges.top).toEqual(edges.side);
+  expect(edges.top).not.toEqual(edges.corner);
+  expect(edges.top).not.toEqual(edges.inside);
 });
 
 test("maximizes a diff preview tab and restores its previous layout", async ({ workbench: page }) => {

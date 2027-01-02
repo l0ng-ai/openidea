@@ -10,6 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, typ
 import clsx from "clsx";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
+import { isJumpToSourceKey } from "@/platform/keymap";
 import { basename, relativeDir, useProject } from "@/platform/project";
 import {
   EmptyState,
@@ -268,7 +269,7 @@ function BuildTree() {
     <div
       className={styles.treeHost}
       onKeyDown={(e) => {
-        if (e.key !== "F4" || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !selected) return;
+        if (!isJumpToSourceKey(e) || !selected) return;
         const n = findNode(messages, selected, showWarnings);
         if (!n) return;
         e.preventDefault();

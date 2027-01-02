@@ -5,13 +5,13 @@ import { commands, type DataSource, type DbQueryResult, type DbTableKind } from 
 import { provideNotificationService, type NotificationService } from "@/workbench/contributions";
 import type { DbNode } from "./nodes";
 import { ObjectDialogs } from "./ObjectDialogs";
-import { dropObjects, useDatabase } from "./store";
+import { dropObjects, tablesKey, useDatabase } from "./store";
 import { registerDatabaseTreeActions } from "./treeActions";
 import { nodeMenu } from "./treeMenu";
 
 const tableNode = (
   name: string,
-  opts: { id?: string; schema?: string; kind?: DbTableKind; catalog?: string } = {},
+  opts: { id?: string; schema?: string; kind?: DbTableKind; catalog?: string; parent?: string } = {},
 ): Extract<DbNode, { kind: "table" }> => {
   const id = opts.id ?? "shop";
   const schema = opts.schema ?? "app";
@@ -22,7 +22,7 @@ const tableNode = (
     schema,
     ...(opts.catalog !== undefined ? { catalog: opts.catalog } : {}),
     key: `${id}/${schema}/${kind}/${name}`,
-    table: { name, kind },
+    table: { name, kind, ...(opts.parent !== undefined ? { parent: opts.parent } : {}) },
   };
 };
 
@@ -439,7 +439,7 @@ describe("dropObjects and DropDialog batch execution", () => {
   });
 
   it("does not report dropped tables or poison retries on PostgreSQL manual-commit failure", async () => {
-    const rollback = vi.spyOn(commands, "dbFinishTransaction").mockResolvedValue({ status: "ok", data: null });
+    const rollback = vi.spyOn(commands, "dbFinishTransaction").mockResolvedValue({ status: "ok", data: "rolledBack" });
     vi.spyOn(commands, "dbExecute").mockImplementation(async (_req, _id, statements) => ({
       status: "ok",
       data: [
@@ -496,5 +496,57 @@ describe("dropObjects and DropDialog batch execution", () => {
       failed: { name: "customers", error: "dependent objects still exist" },
     });
     expect(rollback).not.toHaveBeenCalled();
+  });
+});
+
+describe("Drop order for partitioned tables", () => {
+  const part = (name: string, parent?: string, kind: DbTableKind = "table") =>
+    tableNode(name, { id: "pg", schema: "public", kind, ...(parent ? { parent } : {}) });
+  const orders = part("orders");
+  const p0 = part("orders_p0", "public.orders");
+  const p1 = part("orders_p1", "public.orders");
+  const p1a = part("orders_p1_a", "public.orders_p1");
+  const p1b = part("orders_p1_b", "public.orders_p1");
+  const payments = part("payments");
+  const names = () => {
+    const dialog = useDatabase.getState().dialog;
+    return dialog?.kind === "drop" ? dialog.objects.map((o) => o.name) : null;
+  };
+  const dropSelection = async (selection: DbNode[]) => {
+    const item = menuDrop(selection[0]!, selection)!;
+    await drop(item.arg);
+    return names();
+  };
+  const listSchema = (...nodes: Extract<DbNode, { kind: "table" }>[]) =>
+    useDatabase.setState({
+      tables: { [tablesKey("pg", "public")]: { status: "ok", value: nodes.map((n) => n.table) } },
+    });
+
+  it("drops partitions before their table and keeps unrelated tables in place", async () => {
+    listSchema(orders, p0, p1, p1a, p1b, payments);
+    expect(await dropSelection([orders, p0, p1, payments])).toEqual(["orders_p0", "orders_p1", "orders", "payments"]);
+  });
+
+  it("drops nested partitions before their parent partition and the table", async () => {
+    listSchema(orders, p0, p1, p1a, p1b, payments);
+    expect(await dropSelection([orders, p1, p1a, p1b])).toEqual(["orders_p1_a", "orders_p1_b", "orders_p1", "orders"]);
+  });
+
+  it("drops a second-level partition before the table when the middle partition is not selected", async () => {
+    listSchema(orders, p0, p1, p1a, p1b, payments);
+    expect(await dropSelection([orders, p1a])).toEqual(["orders_p1_a", "orders"]);
+  });
+
+  it("keeps views first", async () => {
+    const view = part("active_orders", undefined, "view");
+    listSchema(orders, p0, view);
+    expect(await dropSelection([orders, p0, view])).toEqual(["active_orders", "orders_p0", "orders"]);
+  });
+
+  it("does not loop on a parent cycle", async () => {
+    const a = part("a", "public.b");
+    const b = part("b", "public.a");
+    listSchema(a, b);
+    expect((await dropSelection([a, b]))?.sort()).toEqual(["a", "b"]);
   });
 });

@@ -14,6 +14,13 @@ describe("findColors", () => {
     expect(formatColor([0, 0, 255, 1], colors[1]!)).toBe("HsL(240 100% 50%)");
   });
 
+  it("keeps enough hue precision for a picked color to read back (#16124)", () => {
+    const hsl = findColors("color: hsl(0 100% 50%);", "css", isName)[0]!;
+    expect(formatColor([255, 0, 1, 1], hsl)).toBe("hsl(359.76 100% 50%)");
+    const commas = findColors("color: hsl(0, 100%, 50%);", "css", isName)[0]!;
+    expect(formatColor([255, 0, 0, 1], commas)).toBe("hsl(0, 100%, 50%)");
+  });
+
   it("accepts hue angles in turns, radians and gradians", () => {
     const hsl = ["hsl(.5turn 100% 50%)", "hsla(3.14rad, 100%, 50%, .5)", "hsl(200grad 100% 50%)"];
     expect(texts(hsl.join("; "), "css")).toEqual(hsl);
@@ -270,6 +277,13 @@ describe("formatColor", () => {
     expect(formatColor([171, 205, 239, 0.5], match("0xff00ff", "int"))).toBe("0xabcdef");
     // Digits above the low 24 bits are not read by Color(int) and stay as written.
     expect(formatColor([18, 52, 86, 1], match("0xfffbe7c", "int"))).toBe("0xf123456");
+  });
+
+  it("preserves the picker's alpha byte when writing CSS functions", () => {
+    const rgb = match("rgba(0, 0, 0, 1)", "rgb");
+    const hsl = match("hsl(0 0% 0%)", "hsl");
+    expect(formatColor(fromHex("#ff000001")!, rgb)).toBe("rgba(255, 0, 0, 0.004)");
+    expect(formatColor(fromHex("#ff0000fe")!, hsl)).toBe("hsl(0 100% 50% / 0.996)");
   });
 
   it("keeps a function's name and separators", () => {

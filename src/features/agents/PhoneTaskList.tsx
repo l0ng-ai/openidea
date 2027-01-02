@@ -19,7 +19,8 @@ import {
   type MenuItem,
 } from "@/ui";
 import { canSend } from "./composerModel";
-import { isBusy, isInterrupted, taskStatusLabel, type TaskListState } from "./model";
+import { isBusy, isInterrupted, taskDisplayTitle, taskStatusLabel, type TaskListState } from "./model";
+import { highlightRangesToIndices, hitKindLabel, setConversationJump, useHistorySearch } from "./historySearch";
 import { execution, isOpenRequest, requestLabel } from "./phoneTasks";
 import { openTaskChanges, useLocalHead } from "./session/ChangesTab";
 import { agentIcon, archiveTask, openHome, useAgents } from "./store";
@@ -29,6 +30,7 @@ import { TaskStatusMark } from "./TaskStatusMark";
 import { useTaskList } from "./useTaskList";
 import { isWorktreeSession } from "./worktreePath";
 import { reducedMotion } from "@/platform/motion";
+import { triggerHaptic } from "@/platform/haptics";
 import styles from "./AgentsPhone.module.css";
 
 const SWIPE_SLOP = 8;
@@ -152,6 +154,13 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
     head ?? workspace?.branch ?? null,
     workspace?.path ?? null,
   );
+  const history = useHistorySearch(query, loaded && tasks.size > 0 && !pendingOnly);
+  const historyItems = history.results
+    .map((result) => {
+      const task = tasks.get(result.taskId);
+      return task ? { task, result } : null;
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null);
   const needsInput = (task: AgentTask) => task.status === "needsInput";
   const memberNeedsInput = (id: string) => swarmMembers.byCoordinator.get(id)?.some(needsInput);
   const source: Section[] = [
@@ -181,6 +190,7 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
     let lastX = 0;
     let lastT = 0;
     let velocity = 0;
+    let ticked = false;
     const clearInline = (content: HTMLElement) => {
       content.style.removeProperty("translate");
       content.style.removeProperty("transition");
@@ -207,6 +217,7 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
       lastX = touch.clientX;
       lastT = event.timeStamp;
       velocity = 0;
+      ticked = false;
     };
     const onMove = (event: TouchEvent) => {
       if (!start || event.touches.length !== 1) return;
@@ -228,7 +239,16 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
       if (dt > 0) velocity = (touch.clientX - lastX) / dt;
       lastX = touch.clientX;
       lastT = event.timeStamp;
-      offset = Math.max(-ARCHIVE_ACTION_WIDTH, Math.min(0, start.base + dx));
+      const raw = start.base + dx;
+      if (raw < -ARCHIVE_ACTION_WIDTH) {
+        const excess = -ARCHIVE_ACTION_WIDTH - raw;
+        offset = -ARCHIVE_ACTION_WIDTH - Math.min(24, Math.pow(excess, 0.7));
+      } else {
+        offset = Math.min(0, raw);
+      }
+      const nowTicked = offset <= -ARCHIVE_ACTION_WIDTH / 2;
+      if (nowTicked && !ticked) triggerHaptic("selection");
+      ticked = nowTicked;
       start.content.style.translate = `${offset}px 0`;
     };
     const onEnd = () => {
@@ -269,8 +289,16 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
   const toggle = (key: string, value: boolean) => setExpanded((before) => new Map(before).set(key, value));
   if (!loaded)
     return (
-      <div className={styles.center}>
-        <Spinner />
+      <div className={styles.skeletonList} role="status" aria-label={tx("Loading…")}>
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className={styles.skeletonRow} aria-hidden="true">
+            <span className={styles.skeletonAvatar} />
+            <span className={styles.skeletonLines}>
+              <span className={styles.skeletonTitle} />
+              <span className={styles.skeletonDetail} />
+            </span>
+          </div>
+        ))}
       </div>
     );
   if (error) return <EmptyState title="Cannot load agent tasks">{error}</EmptyState>;
@@ -293,7 +321,8 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
             className={styles.search}
             value={query}
             onChange={setQuery}
-            placeholder="Search tasks, agents or branches"
+            placeholder="Search tasks"
+            title={tx("Search tasks, agents or branches")}
             aria-label="Search tasks"
           />
           {toggleFilter && (
@@ -308,7 +337,7 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
         </div>
       )}
       <div ref={listRef} className={styles.list} onPointerDownCapture={list.hold}>
-        {list.sections.length === 0 && (
+        {list.sections.length === 0 && historyItems.length === 0 && !history.indexing && (
           <div className={styles.center}>
             {matches ? (
               <T>No matching tasks</T>
@@ -384,6 +413,56 @@ export function PhoneTaskList({ current, pendingOnly, toggleFilter, onSelect }: 
             </section>
           );
         })}
+        {matches && (historyItems.length > 0 || history.indexing) && (
+          <section>
+            <h3 className={styles.sectionHead}>
+              <Icon name="search" size={14} />
+              <T>In Conversations</T>
+              <span className={styles.count}>{historyItems.length}</span>
+              {history.indexing && (
+                <span className={styles.indexingStatus}>
+                  <Spinner size={11} />
+                  <T>Indexing…</T>
+                </span>
+              )}
+            </h3>
+            <ul className={styles.rows}>
+              {historyItems.map(({ task, result }) => {
+                const extraMatches = result.matchCount - result.topHits.length;
+                return result.topHits.map((hit, idx) => (
+                  <li key={`${task.id}:${hit.subagentId ?? ""}:${hit.entryIndex}`} className={styles.line}>
+                    <button
+                      type="button"
+                      className={styles.historyRow}
+                      onClick={(event) => {
+                        setConversationJump(task.id, hit, query);
+                        onSelect({ task: task.id }, event.currentTarget);
+                      }}
+                    >
+                      {idx === 0 && (
+                        <span className={styles.historyHeader}>
+                          <span className={styles.rowTitleText}>{taskDisplayTitle(task)}</span>
+                          {task.status === "archived" && (
+                            <span className={styles.historyTag}>
+                              <T>Archived</T>
+                            </span>
+                          )}
+                          {extraMatches > 0 && <span className={styles.count}>{tx`+${extraMatches} more`}</span>}
+                        </span>
+                      )}
+                      <span className={styles.historyExcerpt}>
+                        <span className={styles.historyTag}>{tx(hitKindLabel(hit.kind))}</span>
+                        <span className={styles.historySnippet}>
+                          <HighlightedText text={hit.snippet} indices={highlightRangesToIndices(hit.highlights)} />
+                        </span>
+                      </span>
+                    </button>
+                  </li>
+                ));
+              })}
+            </ul>
+          </section>
+        )}
       </div>
       {!picker && count > 0 && (
         <footer className={styles.footer}>

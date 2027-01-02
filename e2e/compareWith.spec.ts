@@ -126,18 +126,35 @@ for (const fragment of [false, true]) {
     await sides.first().press("Meta+z");
     await expect(sides.first()).not.toContainText("const estimate = 4;");
 
+    await expect(sides.last()).toHaveAttribute("contenteditable", "true");
+    await viewer.getByTitle("Apply change to the right (Replace ›››)").first().click();
+    await expect(sides.last()).toContainText("const estimate = 3;");
     if (fragment) {
-      await applyLeft.click();
-      await expect(sides.first()).toContainText("const estimate = 4;");
-    } else {
-      await expect(sides.last()).toHaveAttribute("contenteditable", "true");
+      await expect(remainingLine).toBeHidden();
+      // Edits in the file's own tab, outside and inside the selection, keep the comparison right.
+      const fileText = await page.evaluate(async () => {
+        const api = "/src/editor/api.ts";
+        const doc = await (await import(/* @vite-ignore */ api)).attachDocument("/dev/acme-api/src/estimate.ts");
+        const applied = doc.contents().toString();
+        doc.edit([
+          { from: 0, insert: "// note\n" },
+          { from: applied.indexOf("3"), to: applied.indexOf("3") + 1, insert: "5" },
+        ]);
+        const edited = doc.contents().toString();
+        doc.release();
+        return { applied, edited };
+      });
+      expect(fileText.applied).toMatch(/^const estimate = 3;\n+const total = estimate \+ 1;\n$/);
+      expect(fileText.edited).toContain("const estimate = 5;");
+      await expect(sides.last()).toContainText("const estimate = 5;");
+      await expect(remainingLine).toBeHidden();
       await viewer.getByTitle("Apply change to the right (Replace ›››)").first().click();
       await expect(sides.last()).toContainText("const estimate = 3;");
     }
     await toolbar.getByRole("button", { name: "Swap Sides", exact: true }).click();
     await expect(caption).toBeVisible();
     expect((await caption.boundingBox())!.x).toBeLessThan((await clipboard.boundingBox())!.x);
-    await expect(sides.last()).toContainText(fragment ? "const estimate = 4;" : "const estimate = 3;");
+    await expect(sides.last()).toContainText("const estimate = 3;");
     await toolbar.getByRole("button", { name: "Viewer", exact: true }).click();
     await page.getByRole("option", { name: "Unified viewer", exact: true }).click();
     await expect(viewer.getByTitle(`${file} src → From Clipboard`, { exact: true })).toBeVisible();

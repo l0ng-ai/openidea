@@ -3,9 +3,11 @@
 use crate::common::*;
 use ide_core::CancellationToken;
 use ide_svn::{
-    Depth, WorkingCopy, cat_url, export_url, list_url, remote_copy, remote_delete, remote_log, remote_mkdir,
+    Depth, Settings, SvnContext, WorkingCopy, cat_url, export_url, list_url, remote_copy, remote_delete, remote_log,
+    remote_mkdir, repository_root_url,
 };
 use ide_vcs::Backend;
+use std::sync::Arc;
 
 #[test]
 fn remote_browser_list_log_cat_export_and_mutations() {
@@ -214,4 +216,49 @@ fn historical_deleted_paths_and_large_preview_limit() {
     // Large file > 4 MiB is rejected by size check.
     let err = cat_url(&huge_url, None, ctx(), &cancel).unwrap_err();
     assert!(err.message.contains("4 MiB"), "unexpected error: {}", err.message);
+}
+
+#[test]
+fn remote_changes_take_names_with_an_at_sign() {
+    let Some(repo) = repo() else { return };
+    let cancel = CancellationToken::new();
+    let trunk = format!("{}/trunk", repo.url);
+    let names = |url: &str| -> Vec<String> {
+        list_url(url, None, ctx(), &cancel).unwrap().into_iter().map(|e| e.name).collect()
+    };
+
+    // As the Repository Browser builds the URL of a typed name, and as a user types one.
+    remote_mkdir(&format!("{trunk}/release%402"), "folder", ctx(), &cancel).unwrap();
+    remote_mkdir(&format!("{trunk}/release"), "folder", ctx(), &cancel).unwrap();
+    assert_eq!(names(&trunk), ["release", "release@2"]);
+    let root = repository_root_url(&format!("{trunk}/release%402"), ctx(), &cancel).unwrap();
+    assert_eq!(root, repo.url);
+
+    let tags = format!("{}/tags", repo.url);
+    remote_copy(&format!("{trunk}/release%402"), &format!("{tags}/app@1.0"), None, "tag", ctx(), &cancel).unwrap();
+    assert_eq!(names(&tags), ["app@1.0"]);
+
+    remote_delete(&format!("{trunk}/release%402"), "remove", ctx(), &cancel).unwrap();
+    assert_eq!(names(&trunk), ["release"]);
+}
+
+#[test]
+fn remote_changes_keep_their_message_whatever_svn_reads_files_in() {
+    let Some(repo) = repo() else { return };
+    let cancel = CancellationToken::new();
+    // Stands for the code page svn reads a message file in on Windows.
+    let config = repo.base.join("latin1-config");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join("config"), "[miscellany]\nlog-encoding = ISO-8859-1\n").unwrap();
+    let latin1 = || Arc::new(SvnContext::new(Settings { config_dir: Some(config.clone()), ..ctx().settings() }));
+    let last = || remote_log(&repo.url, None, 1, ctx(), &cancel).unwrap().remove(0).message;
+
+    let folder = format!("{}/trunk/docs", repo.url);
+    let copy = format!("{}/trunk/docs-copy", repo.url);
+    remote_mkdir(&folder, "创建文件夹 docs", latin1(), &cancel).unwrap();
+    assert_eq!(last(), "创建文件夹 docs");
+    remote_copy(&folder, &copy, None, "复制 é", latin1(), &cancel).unwrap();
+    assert_eq!(last(), "复制 é");
+    remote_delete(&copy, "删除 docs-copy", latin1(), &cancel).unwrap();
+    assert_eq!(last(), "删除 docs-copy");
 }

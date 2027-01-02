@@ -780,9 +780,11 @@ async fn establish(
         os: String,
         home: String,
     }
-    let (info, commands): (ServerInfo, Vec<String>) =
-        tokio::try_join!(peer.request("initialize", json!({}), None), peer.request("commands", json!({}), None))
-            .map_err(|e| failure("unavailable", e))?;
+    let (info, commands): (ServerInfo, Vec<String>) = tokio::try_join!(
+        peer.request("initialize", json!({ "acceptEncoding": "gzip" }), None),
+        peer.request("commands", json!({}), None)
+    )
+    .map_err(|e| failure("unavailable", e))?;
     // A cancellation can race the last poll of the handshake.
     if attempt.fired() {
         return Err(failure("cancelled", "connection cancelled"));
@@ -1060,6 +1062,24 @@ async fn remote_invoke(
     }
 }
 
+/// Triggers subtle native haptic feedback on mobile devices (respecting system preferences).
+#[tauri::command]
+async fn phone_haptic(app: AppHandle, kind: String) -> Reply<()> {
+    #[cfg(target_os = "android")]
+    {
+        use tauri::plugin::PluginHandle;
+        app.state::<PluginHandle<tauri::Wry>>()
+            .run_mobile_plugin_async("haptic", json!({ "kind": kind }))
+            .await
+            .map_err(|e| failure("unavailable", e))
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (app, kind);
+        Ok(())
+    }
+}
+
 /// Matches Android's native system bars to the workbench theme.
 #[tauri::command]
 async fn phone_system_bars(app: AppHandle, color: [u8; 3]) -> Reply<()> {
@@ -1133,7 +1153,8 @@ pub fn run() {
             ssh::phone_ssh_probe,
             ssh::phone_ssh_pair,
             remote_invoke,
-            phone_system_bars
+            phone_system_bars,
+            phone_haptic,
         ])
         .run(tauri::generate_context!())
         .expect("error while running the OpenIDEA phone app");

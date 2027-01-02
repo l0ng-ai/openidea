@@ -31,6 +31,9 @@ pub fn is_container_cli(program: impl AsRef<Path>) -> bool {
     if std::env::var_os("OPENIDEA_DOCKER").is_some_and(|docker| program == Path::new(&docker)) {
         return true;
     }
+    if crate::container::chosen(program).is_some() {
+        return true;
+    }
     let name = program.file_stem();
     name.is_some_and(|name| ["docker", "docker-compose", "podman", "devcontainer"].iter().any(|cli| name == *cli))
 }

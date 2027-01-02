@@ -2,7 +2,7 @@
  * Row pieces shared by the tree's real rows and its sticky rows, so both draw a node the same way.
  */
 import { isMacHost } from "@/platform/keymap";
-import { Icon } from "./icons";
+import { Icon, isThemedIcon, useFileIconRevision } from "./icons";
 import { HighlightedText } from "./HighlightedText";
 import type { TreeProps, TreeRowState } from "./Tree";
 import styles from "./Tree.module.css";
@@ -52,6 +52,9 @@ interface TreeChevronProps {
  * The row's expand / collapse toggle (`data-tree-toggle`).
  */
 export function TreeChevron({ expandable, expanded, onToggle }: TreeChevronProps) {
+  useFileIconRevision();
+  // An icon theme may draw the two states differently (+ and −): then the icon switches.
+  const turns = !isThemedIcon("chevron-right") && !isThemedIcon("chevron-down");
   return (
     <span
       className={styles.chevron}
@@ -64,7 +67,13 @@ export function TreeChevron({ expandable, expanded, onToggle }: TreeChevronProps
       }}
       onDoubleClick={(event) => event.stopPropagation()}
     >
-      {expandable && <Icon name={expanded ? "chevron-down" : "chevron-right"} size={16} />}
+      {expandable && (
+        <Icon
+          name={expanded && !turns ? "chevron-down" : "chevron-right"}
+          size={16}
+          className={expanded && turns ? styles.chevronOpen : undefined}
+        />
+      )}
     </span>
   );
 }

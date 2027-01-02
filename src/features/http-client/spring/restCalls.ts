@@ -128,9 +128,10 @@ export function restCalls(text: string): RestCall[] {
       found = call(toks, close + 4, fluent);
     else {
       const open = afterTypeArgs(toks, i + 1);
-      const exchange = name === "exchange" && toks[open + 2]?.text === "," ? verb(toks, open + 3)[0] : null;
+      const explicit =
+        (name === "exchange" || name === "execute") && toks[open + 2]?.text === "," ? verb(toks, open + 3)[0] : null;
       const receiver = toks[i - 2];
-      if (open > 0 && toks[open]?.text === "(") found = call(toks, open + 1, TEMPLATE.get(name) ?? exchange);
+      if (open > 0 && toks[open]?.text === "(") found = call(toks, open + 1, TEMPLATE.get(name) ?? explicit);
       if (
         found &&
         name === "put" &&

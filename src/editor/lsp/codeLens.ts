@@ -48,7 +48,7 @@ import { featureBackoff, onLspRefresh, onServerSettled } from "./availability";
 import { inForeground, onForeground } from "./foreground";
 import { editorPrefs } from "@/platform/editorSettings";
 import { authorLabel, authorSummary, authorTooltip, blameFor, cachedBlameFor, onBlameInvalidated } from "./authorLens";
-import { tx } from "@/platform/i18n";
+import { tx, useI18n } from "@/platform/i18n";
 import { languageInfo, languagesForPath } from "@/editor/core/cm/languages";
 import { overrideKey, userFileType, validateFileTypeOverrides, validateFileTypes } from "@/platform/fileTypes";
 
@@ -380,6 +380,7 @@ function buildTargetLenses(
   incomplete: ReadonlySet<string>,
   lines: readonly BlameLine[] | null | undefined,
   shown: ReadonlyMap<number, CodeLens>,
+  authorHints?: WeakMap<LensTarget, CodeLens>,
 ): CodeLens[] {
   const text = state.doc;
   const usagesWanted = usagesEnabled() && !isLibrarySource(doc);
@@ -404,9 +405,11 @@ function buildTargetLenses(
   }
   for (const t of targets) {
     const offset = posToOffset(text, { line: t.line, col: t.col });
-    const who = authors && lines && t.author !== false ? authorSummary(lines, t.startLine, t.endLine) : null;
-    if (who)
-      lenses.push({
+    const cached = authors && lines && authorHints?.get(t);
+    const who = !cached && authors && lines && t.author !== false ? authorSummary(lines, t.startLine, t.endLine) : null;
+    if (cached) lenses.push(cached);
+    else if (who) {
+      const hint: CodeLens = {
         pos: offset,
         title: authorLabel(who),
         tooltip: authorTooltip(who),
@@ -414,8 +417,10 @@ function buildTargetLenses(
         order: 20,
         kind: "author",
         run: toggleAnnotations,
-      });
-    else if (holdAuthor && t.author !== false)
+      };
+      authorHints?.set(t, hint);
+      lenses.push(hint);
+    } else if (holdAuthor && t.author !== false)
       lenses.push({ pos: offset, title: usagesLabel(0), order: 20, kind: "author", placeholder: true });
     const k = targetKey(t);
     const n = usages ? counts.get(k) : undefined;
@@ -522,6 +527,9 @@ class UsagesLensPlugin {
   private cache = new Map<string, number>();
   private cacheDoc: Text | null = null;
   private outline: { doc: Text; items: OutlineItem[]; targets: LensTarget[] } | null = null;
+  /** Author hints by declaration, and what else they were built from: blame, settings and translations. */
+  private authorHints = new WeakMap<LensTarget, CodeLens>();
+  private authorInputs: readonly unknown[] = [];
   private generation = 0;
   private activeGeneration: number | null = null;
   private viewportChanged = false;
@@ -669,7 +677,14 @@ class UsagesLensPlugin {
     for (const l of view.state.facet(codeLenses)) {
       if (l.kind === "usages" && !l.placeholder) shown.set(view.state.doc.lineAt(l.pos).number - 1, l);
     }
-    const lenses = buildTargetLenses(view.state, doc, targets, this.cache, this.incomplete, lines, shown);
+    // Scrolling changes only which usages are counted, so author hints are kept until one of these is replaced.
+    const inputs = [lines, useProject.getState().settings, useI18n.getState()];
+    if (inputs.some((input, i) => input !== this.authorInputs[i])) {
+      this.authorInputs = inputs;
+      this.authorHints = new WeakMap();
+    }
+    const { cache, incomplete, authorHints } = this;
+    const lenses = buildTargetLenses(view.state, doc, targets, cache, incomplete, lines, shown, authorHints);
     const before = view.state.field(lensField);
     if (!before.counted || !sameLenses(before.lenses, lenses)) view.dispatch({ effects: setLenses.of(lenses) });
   }

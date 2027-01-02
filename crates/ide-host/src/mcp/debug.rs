@@ -255,12 +255,15 @@ end of its console output (`output`); otherwise read the output with `xdebug_get
             let cwd = launch_dir(&call, &mut config);
             let detail = confirmation_detail(&config, &call.display(&cwd), &stored_env, &overrides, &configs);
             call.confirm(&config.name, Some(detail)).await?;
+            let project = call.project().clone();
+            let start = project.config_runs.agent_call(&mut config, None);
             let config_value = serde_json::to_value(&config).map_err(|e| IdeError::invalid(e.to_string()))?;
             let limit = super::run::timeout(&call, 60_000)?;
             let answer =
                 tokio::time::timeout(limit, call.ask_value(McpUiRequest::DebugConfiguration { config: config_value }))
                     .await
                     .map_err(|_| IdeError::invalid("timed out starting the debug session"))??;
+            drop(start);
             let id = answer
                 .as_deref()
                 .and_then(|value| value.parse::<u32>().ok())

@@ -33,6 +33,7 @@ import {
   registerOverlay,
   registerProjectViewRoot,
   registerServiceView,
+  registerStatusItem,
   registerTextEditorWrapper,
   registerToolWindow,
   SERVICES_WINDOW,
@@ -44,6 +45,7 @@ import {
 } from "@/workbench/contributions";
 import { DB_COLUMNS_DRAG, dropColumnNames, hideDropCursor, showDropCursor } from "./columnDrop";
 import { installCellActions } from "./cellActions";
+import { GridAggregateStatus, GridPositionStatus } from "./GridStatus";
 import { installValueEditorActions } from "./valueEditorActions";
 import { registerResultTabActions } from "./resultTabActions";
 import { colorVar, supportsExplain } from "./model";
@@ -76,6 +78,9 @@ import {
   setTableColorMappingScope,
   colorBooleanColumns,
   setColorBooleanColumns,
+  COLUMN_SKIPS,
+  skippedColumns,
+  toggleSkippedColumns,
   inEditorResults,
   setInEditorResults,
   loadSources,
@@ -436,6 +441,7 @@ export function activate(): () => void {
         loaded: false,
         foldersLoaded: false,
         connected: new Set(),
+        unencrypted: new Set(),
         databases: {},
         catalogs: {},
         schemas: {},
@@ -502,6 +508,21 @@ export function activate(): () => void {
     installTableNavigation(),
     installValueEditorActions(),
     installCellActions(),
+    // Beside the editor's Line:Column Number, which a query console shows too.
+    registerStatusItem({
+      id: "database.gridAggregate",
+      align: "right",
+      priority: 18,
+      component: GridAggregateStatus,
+      title: "Aggregator",
+    }),
+    registerStatusItem({
+      id: "database.gridPosition",
+      align: "right",
+      priority: 19,
+      component: GridPositionStatus,
+      title: "Grid Position",
+    }),
     registerResultTabActions(),
     registerDatabaseTreeActions(),
     registerMenuGroup({
@@ -684,6 +705,15 @@ export function activate(): () => void {
         toggled: () => tableColorMapping() !== "off" && colorBooleanColumns(),
         run: () => setColorBooleanColumns(!colorBooleanColumns()),
       },
+      ...COLUMN_SKIPS.map((skip) => ({
+        id: skip.action,
+        title: skip.label,
+        description: skip.description,
+        category: "Tools",
+        keywords: ["extractor", "insert", "update", "copy", "export", "grid"],
+        toggled: () => skippedColumns().includes(skip.generation),
+        run: () => toggleSkippedColumns(skip),
+      })),
       {
         id: "db.executeScript",
         title: "Execute SQL Script",

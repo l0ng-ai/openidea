@@ -19,7 +19,7 @@ import {
   goToRef,
   holdsName,
   isPlainBranchRef,
-  openLogTab,
+  openNewLogTab,
   recentFilterValues,
   recentLogFilters,
   recentFilterKey,
@@ -572,18 +572,8 @@ export function FilterBar({ fileHistory = false }: { fileHistory?: boolean }) {
             size="small"
             onClick={(e) =>
               menuBelow(e, [
-                {
-                  label: "In Tool Window",
-                  run: () => {
-                    openLogTab("log", `Log ${useGitLog.getState().logTabs.length + 1}`);
-                  },
-                },
-                {
-                  label: "In Editor",
-                  run: () => {
-                    openLogTab("log", `Log ${useGitLog.getState().logTabs.length + 1}`, "editor");
-                  },
-                },
+                { label: "In Tool Window", run: () => openNewLogTab("toolWindow", scope) },
+                { label: "In Editor", run: () => openNewLogTab("editor", scope) },
                 { label: "External Repository…", run: openExternalLog },
               ])
             }

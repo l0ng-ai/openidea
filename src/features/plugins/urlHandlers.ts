@@ -21,8 +21,8 @@ export interface UrlHandlerDecl {
 const CAP_PREFIX = "url.handle:";
 
 /** Whether `pluginId` is enabled and currently holds a granted `url.handle:<pattern>` covering `hostname`. */
-function isHostGranted(pluginId: string, hostname: string): boolean {
-  const plugin = usePlugins.getState().plugins.find((p) => p.id === pluginId);
+function isHostGranted(pluginId: string, hostname: string, plugins = usePlugins.getState().plugins): boolean {
+  const plugin = plugins.find((p) => p.id === pluginId);
   if (!plugin?.enabled) return false;
   const host = hostname.toLowerCase().replace(/\.+$/, "");
   return plugin.capabilities.some(
@@ -34,6 +34,23 @@ function isHostGranted(pluginId: string, hostname: string): boolean {
 export function projectUrlHandler({ pluginId, key, decl }: UiItem<UrlHandlerDecl>): () => void {
   return registerUrlHandler({
     id: `${pluginId}:${key}`,
+    external: {
+      label: `${pluginId} · ${decl.command}`,
+      async revalidate(url) {
+        // Another window can change grants while the confirmation is open.
+        const { plugins, ui } = await pluginsBackend().list();
+        return (
+          isHostGranted(pluginId, url.hostname, plugins) &&
+          ui.some(
+            (item) =>
+              item.point === "urlHandlers" &&
+              item.pluginId === pluginId &&
+              item.key === key &&
+              JSON.stringify(item.decl) === JSON.stringify(decl),
+          )
+        );
+      },
+    },
     hosts: decl.hosts,
     pathPrefixes: decl.pathPrefixes,
     accepts: (url) => isHostGranted(pluginId, url.hostname) && (!decl.when || evaluateWhen(decl.when, getContext())),

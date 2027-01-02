@@ -3,10 +3,38 @@
  * (background) merge tabs when their file is no longer conflicted, and lets mounted
  * `MergeEditor` instances detect external resolution while preserving unsaved edits.
  */
+import type { EditorState } from "@codemirror/state";
+import type { MergeSides } from "@/bindings";
+import { setContext } from "@/platform/context";
+import type { MergeIgnore } from "./mergeOptions";
 import { maybeEditorService } from "@/workbench/contributions";
 import { MERGE_KIND, type MergeData } from "./mergeKind";
 import { effectiveKind, stripSlash } from "./model";
 import { repoOf, useVcs, type VcsState } from "./store";
+
+export interface LoadedMergeState {
+  ours: string;
+  theirs: string;
+  base: string | null;
+  sides: MergeSides;
+}
+
+interface MergeDraft {
+  versions: LoadedMergeState;
+  ignore: MergeIgnore;
+  resolveImports: boolean;
+  result: EditorState;
+}
+
+// The tab owns the draft even when the workbench has unmounted its panes.
+const drafts = new Map<string, MergeDraft>();
+export const mergeDraft = (key: string) => drafts.get(key);
+
+export function setMergeDraft(key: string, draft: MergeDraft | null) {
+  if (draft) drafts.set(key, draft);
+  else drafts.delete(key);
+  setContext("unsavedMergeResult", drafts.size > 0);
+}
 
 const mountedMergeCounts = new Map<string, number>();
 
@@ -56,7 +84,7 @@ export function installMergeTabSync(): () => void {
     for (const tab of editor.openTabs()) {
       if (tab.input.kind !== MERGE_KIND) continue;
       const key = tab.input.key;
-      if (mountedMergeCounts.has(key) || closing.has(key)) continue;
+      if (mountedMergeCounts.has(key) || drafts.has(key) || closing.has(key)) continue;
       const path = tab.input.path ?? (tab.input.data as MergeData | undefined)?.path;
       if (!path || !isConflictResolvedInVcs(state, path)) continue;
       closing.add(key);
@@ -65,6 +93,10 @@ export function installMergeTabSync(): () => void {
   };
   sync(useVcs.getState());
   return useVcs.subscribe((next, prev) => {
+    if (next.root !== prev.root && drafts.size) {
+      drafts.clear();
+      setContext("unsavedMergeResult", false);
+    }
     if (
       next.byPath !== prev.byPath ||
       next.roots !== prev.roots ||

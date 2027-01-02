@@ -46,8 +46,29 @@ function PhoneApp() {
     return subscribeScheme(apply);
   }, [hasProject]);
   useEffect(() => {
-    void import("../workbenchBoot").catch((e: unknown) => console.warn("Cannot preload workbench", e));
-  }, []);
+    if (hasProject) return;
+    // Defer workbench chunk preloading until after initial UI settles so cold launch and
+    // first taps on the project picker stay responsive at 60fps on Android WebView.
+    let cancelled = false;
+    let idle: number | undefined;
+    const timer = window.setTimeout(() => {
+      if (cancelled) return;
+      const preload = () => {
+        if (!cancelled)
+          void import("../workbenchBoot").catch((e: unknown) => console.warn("Cannot preload workbench", e));
+      };
+      if (typeof window.requestIdleCallback === "function") {
+        idle = window.requestIdleCallback(preload, { timeout: 2000 });
+      } else {
+        preload();
+      }
+    }, 2500);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      if (idle !== undefined && typeof window.cancelIdleCallback === "function") window.cancelIdleCallback(idle);
+    };
+  }, [hasProject]);
 
   const opened = async (project: ProjectInfo) => {
     useProject.setState({ project, settings: project.settings, lightEdit: false });

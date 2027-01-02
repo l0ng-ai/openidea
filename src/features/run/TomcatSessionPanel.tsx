@@ -10,6 +10,7 @@ import { Icon, IconButton, SplitGroup, SplitHandle, SplitPanel, T, Tabs, type Ta
 import { SERVICES_WINDOW } from "@/workbench/contributions";
 import { showApplicationUpdate, useApplicationUpdates } from "./applicationUpdate";
 import { ConsoleView } from "./ConsoleView";
+import { configuredBrowserFor } from "./browserField";
 import { openUrl, runDirectory } from "./navigate";
 import { containerTarget } from "./remote";
 import {
@@ -101,6 +102,11 @@ function deploymentStatusLabel(item: TomcatDeploymentItem): string {
               ? tx("Failed")
               : tx("Pending");
   return item.durationMs !== undefined && item.status === "deployed" ? `${base} (${item.durationMs} ms)` : base;
+}
+
+function openSessionUrl(url: string, config: RunConfig) {
+  const browser = configuredBrowserFor(config);
+  void (browser ? openUrl(url, { browser }) : openUrl(url));
 }
 
 export function TomcatServerTab({
@@ -196,7 +202,7 @@ export function TomcatServerTab({
             type="button"
             className={styles.urlButton}
             title={tx("Open in Browser")}
-            onClick={() => void openUrl(serverUrl)}
+            onClick={() => openSessionUrl(serverUrl, session.config)}
           >
             {serverUrl}
           </button>
@@ -303,7 +309,7 @@ export function TomcatDeploymentTab({ session }: { session: RunSession }) {
             icon="web"
             title="Open in Browser"
             disabled={!canChangeDeployment || !selected}
-            onClick={() => selected && void openUrl(selected.url)}
+            onClick={() => selected && openSessionUrl(selected.url, session.config)}
           />
           <IconButton
             icon="refresh"
@@ -382,7 +388,7 @@ export function TomcatDeploymentTab({ session }: { session: RunSession }) {
                           size="small"
                           title="Open in Browser"
                           disabled={!live}
-                          onClick={() => void openUrl(item.url)}
+                          onClick={() => openSessionUrl(item.url, session.config)}
                         />
                       </div>
                     </div>
@@ -583,7 +589,7 @@ export function TomcatSessionPanel({
           icon="web"
           title="Open in Browser"
           disabled={!running}
-          onClick={() => void openUrl(tomcatBrowserUrl(session.config))}
+          onClick={() => openSessionUrl(tomcatBrowserUrl(session.config), session.config)}
         />
       </div>
       <div className={styles.toolbarGroup}>

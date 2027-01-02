@@ -136,6 +136,18 @@ smoke! {
     openidea_plugin_language: "openidea-plugin", [("template", "language"), ("id", "acme.smoke")], ["openidea-plugin", "check", "."];
 }
 
+/// The service must offer YAML in its metadata as well as accept it when creating the project.
+#[test]
+#[ignore]
+fn spring_boot_yaml() {
+    let fields = ide_scaffold::options("spring-boot", &Default::default(), &CancellationToken::new()).unwrap();
+    let format = fields.iter().find(|f| f.id == "configurationFileFormat").expect("configuration format");
+    let ide_scaffold::FieldKind::Choice { options, .. } = &format.kind else { panic!() };
+    assert!(options.iter().any(|option| option.value == "yaml"));
+    let (_tmp, dir) = create_project("spring-boot", false, &[("configurationFileFormat", "yaml")]);
+    assert!(dir.join("src/main/resources/application.yaml").is_file());
+}
+
 /// Add New Project of a solution: the project alone, without a solution or `.gitignore` of its own.
 #[test]
 #[ignore]

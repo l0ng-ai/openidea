@@ -1,0 +1,105 @@
+.envWindow {
+  height: 500px;
+}
+.envWindow > [data-dialog-body] {
+  display: flex;
+  flex-direction: column;
+}
+.envDialog {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+}
+.fieldLabel {
+  color: var(--fg-secondary);
+  font-size: var(--fs-ui);
+  padding-top: max(0px, calc((var(--h-field) - 1.4em) / 2));
+  overflow-wrap: anywhere;
+}
+.envPanel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: calc(var(--h-row) * 3 + var(--space-3));
+  overflow: hidden;
+  border: 1px solid var(--border-popup);
+  border-radius: var(--radius-small);
+}
+.envDisabled {
+  opacity: 0.55;
+}
+.editToolbar {
+  flex: none;
+  display: flex;
+  gap: var(--space-0-5);
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border-popup);
+}
+.envGrid {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  scroll-padding-top: var(--h-row);
+}
+.envHeader,
+.envGridRow {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: var(--space-1);
+  align-items: center;
+  padding: 0 var(--space-2);
+  min-height: var(--h-row);
+}
+.envHeader {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg-popup);
+  color: var(--fg-subtle);
+  font-size: var(--fs-ui);
+  border-bottom: 1px solid var(--border-popup);
+}
+.envGridRow input {
+  width: 100%;
+  height: var(--h-row);
+}
+.envGridRow input:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--focus-ring);
+  border-radius: var(--radius-small);
+}
+.editItemSelected,
+.editItemSelected:hover {
+  background: var(--bg-selected-strong);
+  color: var(--fg-strong);
+}
+.envError {
+  color: var(--danger);
+  font-size: var(--fs-ui);
+  overflow-wrap: anywhere;
+}
+.envSystemRow {
+  color: var(--fg-subtle);
+}
+.envOverridden {
+  text-decoration: line-through;
+}
+.envCell {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--fs-ui);
+}
+.chooserMuted {
+  min-width: 0;
+  max-width: 35%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-faint);
+  font-size: var(--fs-small);
+}

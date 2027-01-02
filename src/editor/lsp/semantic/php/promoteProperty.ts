@@ -34,6 +34,13 @@ function hasError(node: SyntaxNode): boolean {
   return found;
 }
 
+/** A modifier as the parameter has it; `private(set)` is a `private` node with the rest behind it. */
+function modifierText(node: SyntaxNode, doc: Text): string {
+  if (node.name === "var") return "public";
+  const set = node.name === "Visibility" && /^\(set\)/i.test(doc.sliceString(node.to, node.to + 5));
+  return doc.sliceString(node.from, set ? node.to + 5 : node.to);
+}
+
 interface Property {
   node: SyntaxNode;
   /** With the `$`. */
@@ -62,7 +69,7 @@ function propertyOf(node: SyntaxNode, doc: Text): Property | null {
     node,
     name: textOf(variable, doc),
     attributes,
-    modifiers: modifiers.map((m) => (m.name === "var" ? "public" : textOf(m, doc))).join(" "),
+    modifiers: modifiers.map((m) => modifierText(m, doc)).join(" "),
     type: rest[0] ? textOf(rest[0], doc) : null,
   };
 }

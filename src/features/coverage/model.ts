@@ -15,7 +15,7 @@ const runsJvmTests = (args: readonly string[]) =>
   });
 
 /** An Application, Spring Boot or JAR Application configuration: its coverage is planned once it is built. */
-export function coversJavaApplication(config: Pick<RunConfig, "kind" | "isTest">): boolean {
+export function coversJavaApplication(config: Pick<RunConfig, "kind" | "isTest" | "args">): boolean {
   return (isJvmApplication(config) || config.kind === "jar-application") && !config.isTest;
 }
 

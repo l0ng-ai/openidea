@@ -31,7 +31,7 @@ afterEach(() => {
 });
 
 describe("badFileName", () => {
-  const root = "/repo";
+  const root = ["/repo"];
 
   it("flags names reserved on Windows, with or without an extension", () => {
     expect(badFileName(["/repo/src/con.ts"], root)).toEqual({ name: "con.ts", kind: "reserved" });
@@ -41,6 +41,12 @@ describe("badFileName", () => {
   it("flags characters Windows rejects", () => {
     expect(badFileName(["/repo/docs/what?.md"], root)).toEqual({ name: "what?.md", kind: "char" });
     expect(badFileName(["/repo/a:b"], root)).toEqual({ name: "a:b", kind: "char" });
+  });
+
+  it("checks only the part of a path inside its repository", () => {
+    const roots = ["D:/work/repo", "D:/work/repo/note"];
+    expect(badFileName(["D:/work/repo/datagrid/a.ts"], roots)).toBeNull();
+    expect(badFileName(["D:/work/repo/note/a:b"], roots)).toEqual({ name: "a:b", kind: "char" });
   });
 
   it("accepts ordinary names, including ones that merely contain a reserved word", () => {

@@ -19,7 +19,7 @@ import {
 import clsx from "clsx";
 import { Dialog, Icon, IconButton, Toolbar, showContextMenu, type MenuItem } from "@/ui";
 import { tx } from "@/platform/i18n";
-import { isMacHost } from "@/platform/keymap";
+import { isJumpToSourceKey, isMacHost, shortcutLabel } from "@/platform/keymap";
 import { fontsLoaded } from "@/platform/fonts";
 import { resolveTokenColor, toRgb } from "@/platform/cssColor";
 import type { EditorInput } from "@/workbench/contributions";
@@ -35,6 +35,7 @@ import {
 import { saveDiagram } from "@/features/viewers/markdown/mermaidTools";
 import { closeDialog, revealInTree, useDatabase } from "./store";
 import { withDiagramKeys } from "./virtualKeys";
+import { columnIcon } from "./nodes";
 import { diagramKey, diagramModel, type DiagramData, type DiagramNode, type DiagramTable } from "./erDiagram";
 import {
   BADGE,
@@ -358,7 +359,12 @@ export function DiagramView({ data, onJump }: { data: DiagramData; onJump?: () =
       const keys = targets(k);
       const expand = keys.every((t) => arrangement.collapsed.has(t));
       items.push(
-        { label: "Jump to Source", icon: "edit-source", shortcut: "F4", run: () => jump(node) },
+        {
+          label: "Jump to Source",
+          icon: "edit-source",
+          shortcut: shortcutLabel("view.jumpToSource", "F4"),
+          run: () => jump(node),
+        },
         { kind: "separator" },
         { label: expand ? "Expand" : "Collapse", run: () => collapse(keys, !expand) },
         { label: "Hide", icon: "hide", run: () => hide(keys) },
@@ -382,7 +388,7 @@ export function DiagramView({ data, onJump }: { data: DiagramData; onJump?: () =
     // Enter on a toolbar button presses the button.
     if (e.target !== e.currentTarget) return;
     const lead = nodes.find((n) => n.key === [...selected].at(-1));
-    if ((e.key === "Enter" || e.key === "F4") && lead) {
+    if ((e.key === "Enter" || isJumpToSourceKey(e)) && lead) {
       e.preventDefault();
       jump(lead);
     } else if (e.key === "a" && (e.metaKey || e.ctrlKey)) {
@@ -544,7 +550,7 @@ const TableBox = memo(function TableBox({
             <g key={c.name || i} data-column={c.name} transform={`translate(0 ${top})`}>
               {c.indexes.length > 0 && <title>{c.indexes.join(", ")}</title>}
               <g transform={`translate(${PAD} ${(ROW_HEIGHT - ICON) / 2})`}>
-                <Icon name={c.primaryKey ? "db-column-key" : c.foreignKey ? "db-column-fk" : "db-column"} size={ICON} />
+                <Icon name={columnIcon(c)} size={ICON} />
               </g>
               <text className={styles.name} x={PAD + ICON + GAP} y={ROW_HEIGHT / 2} dominantBaseline="central">
                 {c.name}

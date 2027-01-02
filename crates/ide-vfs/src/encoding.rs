@@ -1,8 +1,8 @@
 //! Text decoding / encoding with BOM and charset detection, and atomic writes.
 
 use crate::{LoadedText, mtime_ms};
-use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
-use ide_core::{IdeError, IdeResult, replace::lock_target, xml_encoding::declared_encoding};
+use encoding_rs::{Encoding, GB18030, GBK, UTF_8, UTF_16BE, UTF_16LE};
+use ide_core::{IdeError, IdeResult, html_encoding, replace::lock_target, xml_encoding};
 use std::fs;
 use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
@@ -163,6 +163,11 @@ pub(crate) fn decode_owned(bytes: Vec<u8>) -> (String, &'static Encoding, bool, 
     decode(&bytes)
 }
 
+/// The encoding `bytes` name themselves: in an XML declaration or, for a page, in a `<meta>`.
+pub(crate) fn declared_encoding(bytes: &[u8]) -> Option<&'static Encoding> {
+    xml_encoding::declared_encoding(bytes).or_else(|| html_encoding::declared_encoding(bytes))
+}
+
 /// Decodes file bytes: `(text, encoding, has_bom, binary)`.
 pub(crate) fn decode(bytes: &[u8]) -> (String, &'static Encoding, bool, bool) {
     if let Some((enc, bom_len)) = Encoding::for_bom(bytes) {
@@ -209,11 +214,12 @@ pub(crate) enum Resolution {
     Redecode(&'static Encoding),
 }
 
-/// How decoded text meets the configured encoding; see [`Fallback`]. An XML declaration
-/// the text was decoded by outranks it, and ASCII text does not take an encoding other than the
-/// one it declares.
+/// How decoded text meets the configured encoding; see [`Fallback`]. The encoding
+/// the file declares outranks it if the text was decoded by it, and ASCII text does not take an encoding other
+/// than the one it declares.
 pub(crate) fn resolve(
     text: &str,
+    declared: Option<&'static Encoding>,
     detected: &'static Encoding,
     has_bom: bool,
     binary: bool,
@@ -227,7 +233,8 @@ pub(crate) fn resolve(
     if binary || has_bom || fallback == detected || detected == UTF_16LE || detected == UTF_16BE {
         return Resolution::Keep;
     }
-    let declared = declared_encoding(text.as_bytes());
+    // GB18030 has all of GBK, and the characters the latter can read but not write.
+    let declared = if declared == Some(GBK) && fallback == GB18030 { Some(fallback) } else { declared };
     if declared == Some(detected) {
         Resolution::Keep
     } else if detected != UTF_8 {
@@ -275,11 +282,13 @@ fn source_bytes(path: &Path) -> IdeResult<(Vec<u8>, f64)> {
     Ok((fs::read(path)?, mtime_ms(&meta)))
 }
 
-pub(crate) fn load_text(path: &Path) -> IdeResult<LoadedText> {
+/// The text of a file and the encoding the file declares.
+pub(crate) fn load_text(path: &Path) -> IdeResult<(LoadedText, Option<&'static Encoding>)> {
     let (bytes, mtime_ms) = source_bytes(path)?;
     let len = bytes.len() as u64;
+    let declared = declared_encoding(&bytes);
     let (text, enc, has_bom, binary) = decode_owned(bytes);
-    Ok(LoadedText {
+    let loaded = LoadedText {
         source_bytes: len,
         text,
         encoding: encoding_label(enc),
@@ -288,7 +297,8 @@ pub(crate) fn load_text(path: &Path) -> IdeResult<LoadedText> {
         large: len > LARGE_FILE_THRESHOLD,
         too_large: len > READ_ONLY_THRESHOLD,
         mtime_ms,
-    })
+    };
+    Ok((loaded, declared))
 }
 
 /// Bounded disk snapshots for background consumers that share editor decoding.
@@ -314,7 +324,7 @@ pub(crate) fn load_text_bounded(
     }
     let len = bytes.len() as u64;
     let (mut text, mut enc, has_bom, binary) = decode(&bytes);
-    match resolve(&text, enc, has_bom, binary, fallback) {
+    match resolve(&text, declared_encoding(&bytes), enc, has_bom, binary, fallback) {
         Resolution::Keep => {}
         Resolution::Relabel(fallback) => enc = fallback,
         Resolution::Redecode(fallback) => {

@@ -1,9 +1,8 @@
 //! [`decode_text`](crate::decode_text) for files too large to hold: the same
 //! decisions, taken while reading a chunk at a time.
 
-use crate::encoding::{SNIFF_LEN, sniff_utf16};
+use crate::encoding::{SNIFF_LEN, declared_encoding, sniff_utf16};
 use encoding_rs::{Decoder, Encoding, UTF_8, UTF_16BE, UTF_16LE};
-use ide_core::xml_encoding::declared_encoding;
 use std::io::{self, Read};
 
 /// Raw bytes read per step; a step holds this plus its UTF-8 expansion (at most 3x).
@@ -22,8 +21,8 @@ pub struct DecodedReader<R> {
 }
 
 /// Decodes the file `open` reads like [`decode_text`](crate::decode_text) does (BOM, UTF-8,
-/// UTF-16 and an XML declaration as detected, other text as `fallback` or else the detected encoding) without holding
-/// it: `None` for binary content, else a reader of the text as UTF-8.
+/// UTF-16 and an XML or HTML declaration as detected, other text as `fallback` or else the detected
+/// encoding) without holding it: `None` for binary content, else a reader of the text as UTF-8.
 ///
 /// Deciding the encoding of text that is neither BOM-marked nor UTF-8 needs a pass over the whole
 /// file before the decoding pass, so `open` gives a fresh reader of the file up to twice.
@@ -57,7 +56,7 @@ fn decode_stream_in<R: Read>(
 }
 
 /// The encoding [`decode`](crate::encoding::decode) finds for the file, its BOM length and
-/// whether a BOM or an XML declaration names it; `None` for binary content.
+/// whether a BOM or a declaration names it; `None` for binary content.
 fn detect<R: Read>(
     open: &mut impl FnMut() -> io::Result<R>,
     chunk: usize,
@@ -342,6 +341,18 @@ mod tests {
         inputs.push(("xml declared utf-8, is gbk".to_string(), [xml("UTF-8").as_bytes(), &gbk].concat()));
         inputs.push(("xml declared gbk, is utf-8".to_string(), [xml("GBK").as_bytes(), chinese.as_bytes()].concat()));
         inputs.push(("xml declared gbk, is not".to_string(), [xml("GBK").as_bytes(), b"caf\xe9 \xff</a>"].concat()));
+        let html = |label: &str| format!("<!doctype html>\n<title>{label}</title><meta charset={label}>\n<p>");
+        inputs.push(("html declared gbk".to_string(), [html("gbk").as_bytes(), &short].concat()));
+        inputs.push(("html declared utf-8, is gbk".to_string(), [html("utf-8").as_bytes(), &gbk].concat()));
+        // The `<meta>` is in the first 1024 bytes of the file, but not of the text in UTF-8.
+        let title = &gbk[..900];
+        let late = [b"<html><title>", title, b"</title><meta charset=gbk>", &gbk].concat();
+        inputs.push(("html declared gbk after a long title".to_string(), late));
+        // Characters GBK can only read.
+        let four_byte = [b"<html><!--", &b"\x81\x39\xef\x30".repeat(130)[..], b"--><meta charset=gbk>", &gbk].concat();
+        inputs.push(("html declared gbk, is gb18030".to_string(), four_byte));
+        let too_late = [b"<html><title>", title, " ".repeat(200).as_bytes(), b"</title><meta charset=gbk>"].concat();
+        inputs.push(("html declared gbk too late".to_string(), too_late));
         // Characters at every alignment against the sniffing head and the chunks.
         for pad in 0..5 {
             let mut bytes = "x".repeat(SNIFF_LEN - 3 + pad).into_bytes();

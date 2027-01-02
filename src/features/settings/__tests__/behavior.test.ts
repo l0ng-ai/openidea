@@ -299,6 +299,7 @@ describe("appearance & behavior settings", () => {
     ).toEqual({
       balloons: true,
       sound: false,
+      volume: 50,
       agentSounds: { finished: "rising", input: "none", failed: "none" },
       systemNotifications: true,
       flashTaskbarOnAgentRequest: true,
@@ -328,6 +329,9 @@ describe("appearance & behavior settings", () => {
     });
     // Out-of-range numbers clamp, as every numeric setting does.
     expect(validateNotifications({ terminalThresholdSeconds: 0 }).terminalThresholdSeconds).toBe(1);
+    expect(validateNotifications({ volume: -5 }).volume).toBe(0);
+    expect(validateNotifications({ volume: 101 }).volume).toBe(100);
+    expect(validateNotifications({ volume: 33.4 }).volume).toBe(33);
     expect(
       validateNotifications({
         terminalCompletion: "all",
@@ -349,6 +353,11 @@ it("keeps idle tab hibernation off by default and clamps its idle time to 1–14
   expect(validateSettings({}).general.hibernateInactiveTabs).toBe(false);
   expect(validateSettings({ general: { hibernateInactiveTabs: true } }).general.hibernateInactiveTabs).toBe(true);
   expect(validateSettings({ general: { hibernateInactiveTabs: "on" } }).general.hibernateInactiveTabs).toBe(false);
+
+  expect(validateSettings({}).general).toMatchObject({
+    stopIdleLanguageServers: true,
+    stopIdleLanguageServersMinutes: 30,
+  });
 
   const minutes = (hibernateInactiveTabsMinutes: unknown) =>
     validateGeneralExtras({ hibernateInactiveTabsMinutes }).hibernateInactiveTabsMinutes;

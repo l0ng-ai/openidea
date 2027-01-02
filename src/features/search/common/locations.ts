@@ -20,8 +20,7 @@ export const MERGE_DISTANCE = 5;
 
 export function recordLocation(list: readonly RecentLocation[], entry: RecentLocation): RecentLocation[] {
   const near = (l: RecentLocation) => l.path === entry.path && Math.abs(l.line - entry.line) <= MERGE_DISTANCE;
-  const merged = list.find(near);
-  const next = { ...entry, changed: entry.changed || (merged?.changed ?? false) };
+  const next = { ...entry, changed: entry.changed || list.some((l) => l.changed && near(l)) };
   return [next, ...list.filter((l) => !near(l))].slice(0, MAX_LOCATIONS);
 }
 

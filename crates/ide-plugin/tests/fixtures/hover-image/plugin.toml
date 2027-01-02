@@ -1,0 +1,12 @@
+id = "test.hover-image"
+name = "Hover image fixture"
+version = "0.1.0"
+engines.openidea = "^1.28"
+wasm = "dist/plugin.wasm"
+
+[capabilities]
+optional = ["project.read"]
+
+[[contributes.providers]]
+kinds = ["hover"]
+languages = ["xml"]

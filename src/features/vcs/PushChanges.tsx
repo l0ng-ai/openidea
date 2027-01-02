@@ -13,7 +13,7 @@ import { Button, IconButton, Spinner, SplitGroup, SplitHandle, SplitPanel, T } f
 import { CommitMessageContent } from "./CommitMessageContent";
 import { ComparisonTree } from "./ComparisonTree";
 import { buildFileTree } from "./fileTree";
-import { flatFileNodes, toLogChanges, type LogChange } from "./logChanges";
+import { flatFileNodes, toLogChanges, worktreePathOf, type LogChange } from "./logChanges";
 import { KIND_COLOR, dirName, fileCount } from "./model";
 import styles from "./common.module.css";
 
@@ -111,6 +111,7 @@ export function PushChanges({
         onSelectFile?.(c);
       }}
       diffFor={(c) => c.diff}
+      filePath={worktreePathOf}
       inlineDiff={!onSelectFile}
       openOnActivate
       openDiff={(diff) => void executeAction("vcs.showDiffInNewWindow", diff)}

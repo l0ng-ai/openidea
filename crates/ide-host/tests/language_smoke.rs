@@ -607,7 +607,14 @@ impl Smoke {
             Indent::Spaces(n) => (n, true),
             Indent::Tabs => (4, false),
         };
-        let options = FormatOptions { tab_size, insert_spaces, on_save: false, tool: None, lsp_only: false };
+        let options = FormatOptions {
+            tab_size,
+            insert_spaces,
+            on_save: false,
+            tool: None,
+            lsp_only: false,
+            indent_chosen: false,
+        };
         let text = self
             .retry("format", self.warm_up, || async {
                 let edits = ops::lsp::lsp_format(&self.host, WINDOW, doc, None, options.clone()).await;
@@ -1857,6 +1864,113 @@ async fn kotlin_android_classpath() {
     smoke.diagnostic(MAIN, "Unresolved reference: junit").await;
 }
 
+const SCALA: Checks = Checks {
+    fixture: "scala",
+    files: &[],
+    warm_up: Duration::from_secs(420),
+    definition: (
+        at("src/main/scala/com/example/library/App.scala", "val library = new Library()", "Library"),
+        at("src/main/scala/com/example/library/Library.scala", "class Library(", "Library"),
+    ),
+    references: (
+        at("src/main/scala/com/example/library/Library.scala", "def search(query: String)", "search"),
+        &["src/main/scala/com/example/library/App.scala", "src/test/scala/com/example/library/LibrarySuite.scala"],
+    ),
+    hover: (
+        at("src/main/scala/com/example/library/App.scala", "library.search(\"java\")", "search"),
+        "def search(query: String): List[Book]",
+    ),
+    completion: (
+        typed("src/main/scala/com/example/library/App.scala", "val library = new Library()", "    library."),
+        "lend",
+    ),
+    quick_fix: QuickFix {
+        typed: typed(
+            "src/main/scala/com/example/library/App.scala",
+            "val library = new Library()",
+            "    val stamp = = 2",
+        ),
+        // Metals reports the open buffer's syntax errors live; type errors would need a save
+        // and a compile, so the check asserts what Metals answers without either.
+        diagnostic: "illegal start of simple expression",
+        fix: None,
+    },
+    intention: None,
+    format: (
+        typed("src/main/scala/com/example/library/App.scala", "val library = new Library()", "    val  pair=List(1,2)"),
+        "    val pair = List(1, 2)",
+    ),
+    indent: Indent::Spaces(2),
+    rename: Some((
+        at("src/main/scala/com/example/library/Library.scala", "def search(query: String)", "search"),
+        "find",
+        &[
+            "src/main/scala/com/example/library/App.scala",
+            "src/main/scala/com/example/library/Library.scala",
+            "src/test/scala/com/example/library/LibrarySuite.scala",
+        ],
+    )),
+    signature: (
+        typed("src/main/scala/com/example/library/App.scala", "val library = new Library()", "    library.lend("),
+        "isbn",
+    ),
+    outline: ("src/main/scala/com/example/library/Library.scala", &["Library", "lend", "search"]),
+    auto_import: AutoImport {
+        typed: typed(
+            "src/main/scala/com/example/library/App.scala",
+            "val library = new Library()",
+            "    val stamp = LocalDateTi",
+        ),
+        // Metals labels a completion from outside the scope "Name - package".
+        label: "LocalDateTime - java.time",
+        result: "import java.time.LocalDateTime",
+    },
+    organize_imports: None,
+    file_move: None,
+};
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs metals, a JDK and sbt"]
+async fn scala() {
+    let smoke = Smoke::start("scala", &SCALA).await;
+    // Metals asks before importing a new sbt build and the headless smoke has no one to
+    // click: answer the question the way the UI would, while the checks run.
+    let answering = tokio::spawn(answer_import_build_questions(smoke.events.clone()));
+    smoke.run(&SCALA).await;
+    answering.abort();
+}
+
+/// Answers a server's question that offers the `Import build` action (Metals' "New sbt
+/// workspace detected, would you like to import the build?") as it arrives. The handler
+/// waits 20 s for an answer and then dismisses, so poll the collected events closely.
+async fn answer_import_build_questions(events: Events) {
+    let deadline = Instant::now() + Duration::from_secs(600);
+    let mut answered = BTreeSet::new();
+    while Instant::now() < deadline {
+        let pending: Vec<(u32, String)> = {
+            let events = events.lock().unwrap();
+            events
+                .iter()
+                .filter_map(|e| match e {
+                    IdeEvent::LspMessageRequest { id, message, actions, .. }
+                        if !answered.contains(id) && actions.iter().any(|a| a == "Import build") =>
+                    {
+                        Some((*id, message.clone()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        for (id, message) in pending {
+            eprintln!("scala: answering {message:?} with \"Import build\"");
+            ops::lsp::lsp_message_request_answer(id, Some("Import build".into()))
+                .unwrap_or_else(|e| panic!("answering the message request: {e}"));
+            answered.insert(id);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 const PHP: Checks = Checks {
     fixture: "php-app",
     files: &[],
@@ -1938,6 +2052,72 @@ async fn typescript_restart() {
     restart_recovers("typescript", TYPESCRIPT, "vtsls", "typescript_restart").await;
 }
 
+/// A symbol search starts the server the idle timer stopped, with a project loaded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs vtsls"]
+async fn typescript_idle_stop() {
+    let smoke = Smoke::open("typescript", "ts-app", &[], Duration::from_secs(120)).await.named("typescript_idle_stop");
+    let (doc, _) = smoke.doc("src/index.ts").await;
+    let lsp = smoke.host.project(WINDOW).unwrap().lsp.clone();
+    let found = async || {
+        let symbols = lsp.workspace_symbols("formatMoney", Default::default()).await.map_err(|e| e.to_string())?;
+        let names: Vec<_> = symbols.iter().map(|s| s.name.as_str()).collect();
+        names.iter().any(|name| name.starts_with("formatMoney")).then_some(()).ok_or(format!("only {names:?}"))
+    };
+    smoke.retry("symbols", smoke.warm_up, &found).await;
+    lsp.did_close(doc);
+    lsp.stop_idle_servers(Duration::ZERO).await;
+    let running =
+        || lsp.servers().iter().any(|s| s.name == "vtsls" && s.status == ide_core::event::ServerStatus::Ready);
+    assert!(!running());
+    let started = Instant::now();
+    found().await.unwrap_or_else(|e| smoke.fail("symbols after the stop", e));
+    eprintln!("symbols again in {:?}", started.elapsed());
+    assert!(running());
+    smoke.shutdown().await;
+}
+
+/// Renaming a property breaks an assignment from a type that keeps the old name; the error that was
+/// there before is not reported.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs vtsls"]
+async fn typescript_rename_check() {
+    const FILES: &[(&str, &str)] = &[
+        ("src/owner.ts", "export interface Owner {\n  telephone: string;\n}\n"),
+        (
+            "src/owners.ts",
+            "import type { Owner } from \"./owner.ts\";\n\nconst stored: Record<\"telephone\", string> = JSON.parse(\"{}\");\n\
+             export const owner: Owner = stored;\nexport const typo = owner.telephon;\nexport const number = owner.telephone;\n",
+        ),
+    ];
+    let smoke = Smoke::open("typescript", "ts-app", FILES, Duration::from_secs(120)).await;
+    let smoke = smoke.named("typescript_rename_check");
+    let rename = async |symbol: At, to: &str| {
+        let (doc, pos) = smoke.locate(symbol).await;
+        let renamed = smoke
+            .retry("rename", smoke.warm_up, || async {
+                let renamed = ops::lsp::lsp_rename(&smoke.host, WINDOW, RequestId(5), doc, pos, to.into()).await;
+                renamed
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| (r.edit.files.len() == 2).then_some(r).ok_or("one file".into()))
+            })
+            .await;
+        let baseline = ops::lsp::lsp_rename_baseline(&smoke.host, WINDOW, doc, renamed.edit.clone()).await.unwrap();
+        ops::lsp::apply_workspace_edit(&smoke.host, WINDOW, renamed.edit).await.unwrap();
+        let started = Instant::now();
+        let check = ops::lsp::lsp_rename_check(&smoke.host, WINDOW, doc, baseline.token).await;
+        eprintln!("checked in {:?}: {check:?}", started.elapsed());
+        check.unwrap_or_else(|e| smoke.fail("rename check", e)).errors
+    };
+    let errors = rename(at("src/owner.ts", "telephone: string", "telephone"), "phone").await;
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(errors[0].path.ends_with("src/owners.ts") && errors[0].line == 3, "{errors:?}");
+    // The server holds the renamed text again: the way back starts from it.
+    let errors = rename(at("src/owner.ts", "phone: string", "phone"), "telephone").await;
+    assert!(errors.is_empty(), "{errors:?}");
+    smoke.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "language smoke: needs vtsls"]
 async fn typescript_external_change() {
@@ -1976,6 +2156,23 @@ const JAVA_MODULES: Modules = Modules {
 #[ignore = "language smoke: needs jdtls, JDK 21 and Maven"]
 async fn java_multimodule() {
     multimodule("java", JAVA_MODULES, "java_multimodule").await;
+}
+
+/// Two Maven builds without a common parent; the library is in no repository.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "language smoke: needs jdtls, JDK 21 and Maven"]
+async fn java_linked_builds() {
+    let smoke = Smoke::open("java", "java-linked-builds", &[], Duration::from_secs(300)).await;
+    let smoke = smoke.named("java_linked_builds");
+    let app = "app-group/app-server/src/main/java/com/example/app/App.java";
+    let library = "biz-project/module-biz/src/main/java/com/example/biz/BomMaterials.java";
+    smoke
+        .definition(
+            at(app, "new BomMaterials().describe", "describe"),
+            at(library, "public String describe", "describe"),
+        )
+        .await;
+    smoke.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

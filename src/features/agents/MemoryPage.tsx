@@ -32,6 +32,7 @@ import {
   T,
   copyText,
 } from "@/ui";
+import { useAgentErrorText } from "./agentErrorText";
 import {
   AgentMasterDetailShell,
   MasterGroup,
@@ -75,6 +76,7 @@ function matchesSourceFilter(source: AgentMemorySource, filter: SourceFilter): b
 
 export function MemoryPage({ backend = defaultMemoryBackend }: { backend?: MemoryBackend }) {
   const tx = useTx();
+  const errorText = useAgentErrorText();
   const hasTrustedProject = useProject((s) => !!s.project?.root && !!s.project?.trusted);
   const settingsScope = useSettingsMcpScope();
   const defaultCreateScope: McpScope = hasTrustedProject && settingsScope === "workspace" ? "workspace" : "user";
@@ -288,7 +290,7 @@ export function MemoryPage({ backend = defaultMemoryBackend }: { backend?: Memor
         id={`agent-memory-${tab}`}
         headerControls={headerControls}
         topStrip={autoMemoryStrip}
-        error={error}
+        error={error && errorText(error)}
         footerNote={
           tab === "rules"
             ? tx(
@@ -615,6 +617,7 @@ function CreateMemoryDialog({
   onClose: () => void;
 }) {
   const tx = useTx();
+  const errorText = useAgentErrorText();
   const [scope, setScope] = useState<McpScope>(defaultScope);
   const [target, setTarget] = useState<AgentMemoryCreateTarget>("agentsMd");
   const [name, setName] = useState("");
@@ -764,7 +767,7 @@ function CreateMemoryDialog({
         {error && (
           <div className={styles.errorBox} role="alert">
             <Icon name="error" size={14} />
-            <span>{error}</span>
+            <span>{errorText(error)}</span>
           </div>
         )}
       </div>
@@ -784,6 +787,7 @@ function PromoteMemoryDialog({
   onClose: () => void;
 }) {
   const tx = useTx();
+  const errorText = useAgentErrorText();
   const [heading, setHeading] = useState("");
   const [removeSource, setRemoveSource] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -847,7 +851,7 @@ function PromoteMemoryDialog({
         {error && (
           <div className={styles.errorBox} role="alert">
             <Icon name="error" size={14} />
-            <span>{error}</span>
+            <span>{errorText(error)}</span>
           </div>
         )}
       </div>

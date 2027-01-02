@@ -2831,6 +2831,7 @@
   "go to declaration": "ir a la declaración",
   "go to type definition": "ir a la definición de tipo",
   "go to implementation": "ir a la implementación",
+  "go to source definition": "ir a la definición de origen",
   "find references": "buscar referencias",
   "document highlights": "resaltado en el documento",
   "code actions": "acciones de código",

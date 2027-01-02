@@ -16,7 +16,7 @@ describe("agent chat settings", () => {
       showCost: false,
       showClaudeStatusLine: false,
       smoothText: true,
-      fitWindowWidth: false,
+      conversationWidth: "normal",
       optimizePromptButton: true,
       dictationButton: true,
       readAloudVoice: "",
@@ -43,6 +43,7 @@ describe("agent chat settings", () => {
       codeFontFallback: "",
       codeFontSize: 13,
       defaults: {},
+      deleteAgentSessions: "ask",
       customModels: {},
       mcpServers: {},
       mcpRegistryUrl: "",
@@ -72,7 +73,7 @@ describe("agent chat settings", () => {
       },
     });
     const stored = validateSettings({
-      agents: { showUsageLimits: false, showCost: true, showWorkTime: "no", fitWindowWidth: true },
+      agents: { showUsageLimits: false, showCost: true, showWorkTime: "no", conversationWidth: "wide" },
     }).agents;
     expect(stored).toMatchObject({
       showContextUsage: true,
@@ -80,9 +81,9 @@ describe("agent chat settings", () => {
       showUsageLimits: false,
       showCost: true,
       showClaudeStatusLine: false,
-      fitWindowWidth: true,
+      conversationWidth: "wide",
     });
-    expect(validateSettings({ agents: { fitWindowWidth: "yes" } }).agents.fitWindowWidth).toBe(false);
+    expect(validateSettings({ agents: { conversationWidth: "huge" } }).agents.conversationWidth).toBe("normal");
     const fonts = validateSettings({
       agents: { chatUseUiFont: false, chatFontFamily: "Maple Mono NF CN", chatFontSize: 16, codeFontSize: 999 },
     }).agents;
@@ -161,6 +162,7 @@ describe("agent chat settings", () => {
       defaults: { claude: { model: "opus" }, codex: {} },
       customModels: { codex: ["relay/glm-6"], claude: [] },
     });
+    expect(validateSettings({ agents: { newTaskApprovals: "auto" } }).agents.newTaskApprovals).toBe("auto");
     expect(validateSettings({ agents: { newTaskApprovals: "never" } }).agents.newTaskApprovals).toBe("bypass");
     expect(validateSettings({ agents: { reviewEdits: true } }).agents.reviewEdits).toBe(true);
     expect(validateSettings({ agents: { reviewEdits: "yes" } }).agents.reviewEdits).toBe(false);

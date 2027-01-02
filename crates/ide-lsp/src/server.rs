@@ -238,6 +238,8 @@ pub struct Server {
     pulled: Mutex<HashMap<PathBuf, Pulled>>,
     /// Latest pull-diagnostics request per file; a newer pull or close cancels the previous one.
     pulls: Mutex<HashMap<PathBuf, (u64, CancellationToken)>>,
+    /// Latest `publishDiagnostics` sequence per file so async sanitization cannot publish stale data.
+    publish_seq: Mutex<HashMap<PathBuf, u64>>,
     /// The latest edit that asked for the other open files to be pulled once typing pauses.
     pub(crate) dependents_pull: std::sync::atomic::AtomicU64,
     /// Per path, the pull whose request is waiting for an answer.
@@ -256,6 +258,7 @@ pub struct Server {
     /// Woken whenever a `$/progress` task ends or the server's loading state changes.
     phase_notify: Notify,
     transient: Mutex<HashMap<PathBuf, Transient>>,
+    pub(crate) usage: Mutex<crate::idle::Usage>,
     pub java_build_lock: Arc<tokio::sync::Mutex<()>>,
     /// Classpath folders still missing after a full build (a module without output), so a
     /// launch rebuilds for a missing output folder only once.
@@ -363,6 +366,7 @@ impl Server {
             pushed: Mutex::new(HashMap::new()),
             pulled: Mutex::new(HashMap::new()),
             pulls: Mutex::new(HashMap::new()),
+            publish_seq: Mutex::new(HashMap::new()),
             dependents_pull: std::sync::atomic::AtomicU64::new(0),
             pulling: Mutex::new(HashMap::new()),
             pull_after: Mutex::new(HashMap::new()),
@@ -372,6 +376,7 @@ impl Server {
             loading: Mutex::new(None),
             phase_notify: Notify::new(),
             transient: Mutex::new(HashMap::new()),
+            usage: Mutex::default(),
             java_build_lock: Arc::new(tokio::sync::Mutex::new(())),
             java_absent_outputs: Mutex::new(Default::default()),
             startup_lock: Arc::new(tokio::sync::Mutex::new(())),
@@ -551,6 +556,8 @@ impl Server {
         *self.start_cancel.lock() = CancellationToken::new();
         *self.started.lock() = None;
         *self.start_error.lock() = None;
+        self.end_idle_stop(&mut st);
+        self.usage.lock().last = Instant::now();
         // A crash report quotes only this instance's output, not its predecessors'.
         self.stderr.lock().clear();
         self.import_state.send_replace(None);
@@ -744,6 +751,7 @@ impl Server {
             other => {
                 st.conn = other;
                 if final_stop {
+                    self.end_idle_stop(&mut st);
                     self.queue_status(&mut st, ServerStatus::Stopped, None);
                     self.phase.send_replace(Phase::Down);
                 }
@@ -765,7 +773,8 @@ impl Server {
             return;
         }
         self.queue_cleanup(&mut st);
-        self.queue_status(&mut st, ServerStatus::Stopped, None);
+        let idle = self.usage.lock().stopped.then(|| crate::idle::STOPPED.to_owned());
+        self.queue_status(&mut st, ServerStatus::Stopped, idle);
         st.conn = Conn::Idle;
         self.phase.send_replace(if st.restarting { Phase::Starting } else { Phase::Down });
         drop(st);
@@ -890,13 +899,47 @@ impl Server {
             });
         }
         self.progress_ended();
-        for path in self.take_diagnostic_paths() {
+        // What an idle server said about files nobody opened (a `tsconfig.json`) still holds.
+        if !self.usage.lock().stopped {
+            self.queue_diagnostics_cleared(st, self.take_diagnostic_paths());
+        }
+    }
+
+    fn queue_diagnostics_cleared(&self, st: &mut State, paths: Vec<PathBuf>) {
+        for path in paths {
             st.events.push_back(IdeEvent::Diagnostics {
                 path: path.into(),
                 source: self.name.clone(),
                 items: Vec::new(),
             });
         }
+    }
+
+    /// Starting again or stopping for good: the diagnostics an idle stop kept go.
+    fn end_idle_stop(&self, st: &mut State) {
+        if std::mem::take(&mut self.usage.lock().stopped) {
+            self.queue_diagnostics_cleared(st, self.take_diagnostic_paths());
+        }
+    }
+
+    /// Drops the diagnostics an idle stop kept for files that changed since.
+    pub(crate) fn idle_files_changed<'a>(&self, sink: &SharedSink, paths: impl Iterator<Item = &'a PathBuf>) {
+        if !self.usage.lock().stopped {
+            return;
+        }
+        let mut st = self.state.lock();
+        let gone: Vec<PathBuf> = {
+            let mut shown = self.diagnostics.lock();
+            paths.filter(|p| shown.remove(*p).is_some()).cloned().collect()
+        };
+        self.queue_diagnostics_cleared(&mut st, gone);
+        drop(st);
+        self.publish(sink);
+    }
+
+    /// Whether a request or a task of the server reports progress; a stalled one doesn't count.
+    pub(crate) fn reports_progress(&self) -> bool {
+        !self.state.lock().request_progress.is_empty() || self.progress.lock().values().any(|p| !p.stalled)
     }
 
     pub(crate) fn track_request_progress<'a>(
@@ -1459,6 +1502,19 @@ impl Server {
 
     pub fn is_latest_pull(&self, path: &Path, id: u64) -> bool {
         self.pulls.lock().get(path).is_some_and(|(cur, _)| *cur == id)
+    }
+
+    /// Advances and returns the publication sequence for `path` (superseding any earlier async
+    /// diagnostic sanitization still in flight).
+    pub fn next_publish_seq(&self, path: &Path) -> u64 {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.publish_seq.lock().insert(path.to_owned(), id);
+        id
+    }
+
+    pub fn is_latest_publish_seq(&self, path: &Path, id: u64) -> bool {
+        self.publish_seq.lock().get(path).is_some_and(|&cur| cur == id)
     }
 
     fn combine(&self, path: PathBuf) -> Vec<lsp::Diagnostic> {

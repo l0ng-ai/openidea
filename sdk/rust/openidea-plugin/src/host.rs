@@ -471,6 +471,10 @@ mod imp {
         e.language()
     }
 
+    pub fn language_for_path(path: &str) -> Option<String> {
+        wit::editor::language_for_path(path)
+    }
+
     pub fn editor_document(e: &EditorRes) -> Result<Document, Error> {
         e.document().map(|d| Document { version: d.version, text: d.text }).map_err(error)
     }
@@ -1073,10 +1077,17 @@ mod imp {
         }
     }
 
+    fn net_options(options: &HttpOptions) -> wit::net::RequestOptions {
+        wit::net::RequestOptions { follow_redirects: options.follow_redirects }
+    }
+
     pub type ResponseStreamRes = wit::net::ResponseStream;
 
     pub fn fetch_stream(req: &HttpRequest) -> Result<ResponseStreamRes, Error> {
         wit::net::fetch_stream(&net_request(req)).map_err(error)
+    }
+    pub fn fetch_stream_with_options(req: &HttpRequest, options: &HttpOptions) -> Result<ResponseStreamRes, Error> {
+        wit::net::fetch_stream_with_options(&net_request(req), net_options(options)).map_err(error)
     }
     pub fn response_stream_status(r: &ResponseStreamRes) -> u16 {
         r.status()
@@ -1102,11 +1113,21 @@ mod imp {
     pub fn fetch(req: &HttpRequest) -> Result<HttpResponse, Error> {
         wit::net::fetch(&net_request(req)).map(http_response).map_err(error)
     }
+    pub fn fetch_with_options(req: &HttpRequest, options: &HttpOptions) -> Result<HttpResponse, Error> {
+        wit::net::fetch_with_options(&net_request(req), net_options(options)).map(http_response).map_err(error)
+    }
 
     pub type PendingResponseRes = wit::net::PendingResponse;
 
     pub fn start_fetch(req: &HttpRequest, timer: Option<&str>) -> Result<PendingResponseRes, Error> {
         wit::net::start(&net_request(req), timer).map_err(error)
+    }
+    pub fn start_fetch_with_options(
+        req: &HttpRequest,
+        timer: Option<&str>,
+        options: &HttpOptions,
+    ) -> Result<PendingResponseRes, Error> {
+        wit::net::start_with_options(&net_request(req), timer, net_options(options)).map_err(error)
     }
     pub fn pending_response_id(p: &PendingResponseRes) -> u64 {
         p.id()
@@ -2572,6 +2593,21 @@ pub fn fetch(request: &HttpRequest) -> Result<HttpResponse, Error> {
     imp::fetch(request)
 }
 
+/// As [`fetch`], with [`HttpOptions`] (API 1.28).
+///
+/// ```no_run
+/// # use openidea_plugin::{host, HttpOptions, HttpRequest};
+/// let request = HttpRequest::get("https://example.com/api/items");
+/// let response = host::fetch_with_options(&request, &HttpOptions::default().follow_redirects(false))?;
+/// if (300..400).contains(&response.status) {
+///     // The redirect itself: its destination was not contacted.
+/// }
+/// # Ok::<(), openidea_plugin::Error>(())
+/// ```
+pub fn fetch_with_options(request: &HttpRequest, options: &HttpOptions) -> Result<HttpResponse, Error> {
+    imp::fetch_with_options(request, options)
+}
+
 /// As [`fetch`], with the same grants, secrets and redirects, but returns as
 /// soon as the response headers arrive; the body is then read as it comes in
 /// with [`ResponseStream::read`], or as server-sent events with
@@ -2579,6 +2615,11 @@ pub fn fetch(request: &HttpRequest) -> Result<HttpResponse, Error> {
 /// the headers. At most eight streams may be open at once.
 pub fn fetch_stream(request: &HttpRequest) -> Result<ResponseStream, Error> {
     imp::fetch_stream(request).map(|inner| ResponseStream { inner })
+}
+
+/// As [`fetch_stream`], with [`HttpOptions`] (API 1.28).
+pub fn fetch_stream_with_options(request: &HttpRequest, options: &HttpOptions) -> Result<ResponseStream, Error> {
+    imp::fetch_stream_with_options(request, options).map(|inner| ResponseStream { inner })
 }
 
 /// As [`fetch`], with the same grants, secrets, redirects and response limit,
@@ -2605,6 +2646,15 @@ pub fn fetch_stream(request: &HttpRequest) -> Result<ResponseStream, Error> {
 /// ```
 pub fn start_fetch(request: &HttpRequest, timer: Option<&str>) -> Result<PendingResponse, Error> {
     imp::start_fetch(request, timer).map(|inner| PendingResponse { inner })
+}
+
+/// As [`start_fetch`], with [`HttpOptions`] (API 1.28).
+pub fn start_fetch_with_options(
+    request: &HttpRequest,
+    timer: Option<&str>,
+    options: &HttpOptions,
+) -> Result<PendingResponse, Error> {
+    imp::start_fetch_with_options(request, timer, options).map(|inner| PendingResponse { inner })
 }
 
 /// A request started with [`start_fetch`] (API 1.26). Dropping it cancels the
@@ -3655,6 +3705,15 @@ pub fn output_reveal(channel: &str) -> Result<(), Error> {
 /// The invoking window's open editors. Requires editor.read; commands/events only.
 pub fn open_editors() -> Result<Vec<OpenEditor>, Error> {
     imp::open_editors()
+}
+/// The language id the IDE assigns to `path` by file name and extension only
+/// (API 1.28), or `None` for unknown paths and plain text. Uses the invoking
+/// project's language registry, or the global one outside a project, including
+/// the user's file type associations and languages from enabled plugins. Does not
+/// read the file, touch the filesystem or require project trust; available from
+/// providers, commands, activation and background/timer calls.
+pub fn language_for_path(path: &str) -> Option<String> {
+    imp::language_for_path(path)
 }
 /// Opens a project file (project.read), a plugin-dir file, or a file in the
 /// plugin's install directory, optionally selecting a range.

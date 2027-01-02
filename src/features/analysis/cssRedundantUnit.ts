@@ -115,7 +115,9 @@ export const cssRedundantUnitExtension = styleInspection<RedundantUnitFinding>({
   producer: CSS_REDUNDANT_UNIT_PRODUCER,
   find: redundantUnitFindings,
   message: () => tx`Redundant measure unit`,
-  fixId: "css.redundantUnit",
-  fixLabel: () => tx`Remove unit`,
-  fix: (_state, { unit, to }) => ({ from: unit, to }),
+  quickFix: {
+    id: "css.redundantUnit",
+    label: () => tx`Remove unit`,
+    changes: (_state, { unit, to }) => ({ from: unit, to }),
+  },
 });

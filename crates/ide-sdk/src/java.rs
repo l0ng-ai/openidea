@@ -627,7 +627,8 @@ pub fn configure_jdtls(
         }
     }
     let jdks = all.as_slice();
-    if cfg.launch_error.is_none() {
+    // A server that already runs somewhere needs no JDK of this machine.
+    if cfg.launch_error.is_none() && cfg.connect.is_none() {
         // A `JAVA_HOME` the config inherits (e.g. the project's JDK 8 for
         // compilation) must not run jdtls: a chosen `server_jdk`, else any
         // usable JDK, replaces it when it probes as too old or incomplete for
@@ -1034,6 +1035,18 @@ mod tests {
         assert_ne!(source, tests);
         assert_eq!(source, workspace(Some(json!(["src/main/java"]))));
         assert_eq!(inferred, workspace(None), "build-tool projects retain their existing cache key");
+    }
+
+    #[test]
+    fn a_running_jdtls_needs_no_jdk_here() {
+        let data = tempfile::tempdir().unwrap();
+        let launch_error = |toml: &str| {
+            let mut cfg: LanguageServerConfig = toml::from_str(toml).unwrap();
+            configure_jdtls(&mut cfg, Path::new("/project"), data.path(), &[], None, None, 25, &[], None);
+            cfg.launch_error
+        };
+        assert!(launch_error("name = 'jdtls'\ncommand = 'jdtls'").is_some());
+        assert_eq!(launch_error("name = 'jdtls'\ncommand = 'jdtls'\nconnect = '127.0.0.1:5036'"), None);
     }
 
     #[test]
@@ -2158,7 +2171,9 @@ pub enum JunitLauncher {
     Missing(String),
     /// No `junit-platform-engine`, but JUnit 4: the runner uses JUnit 4's own `JUnitCore`.
     Junit4,
-    /// Neither the JUnit Platform nor JUnit 4 on the classpath (TestNG alone).
+    /// No `junit-platform-engine`, but TestNG: the runner uses TestNG's own API.
+    Testng,
+    /// Neither the JUnit Platform, JUnit 4 nor TestNG on the classpath.
     NoPlatform,
 }
 
@@ -2168,18 +2183,34 @@ pub enum JunitLauncher {
 /// keep the launcher in a sibling folder.
 pub fn junit_launcher(class_paths: &[String]) -> JunitLauncher {
     let name = |p: &str| Path::new(p).file_name().and_then(|n| n.to_str()).unwrap_or_default().to_owned();
-    if class_paths.iter().any(|p| name(p).starts_with("junit-platform-launcher-")) {
+    // The console standalone jar holds the launcher and the engines.
+    if class_paths.iter().any(|p| {
+        let file = name(p);
+        file == "junit-platform-launcher.jar"
+            || file.starts_with("junit-platform-launcher-")
+            || file.starts_with("junit-platform-console-standalone")
+    }) {
         return JunitLauncher::OnClasspath;
     }
     let Some((engine, version)) = class_paths.iter().find_map(|p| {
         let version = name(p).strip_prefix("junit-platform-engine-")?.strip_suffix(".jar")?.to_owned();
         Some((PathBuf::from(p), version))
     }) else {
-        let junit4 = class_paths.iter().any(|p| {
-            let name = name(p);
-            (name.starts_with("junit-4.") || name.starts_with("junit-dep-4.")) && name.ends_with(".jar")
-        });
-        return if junit4 { JunitLauncher::Junit4 } else { JunitLauncher::NoPlatform };
+        // A hand-filled `lib` folder may hold a jar without a version (`junit.jar`, `testng.jar`).
+        let has = |exact: &[&str], prefixes: &[&str]| {
+            class_paths.iter().any(|p| {
+                let name = name(p);
+                name.ends_with(".jar")
+                    && (exact.contains(&name.as_str()) || prefixes.iter().any(|prefix| name.starts_with(prefix)))
+            })
+        };
+        return if has(&["junit.jar", "junit4.jar"], &["junit-4.", "junit4-", "junit-dep-4."]) {
+            JunitLauncher::Junit4
+        } else if has(&["testng.jar"], &["testng-"]) {
+            JunitLauncher::Testng
+        } else {
+            JunitLauncher::NoPlatform
+        };
     };
     let jar = format!("junit-platform-launcher-{version}.jar");
     let artifact = engine.ancestors().find(|a| a.file_name().is_some_and(|n| n == "junit-platform-engine"));
@@ -2200,6 +2231,18 @@ pub fn junit_launcher(class_paths: &[String]) -> JunitLauncher {
 #[cfg(test)]
 mod junit_launcher_tests {
     use super::{JunitLauncher, junit_launcher};
+
+    #[test]
+    fn recognizes_unversioned_junit_launcher_on_the_classpath() {
+        let engine = "lib/junit-platform-engine-1.11.4.jar";
+        let launcher = "lib/junit-platform-launcher.jar";
+        assert_eq!(junit_launcher(&[engine.into(), launcher.into()]), JunitLauncher::OnClasspath);
+        assert_eq!(junit_launcher(&[launcher.into()]), JunitLauncher::OnClasspath);
+        assert_eq!(
+            junit_launcher(&[engine.into(), "lib/junit-platform-launcher.jar.bak".into()]),
+            JunitLauncher::Missing("1.11.4".into())
+        );
+    }
 
     #[test]
     fn finds_the_launcher_of_the_engine_version_in_maven_and_gradle_repositories() {
@@ -2224,7 +2267,22 @@ mod junit_launcher_tests {
             JunitLauncher::OnClasspath
         );
         assert_eq!(junit_launcher(&["/x/junit-4.13.2.jar".into()]), JunitLauncher::Junit4);
-        assert_eq!(junit_launcher(&["/x/testng-7.10.2.jar".into()]), JunitLauncher::NoPlatform);
+        assert_eq!(junit_launcher(&["/x/junit.jar".into()]), JunitLauncher::Junit4);
+        assert_eq!(junit_launcher(&["/x/testng-7.10.2.jar".into()]), JunitLauncher::Testng);
+        assert_eq!(junit_launcher(&["/x/testng.jar".into()]), JunitLauncher::Testng);
+        assert_eq!(
+            junit_launcher(&["/x/testng-7.10.2.jar".into(), s(&other)]),
+            JunitLauncher::Missing("1.9.0".into()),
+            "a mixed classpath needs the launcher for its JUnit 5 tests"
+        );
+        assert_eq!(
+            junit_launcher(&["/x/junit-platform-console-standalone-1.10.2.jar".into()]),
+            JunitLauncher::OnClasspath
+        );
+        assert_eq!(
+            junit_launcher(&["/x/junit-jupiter-api-5.10.2.jar".into(), "/x/testng-sources.zip".into()]),
+            JunitLauncher::NoPlatform
+        );
     }
 }
 

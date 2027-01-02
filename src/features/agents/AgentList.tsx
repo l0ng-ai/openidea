@@ -16,6 +16,7 @@ import type {
   ClaudeAuthStatus,
   CopilotAuthStatus,
   CustomAgentInput,
+  NewTaskApprovals,
   RegistryAgent,
   RequestId,
 } from "@/bindings";
@@ -51,6 +52,7 @@ import { confirm } from "@/workbench/messages";
 import { CliSignInDialog, type SignInTarget } from "@/workbench/CliSignInDialog";
 import { AgentCliInstall, AgentCliUpdate } from "./AgentCli";
 import { formatArgs, parseArgs } from "./agentArgs";
+import { AgentEnvField } from "./AgentEnvField";
 import { formatAgentEnv, keepLineBreaks, parseAgentEnv } from "./agentEnv";
 import {
   approvalDefaults,
@@ -937,15 +939,7 @@ function CustomAgentModal({
           </div>
         </Row>
         <Row label={<T>Environment variables</T>} htmlFor={`${uid}-env`}>
-          <div className={styles.field}>
-            <Input
-              id={`${uid}-env`}
-              mono
-              value={envText}
-              placeholder="NAME=value; OTHER=value"
-              onChange={(e) => setEnvText(e.target.value)}
-            />
-          </div>
+          <AgentEnvField id={`${uid}-env`} value={envText} onChange={setEnvText} onInvalid={setError} />
         </Row>
         {hostSupports("agent_custom_set_icon") && (
           <IconRows
@@ -1126,15 +1120,7 @@ function DuplicateAgentModal({
           </div>
         </Row>
         <Row label={<T>Environment variables</T>} htmlFor={`${uid}-env`} hint={copyEnvHint(base.id)}>
-          <div className={styles.field}>
-            <Input
-              id={`${uid}-env`}
-              mono
-              value={envText}
-              placeholder="NAME=value; OTHER=value"
-              onChange={(e) => setEnvText(e.target.value)}
-            />
-          </div>
+          <AgentEnvField id={`${uid}-env`} value={envText} onChange={setEnvText} onInvalid={setError} />
         </Row>
       </div>
     </Dialog>
@@ -1714,16 +1700,13 @@ function ProviderSettings({
                 )
               }
             >
-              <div className={styles.field}>
-                <Input
-                  id={`agent-env-${agent.id}`}
-                  mono
-                  value={env.value}
-                  disabled={env.saving}
-                  placeholder="NAME=value; OTHER=value"
-                  onChange={(e) => env.set(e.target.value)}
-                />
-              </div>
+              <AgentEnvField
+                id={`agent-env-${agent.id}`}
+                value={env.value}
+                disabled={env.saving}
+                onChange={env.set}
+                onInvalid={setError}
+              />
             </Row>
           )}
           {agent.source.kind === "custom" && hostSupports("agent_custom_set_icon") && (
@@ -1825,7 +1808,7 @@ function ExternalLink({ url, label }: { url: string; label: string }) {
 export function defaultOptions(
   agent: AgentProvider,
   chosen: Record<string, string>,
-  newTaskApprovals: "bypass" | "ask" = "bypass",
+  newTaskApprovals: NewTaskApprovals = "bypass",
 ): AgentConfigOption[] {
   const baseRaw = agent.config.filter(
     (o) =>
@@ -1833,7 +1816,7 @@ export function defaultOptions(
       !isPerModelOption(o) &&
       (o.values.length > 1 || (o.category === "model" && !!agent.acceptsAnyModel)),
   );
-  const approvals = approvalDefaults(baseRaw, newTaskApprovals);
+  const approvals = approvalDefaults(baseRaw, newTaskApprovals, agent.base ?? agent.id);
   const base = baseRaw.map((o) => {
     const policy = approvals[o.id];
     return {
@@ -1947,7 +1930,7 @@ function AgentDefaults({
 }) {
   const form = useSettingsForm();
   const all = (form.useValue("agents.defaults") ?? {}) as Record<string, Record<string, string>>;
-  const newTaskApprovals = (form.useValue("agents.newTaskApprovals") as "bypass" | "ask" | undefined) ?? "bypass";
+  const newTaskApprovals = (form.useValue("agents.newTaskApprovals") as NewTaskApprovals | undefined) ?? "bypass";
   const chosen = all[agent.id] ?? {};
   const allTyped = (form.useValue("agents.customModels") ?? {}) as Record<string, string[]>;
   const typedModels = agent.acceptsAnyModel ? (allTyped[agent.id] ?? []) : null;

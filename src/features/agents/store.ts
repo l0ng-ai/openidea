@@ -24,11 +24,16 @@ import type {
   AgentProvider,
   AgentRecordedChange,
   AgentSkillMode,
+  AgentSubagentType,
   AgentTask,
+  ExternalSession,
   Isolation,
   NewAgentBatchTarget,
+  NewTaskApprovals,
   RequestId,
+  KnownText,
 } from "@/bindings";
+import { whenAllSynced } from "@/editor/api";
 import { useChangesOptions } from "./changesOptions";
 import { auxiliaryWindow, windowLabel } from "@/platform/auxWindow";
 import { isMuted } from "@/workbench/notificationStore";
@@ -120,7 +125,6 @@ import {
   HISTORY_KEY,
   HISTORY_SIZE,
   HOME,
-  MAX_STASHES,
   PINNED_MODELS_KEY,
   SESSION_LOCATION_KEY,
   cancelPendingComposerDrafts,
@@ -137,7 +141,8 @@ import {
   saveLastChoice,
   save,
   saveComposerDraftsImmediate,
-  saveStashes,
+  saveQueuedEditDrafts,
+  updateStashes,
   savedDraft,
   scheduleSaveComposerDraft,
   setDraftWorkspace,
@@ -155,6 +160,7 @@ export {
   flushComposerDrafts,
   loadSavedComposerDrafts,
   loadSavedStashes,
+  saveQueuedEditDrafts,
   savedDraft,
   sessionLocation,
   useAgents,
@@ -324,7 +330,7 @@ export function draftConfig(
   provider: AgentProvider | undefined,
   draft: Draft | AgentConfigChoice[],
   defaults: Record<string, string> = providerDefaults(provider?.id),
-  newTaskApprovals: "bypass" | "ask" = useProject.getState().settings?.agents?.newTaskApprovals ?? "bypass",
+  newTaskApprovals: NewTaskApprovals = useProject.getState().settings?.agents?.newTaskApprovals ?? "bypass",
 ): AgentConfigOption[] {
   const choices = Array.isArray(draft) ? Object.fromEntries(draft.map((c) => [c.id, c.value])) : draft.config;
   const catalog = provider && useAgents.getState().modelCatalogs.get(provider.id);
@@ -335,7 +341,7 @@ export function draftConfig(
       ? [...offered, { ...priorModel, values: [] }]
       : offered;
   const base = withCustomModels(source, customModels(provider)).filter((o) => !isPerModelOption(o));
-  const approvals = approvalDefaults(base, newTaskApprovals);
+  const approvals = approvalDefaults(base, newTaskApprovals, provider?.base ?? provider?.id);
   const config = base.map((o) => {
     const explicit = choices[o.id];
     const choice = explicit ?? (o.id === TASK_ONLY_APPROVAL ? undefined : defaults[o.id]) ?? approvals[o.id];
@@ -484,11 +490,7 @@ export function stashComposerDraft(key: string): StashedPrompt | null {
   const draft = composerDraft(key);
   if (!canSend(draft)) return null;
   const entry = stashEntry(draft);
-  useAgents.setState((s) => {
-    const stashes = [entry, ...s.stashes].slice(0, MAX_STASHES);
-    saveStashes(stashes);
-    return { stashes };
-  });
+  useAgents.setState((s) => ({ stashes: updateStashes(s.stashes, [entry]) }));
   clearConsumedDraft(key, draft);
   focusComposer(key);
   return entry;
@@ -504,9 +506,7 @@ export function restoreStashedPrompt(key: string, stashId: string): boolean {
   if (preserved) drafts.push(preserved);
   const swap = drafts.filter(canSend).map(stashEntry);
   useAgents.setState((s) => {
-    const remaining = s.stashes.filter((entry) => entry.id !== stashId);
-    const stashes = [...swap, ...remaining].slice(0, MAX_STASHES);
-    saveStashes(stashes);
+    const stashes = updateStashes(s.stashes, swap, stashId);
     const queuedEdits = s.queuedEdits.has(key) ? new Map(s.queuedEdits) : s.queuedEdits;
     queuedEdits.delete(key);
     return { stashes, queuedEdits };
@@ -519,10 +519,8 @@ export function restoreStashedPrompt(key: string, stashId: string): boolean {
 /** Deletes a saved prompt stash by id. */
 export function deleteStashedPrompt(stashId: string) {
   useAgents.setState((s) => {
-    const stashes = s.stashes.filter((entry) => entry.id !== stashId);
-    if (stashes.length === s.stashes.length) return s;
-    saveStashes(stashes);
-    return { stashes };
+    if (!s.stashes.some((entry) => entry.id === stashId)) return s;
+    return { stashes: updateStashes(s.stashes, [], stashId) };
   });
 }
 
@@ -848,9 +846,14 @@ async function subscribeTasks(channel: Channel<AgentEvent>) {
   if (phoneServes("agent_subscribe_mobile") && typeof DecompressionStream !== "undefined") {
     try {
       const snapshot = await call(commands.agentSubscribeMobile(channel, windowLabel()));
-      const [tasks, commandsByIndex, indices] =
-        await decodeSnapshot<[AgentTask[], AgentCommand[], number[][]]>(snapshot);
-      for (const [i, task] of tasks.entries()) task.commands = indices[i]!.map((id) => commandsByIndex[id]!);
+      // An older host sends no subagents.
+      const [tasks, commandsByIndex, indices, subagentsByIndex = [], subagentIndices = []] =
+        await decodeSnapshot<[AgentTask[], AgentCommand[], number[][], AgentSubagentType[]?, number[][]?]>(snapshot);
+      for (const [i, task] of tasks.entries()) {
+        task.commands = indices[i]!.map((id) => commandsByIndex[id]!);
+        const subagents = subagentIndices[i];
+        if (subagents?.length) task.subagentTypes = subagents.map((id) => subagentsByIndex[id]!);
+      }
       return tasks;
     } catch (error) {
       if (
@@ -1264,6 +1267,7 @@ type PhoneDrafts = Pick<
   | "lastTask"
 >;
 const phoneDrafts = new Map<string, PhoneDrafts>();
+let leavingWorkspace = false;
 
 function leaveWorkspace() {
   const workspace = draftWorkspace();
@@ -1285,21 +1289,26 @@ function leaveWorkspace() {
   setDraftWorkspace(null);
   submittedDrafts.clear();
   shellRuns.clear();
-  useAgents.setState({
-    draft: savedDraft({}),
-    composers: new Map(),
-    stashes: [],
-    history: [],
-    queuedEdits: new Map(),
-    scrollPositions: new Map(),
-    shellRunning: new Set(),
-    lastComposer: HOME,
-    lastTask: null,
-    homeOpen: false,
-    homeGroup: null,
-    docked: null,
-    focus: null,
-  });
+  leavingWorkspace = true;
+  try {
+    useAgents.setState({
+      draft: savedDraft({}),
+      composers: new Map(),
+      stashes: [],
+      history: [],
+      queuedEdits: new Map(),
+      scrollPositions: new Map(),
+      shellRunning: new Set(),
+      lastComposer: HOME,
+      lastTask: null,
+      homeOpen: false,
+      homeGroup: null,
+      docked: null,
+      focus: null,
+    });
+  } finally {
+    leavingWorkspace = false;
+  }
 }
 
 export function disconnect() {
@@ -1918,22 +1927,43 @@ export async function rollbackChanges(
   }
 }
 
-/** Copies a worktree task's changed files into the local checkout, uncommitted. */
-export async function acceptChanges(task: string, relPaths: string[] | null): Promise<AgentAcceptOutcome> {
+/** Runs a copy to or from the checkout, and shows it until the list was read again or that takes long. */
+async function copying<T>(task: string, paths: readonly string[] | null, copy: () => Promise<T>) {
+  const mine = { task, paths };
+  useAgents.setState((s) => ({ copies: [...s.copies, mine] }));
   try {
-    return await call(commands.agentAcceptChanges(task, relPaths));
+    return await copy();
   } finally {
-    await refreshChanges(task);
+    // An older list can do no harm: its versions are refused.
+    await Promise.race([refreshChanges(task), new Promise((done) => setTimeout(done, 10_000))]);
+    useAgents.setState((s) => ({ copies: s.copies.filter((other) => other !== mine) }));
   }
 }
 
+/** A file to accept, with its row when the list has one. */
+export type AcceptedFile = Pick<AgentChange, "relPath"> & Partial<AgentChange>;
+
+/** Copies `files` as their rows show them, the first with this `text`, into the local checkout, uncommitted. */
+export function acceptChanges(
+  task: string,
+  files: readonly AcceptedFile[] | null,
+  text: KnownText | null = null,
+): Promise<AgentAcceptOutcome> {
+  const paths = files && files.map((file) => file.relPath);
+  // A rename shows its old name gone.
+  const old = (files ?? []).flatMap((f): [string, string][] => (f.oldPath ? [[f.oldPath, ""]] : []));
+  const own = (files ?? []).flatMap((f): [string, string][] => (f.accept ? [[f.relPath, f.accept.version]] : []));
+  const versions = files && Object.fromEntries([...old, ...own]);
+  return copying(task, paths, async () => {
+    // What is typed in either file must be known there, to be left alone.
+    await whenAllSynced().catch(() => {});
+    return call(commands.agentAcceptChanges(task, paths, versions, text));
+  });
+}
+
 /** Puts back the files that accepting `task` replaced, leaving later edits by the user alone. */
-export async function unacceptChanges(task: string): Promise<AgentAcceptOutcome> {
-  try {
-    return await call(commands.agentUnacceptChanges(task));
-  } finally {
-    await refreshChanges(task);
-  }
+export function unacceptChanges(task: string): Promise<AgentAcceptOutcome> {
+  return copying(task, [], () => call(commands.agentUnacceptChanges(task)));
 }
 
 /** Swaps accepted changes in the local checkout from `fromTask` to `toTask`. */
@@ -2602,6 +2632,32 @@ export const hideImportSessions = () => useAgents.setState({ importOpen: false }
 
 export const externalKey = (provider: string, sessionId: string) => `${provider}:${sessionId}`;
 
+const parentKey = (s: ExternalSession) => (s.parentSessionId ? externalKey(s.provider, s.parentSessionId) : null);
+
+/** `sessions` without the ones `gone` names and the subagents' sessions they started. */
+export function withoutSessions(sessions: readonly ExternalSession[], gone: ReadonlySet<string>): ExternalSession[] {
+  if (!gone.size) return [...sessions];
+  const parents = new Map(sessions.map((s) => [externalKey(s.provider, s.sessionId), parentKey(s)]));
+  return sessions.filter((s) => {
+    let key: string | null = externalKey(s.provider, s.sessionId);
+    // Bounded: recorded parents may form a cycle.
+    for (let steps = 0; key && steps <= parents.size; steps++) {
+      if (gone.has(key)) return false;
+      key = parents.get(key) ?? null;
+    }
+    return true;
+  });
+}
+
+/** The sessions to offer on their own: a subagent's belongs to the listed session that started it. */
+export function ownSessions(sessions: readonly ExternalSession[]): ExternalSession[] {
+  const listed = new Set(sessions.map((s) => externalKey(s.provider, s.sessionId)));
+  return sessions.filter((s) => {
+    const parent = parentKey(s);
+    return !parent || !listed.has(parent);
+  });
+}
+
 function markImporting(keys: readonly string[], on: boolean) {
   useAgents.setState((s) => {
     const importing = new Set(s.importing);
@@ -2617,7 +2673,7 @@ function markImporting(keys: readonly string[], on: boolean) {
 function adoptSessionTask(provider: string, sessionId: string, task: AgentTask, open: boolean) {
   useAgents.setState((s) => ({
     tasks: s.tasks.has(task.id) ? s.tasks : new Map(s.tasks).set(task.id, task),
-    external: s.external.filter((e) => !(e.provider === provider && e.sessionId === sessionId)),
+    external: withoutSessions(s.external, new Set([externalKey(provider, sessionId)])),
   }));
   if (open) openTask(task.id);
   return task;
@@ -3213,6 +3269,25 @@ function settled(task: string, timeoutMs = 15_000): Promise<void> {
 /** Sends an earlier message again (queued while the agent works). */
 export const resendMessage = (task: string, text: string) =>
   call(commands.agentPrompt(task, { text, files: [], images: [] }, false));
+
+/**
+ * Keeps the draft preserved by each queued edit in storage. A reload moves it into Stashed
+ * Prompts (`loadSavedStashes`): the edit itself survives as the task's composer draft, and the
+ * original queued message stays unqueued instead of coming back through a restored Cancel.
+ */
+useAgents.subscribe((s, prev) => {
+  if (leavingWorkspace || s.queuedEdits === prev.queuedEdits) return;
+  const changes = new Map<string, ComposerDraft | null>();
+  for (const [task, edit] of s.queuedEdits) {
+    if (edit !== prev.queuedEdits.get(task)) {
+      changes.set(task, edit.stashed && canSend(edit.stashed) ? edit.stashed : null);
+    }
+  }
+  for (const task of prev.queuedEdits.keys()) {
+    if (!s.queuedEdits.has(task)) changes.set(task, null);
+  }
+  if (changes.size) saveQueuedEditDrafts(changes);
+});
 
 /** Takes a queued message into the composer to edit it without losing any current draft or prior edit. */
 export async function editQueued(task: string, queued: string): Promise<void> {

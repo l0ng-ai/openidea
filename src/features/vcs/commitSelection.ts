@@ -18,17 +18,18 @@ import {
   useCommitCheckProviders,
   type CommitChanges,
 } from "@/workbench/contributions";
-import { commitRepos, planCommit, type CommitPlan } from "./changes";
+import { commitRepos, editedAfterUndo, planCommit, type CommitPlan } from "./changes";
 import type { CommitProblem } from "./commitChecks";
 import { dialogListChecks, useChangelists } from "./changelists";
 import { protectedAmendBranches } from "./amendTargets";
 import { inclusionChecks, stagedRepositories, stagedRepositoryScope, stagingAreaOn, statusForCommit } from "./staging";
 import { sameCommitDraft, setAmend, useCommit } from "./commitStore";
-import { currentHunkText, hunkKeys, lineStarts } from "./hunks";
+import { currentHunkText, hunkKeys, hunkReverted, lineStarts, resolveHunkExclusions } from "./hunks";
 import { baseName, rootOf, stripSlash } from "./model";
 import { saveAll } from "./ops";
 import { currentRepo, refreshNow, useVcs, vcsKindOf, type VcsState } from "./store";
 import { staleDiff } from "./stagingDiffEdits";
+import type { UndoneFiles } from "./undoneFiles";
 
 let revision = 1;
 
@@ -80,7 +81,7 @@ export function installDraftRevision(): () => void {
     // Amend is Git's: once only another system's files are checked, it goes, with the message
     // it loaded (the checkbox is hidden then; the commit would be a plain Subversion one).
     if (!s.committingHunk && s.amend && s.checks !== p.checks && !commitTargetsGit()) void setAmend(false);
-    if (!sameCommitDraft(s, p)) {
+    if (!sameCommitDraft(s, p) || s.undone !== p.undone) {
       revision++;
       invalidateReview();
     }
@@ -149,6 +150,15 @@ export interface PlannedCommit extends CommitPlan {
   stagedRepositorySelection: boolean;
   /** Nothing is checked and a merge is in progress: the commit takes the merge as the index holds it. */
   concludesMerge: boolean;
+  /** Files taken whole only because Undo Commit brought them back. */
+  undone: UndoneFiles;
+}
+
+/** `options` as of now: once something else is staged in a file of `plan.undone`, that is committed instead. */
+export function followStaging(options: CommitOptions, plan: PlannedCommit): CommitOptions {
+  const { undone } = useCommit.getState();
+  const same = (path: string) => plan.undone.get(stripSlash(path)) === undone.get(stripSlash(path));
+  return { ...options, stage: options.stage?.filter((path) => !plan.undone.has(stripSlash(path)) || same(path)) };
 }
 
 export function mergeInProgress(repo: string | null): boolean {
@@ -245,13 +255,18 @@ export function currentPlan(press?: CommitPress): PlannedCommit {
     ),
     stagedRepositorySelection: scope !== null,
     concludesMerge,
+    undone: new Map(
+      plan.included
+        .filter((f) => editedAfterUndo(f) && !overrides.has(f.path))
+        .map((f) => [stripSlash(f.path), f.stagedVersion!]),
+    ),
   };
 }
 
 /**
  * The included blocks of files committed partially, as hunk ranges against HEAD of the
- * text on disk (saved just before). A file whose blocks are all included again (e.g. it
- * was edited since) is committed whole.
+ * text on disk (saved just before). Exclusions of blocks changed back since are dropped; any other
+ * that matches no block stops the commit.
  */
 export async function partialCommitFiles(
   paths: readonly string[],
@@ -267,9 +282,15 @@ export async function partialCommitFiles(
     const hunks = await commands.vcsDiffHunks(head ?? "", text);
     const keys = hunkKeys(text, hunks);
     const starts = lineStarts(text);
-    const excluded = excludedHunks.get(path) ?? excludedHunks.get(`${path}/`);
-    const linesByHunk = excludedHunkLines.get(path) ?? excludedHunkLines.get(`${path}/`);
-    if (linesByHunk && [...linesByHunk.keys()].some((key) => !keys.includes(key))) throw staleDiff();
+    const { excluded, lines: linesByHunk } = resolveHunkExclusions(
+      keys,
+      excludedHunks.get(path) ?? excludedHunks.get(`${path}/`),
+      excludedHunkLines.get(path) ?? excludedHunkLines.get(`${path}/`),
+    );
+    const known = new Set(keys);
+    const unmatched = [...(excluded ?? []), ...(linesByHunk?.keys() ?? [])].filter((key) => !known.has(key));
+    const headText = unmatched.length ? (head ?? "").replace(/\r\n?/g, "\n") : "";
+    if (!unmatched.every((key) => hunkReverted(key, headText, hunks))) throw staleDiff();
     const lineHunks: PartialCommitHunk[] = [];
     const chosen = hunks.flatMap((h, i) => {
       const key = keys[i]!;

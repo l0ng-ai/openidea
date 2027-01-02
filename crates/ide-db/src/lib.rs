@@ -2,6 +2,7 @@
 //! execution ([`conn`]), introspection, table data paging / editing ([`sql`])
 //! and statement splitting ([`split`]), for SQLite, PostgreSQL and MySQL/MariaDB.
 
+mod agent_queries;
 pub mod catalog;
 mod clickhouse;
 mod console_session;
@@ -31,9 +32,11 @@ pub use watch::SourcesWatch;
 pub mod workspace;
 pub mod workspace_input;
 
+pub use agent_queries::validate_agent_query;
 pub use catalog::{CatalogDatabase, CatalogSchema, SourceCatalog};
 pub use conn::{Held, Pool, QueryResult, ResultColumn, TruncatedCell};
 pub use history::HistoryEntry;
+pub use manual_session::DbTransactionOutcome;
 pub use plan::{PlanNode, PlanProperty};
 pub use source::{
     DataSource, DbAuth, DbColor, DbDriver, DbDuckLake, DbDuckLakeKind, DbExternalTunnel, DbIntrospection, DbOptions,
@@ -270,7 +273,7 @@ pub struct ConnectedSourceInfo {
     pub database: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 #[serde(rename = "DbColumnInfo")]
 pub struct ColumnInfo {
@@ -287,6 +290,109 @@ pub struct ColumnInfo {
     #[serde(default)]
     #[specta(optional)]
     pub default_constraint: Option<String>,
+    /// How the database fills the column by itself; `None` when it doesn't, and on engines that don't tell.
+    #[serde(default)]
+    #[specta(optional)]
+    pub generation: Option<DbColumnGeneration>,
+    /// How a computed column is kept, or which kind of identity it is; `None` for a sequence's default.
+    #[serde(default)]
+    #[specta(optional)]
+    pub generation_kind: Option<DbGenerationKind>,
+    /// A computed column's expression as the database prints it; `None` where it can't be read (SQLite).
+    /// Oracle has it in `default` too.
+    #[serde(default)]
+    #[specta(optional)]
+    pub generation_expression: Option<String>,
+    /// Where an identity starts and its step, as SQL Server's `IDENTITY(…)` takes them (`1, 1`); `None` on
+    /// the engines that don't tell (MySQL, SQLite).
+    #[serde(default)]
+    #[specta(optional)]
+    pub identity_seed: Option<String>,
+    /// MySQL: the column's collation, when it isn't the table's.
+    #[serde(default)]
+    #[specta(optional)]
+    pub collation: Option<String>,
+    /// MySQL: what else its definition says, as SQL (`on update CURRENT_TIMESTAMP`, `invisible`).
+    #[serde(default)]
+    #[specta(optional)]
+    pub attributes: Option<String>,
+}
+
+/// The clauses of a MySQL column's `extra` that no other field has.
+fn mysql_attributes(extra: &str) -> Option<String> {
+    let words: Vec<_> = extra.split([' ', ',']).filter(|w| !w.is_empty()).collect();
+    let is = |i: usize, word: &str| words.get(i).is_some_and(|w| w.eq_ignore_ascii_case(word));
+    let mut out = Vec::new();
+    if let Some(i) = (0..words.len()).find(|&i| is(i, "on") && is(i + 1, "update")) {
+        out.extend(words.get(i + 2).map(|time| format!("on update {time}")));
+    }
+    if (0..words.len()).any(|i| is(i, "invisible")) {
+        out.push("invisible".into());
+    }
+    (!out.is_empty()).then(|| out.join(" "))
+}
+
+impl ColumnInfo {
+    /// A row of [`sql::columns`], or of the JDBC bridge's `columns`, which ends at the comment.
+    fn from_row(row: Vec<Option<String>>) -> Option<Self> {
+        let mut it = row.into_iter();
+        let mut column = Self {
+            name: it.next().flatten()?,
+            data_type: it.next().flatten().unwrap_or_default(),
+            nullable: flag(&it.next().flatten()),
+            default: it.next().flatten(),
+            primary_key: flag(&it.next().flatten()),
+            comment: it.next().flatten().filter(|c| !c.is_empty()),
+            ..Default::default()
+        };
+        (column.generation, column.generation_kind) = generation(it.next().flatten().as_deref());
+        column.default_constraint = it.next().flatten();
+        // PostgreSQL starts a `CASE` on a new line.
+        column.generation_expression = it.next().flatten().map(|e| e.trim().to_owned());
+        column.identity_seed = it.next().flatten();
+        column.collation = it.next().flatten();
+        column.attributes = it.next().flatten().and_then(|extra| mysql_attributes(&extra));
+        Some(column)
+    }
+}
+
+/// A column whose value the database makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DbColumnGeneration {
+    /// Computed from an expression; the database refuses a written value.
+    Computed,
+    /// Filled when no value is given: an identity, an auto-increment or, on PostgreSQL only, a default
+    /// of a sequence's next number (`nextval(`). Oracle's `seq.nextval` and SQL Server's
+    /// `NEXT VALUE FOR` defaults are not marked.
+    Generated,
+}
+
+/// More about a [`DbColumnGeneration`]: the first two are of a computed column, the last two of an identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DbGenerationKind {
+    /// The value is kept in the table.
+    Stored,
+    /// The value is computed when it is read.
+    Virtual,
+    /// The database refuses a written value.
+    Always,
+    /// A written value is kept: also MySQL's and SQLite's auto-increment.
+    ByDefault,
+}
+
+/// What the mark of [`sql::columns`] tells.
+fn generation(mark: Option<&str>) -> (Option<DbColumnGeneration>, Option<DbGenerationKind>) {
+    use DbColumnGeneration::{Computed, Generated};
+    match mark {
+        Some("s") => (Some(Computed), Some(DbGenerationKind::Stored)),
+        Some("v") => (Some(Computed), Some(DbGenerationKind::Virtual)),
+        Some("a") => (Some(Generated), Some(DbGenerationKind::Always)),
+        Some("d") => (Some(Generated), Some(DbGenerationKind::ByDefault)),
+        Some("g") => (Some(Generated), None),
+        _ => (None, None),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -546,6 +652,10 @@ pub struct Databases {
     pub current: String,
     pub names: Vec<String>,
 }
+
+/// Limits of [`DbManager::database_names`]: a list to choose from, read in the background.
+const MAX_NAMES: usize = 10_000;
+const NAMES_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Connections of one project's data sources, keyed by connection target (see [`split_target`]).
 pub struct DbManager {
@@ -1018,8 +1128,12 @@ impl DbManager {
 
     /// The project's data sources, then the global ones (a project one wins on the same id).
     pub fn sources(&self) -> IdeResult<Vec<DataSource>> {
+        self.sources_with(self.global_sources())
+    }
+
+    fn sources_with(&self, global: Vec<DataSource>) -> IdeResult<Vec<DataSource>> {
         let mut all = source::load(&self.root)?;
-        let global: Vec<_> = self.global_sources().into_iter().filter(|g| all.iter().all(|s| s.id != g.id)).collect();
+        let global: Vec<_> = global.into_iter().filter(|g| all.iter().all(|s| s.id != g.id)).collect();
         all.extend(global);
         Ok(all)
     }
@@ -1043,9 +1157,13 @@ impl DbManager {
         all
     }
 
+    fn load_global_sources(&self) -> IdeResult<Vec<DataSource>> {
+        let Some((dir, _)) = &self.global else { return Ok(Vec::new()) };
+        source::load_global(dir)
+    }
+
     fn global_sources(&self) -> Vec<DataSource> {
-        let Some((dir, _)) = &self.global else { return Vec::new() };
-        source::load_global(dir).unwrap_or_else(|e| {
+        self.load_global_sources().unwrap_or_else(|e| {
             tracing::warn!("global data sources: {}", e.message);
             Vec::new()
         })
@@ -1120,7 +1238,8 @@ impl DbManager {
         }
         let old = {
             let _guard = plugin::EDIT.lock();
-            let old = self.sources().unwrap_or_default();
+            // Validate both files before replacing either list or cleaning up folder membership.
+            let old = self.sources_with(self.load_global_sources()?)?;
             for source in sources.iter_mut().filter(|s| s.driver == DbDriver::Jdbc && s.duck_lake.is_none()) {
                 // Retain the credential scope even when URL-only settings supplied the old authenticator.
                 if let Some(settings) = old.iter().find(|s| s.id == source.id).and_then(Self::non_password_snowflake) {
@@ -1337,7 +1456,7 @@ impl DbManager {
         // The OS may wait for the user to unlock the credential store. A cancelled connection
         // must be able to stop waiting without starting its helper when the prompt is answered.
         let store = Arc::clone(self.store_of(source));
-        tokio::task::spawn_blocking(move || store.get(&key)).await.ok().flatten()
+        tokio::task::spawn_blocking(ide_ssh::secrets::for_caller(move || store.get(&key))).await.ok().flatten()
     }
 
     async fn password(&self, source: &DataSource) -> Option<String> {
@@ -1458,6 +1577,40 @@ impl DbManager {
         self.test_connection(source, password, None, route::RouteUse::ReviewedExternalTest).await
     }
 
+    /// The databases a draft's login sees, over a connection opened like [`test`](Self::test)'s.
+    pub async fn database_names(
+        &self,
+        source: &DataSource,
+        password: Option<String>,
+        ssh_secret: Option<String>,
+        cancel: &CancellationToken,
+    ) -> IdeResult<Vec<String>> {
+        let source = &source.resolved()?;
+        let read = async {
+            let password = match password {
+                Some(p) => Some(p),
+                None => self.password(source).await,
+            };
+            let (target, _tunnel) = self.endpoint(source, ssh_secret, route::RouteUse::Test, None).await?;
+            let pool = self.open_pool(&target, password.as_deref(), true, None).await?;
+            let mut names = match source.driver {
+                DbDriver::Mysql => Self::schemas_on(&pool, source.introspection.show_system).await?,
+                _ => Self::databases_on(&pool, source).await?.names,
+            };
+            pool.close().await;
+            names.truncate(MAX_NAMES);
+            Ok(names)
+        };
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => Err(IdeError::cancelled()),
+            () = tokio::time::sleep(NAMES_TIMEOUT) => {
+                Err(IdeError::new(ErrorKind::TimedOut, "the database names took too long"))
+            }
+            names = Box::pin(read) => names,
+        }
+    }
+
     async fn test_connection(
         &self,
         source: &DataSource,
@@ -1516,6 +1669,9 @@ impl DbManager {
         let rows = if strict { result? } else { result.unwrap_or_default() };
         let v = rows.into_iter().next().and_then(|r| r.into_iter().next().flatten());
         let mut message = v.unwrap_or_else(|| "Connected".into());
+        if pool.tls_dropped() {
+            message.push_str("\nThe TLS handshake failed, so this connection is not encrypted.");
+        }
         if pool.transaction_read_only() {
             message.push_str(
                 "\nRead-only queries use BEGIN READ ONLY because this endpoint rejected the startup setting.",
@@ -1645,11 +1801,15 @@ impl DbManager {
     pub async fn databases(&self, id: &str) -> IdeResult<Databases> {
         let id = split_target(id).0;
         let source = self.source(id)?;
+        let pool = self.pool(id).await?;
+        Self::databases_on(&pool, &source).await
+    }
+
+    async fn databases_on(pool: &Pool, source: &DataSource) -> IdeResult<Databases> {
         let introspection = &source.introspection;
         let system = introspection.show_system;
-        let pool = self.pool(id).await?;
-        if let Pool::Jdbc(p) = &*pool
-            && is_duckdb(&source)
+        if let Pool::Jdbc(p) = pool
+            && is_duckdb(source)
         {
             let mut current = String::new();
             let mut names = Vec::new();
@@ -1961,20 +2121,7 @@ impl DbManager {
             },
             _ => pool.rows(&sql::columns(driver, schema, table), MAX_META_ROWS).await?,
         };
-        let columns = rows
-            .into_iter()
-            .filter_map(|r| {
-                let mut it = r.into_iter();
-                let name = it.next().flatten()?;
-                let data_type = it.next().flatten().unwrap_or_default();
-                let nullable = flag(&it.next().flatten());
-                let default = it.next().flatten();
-                let primary_key = flag(&it.next().flatten());
-                let comment = it.next().flatten().filter(|c| !c.is_empty());
-                let default_constraint = it.next().flatten();
-                Some(ColumnInfo { name, data_type, nullable, default, primary_key, comment, default_constraint })
-            })
-            .collect();
+        let mut columns: Vec<ColumnInfo> = rows.into_iter().filter_map(ColumnInfo::from_row).collect();
         if driver == DbDriver::Jdbc {
             return Ok(TableDetails { columns, ..Default::default() });
         }
@@ -2040,6 +2187,18 @@ impl DbManager {
             },
             |rows| rows.into_iter().next().and_then(|r| r.into_iter().next().flatten()).filter(|c| !c.is_empty()),
         );
+        let ddl = ddl_rows.unwrap_or_else(|e| {
+            tracing::warn!("table definition: {}", e.message);
+            Vec::new()
+        });
+        let ddl = ddl.first().and_then(|r| r.get(1)).and_then(|d| d.as_deref());
+        for c in columns.iter_mut().filter(|c| c.generation == Some(DbColumnGeneration::Computed)) {
+            match driver {
+                DbDriver::Mysql => c.generation_expression = ddl.and_then(|d| sql::mysql_ddl_expression(d, &c.name)),
+                DbDriver::Oracle => c.generation_expression = c.default.as_deref().map(|d| d.trim().to_owned()),
+                _ => {}
+            }
+        }
         let mut details =
             TableDetails { comment, columns, indexes, foreign_keys, triggers, checks, ..Default::default() };
         match property_rows {
@@ -2059,11 +2218,6 @@ impl DbManager {
                     } else if driver == DbDriver::SqlServer {
                         read_sqlserver_properties(&mut details, row);
                     } else if driver == DbDriver::Mysql {
-                        let ddl = ddl_rows.unwrap_or_else(|e| {
-                            tracing::warn!("table definition: {}", e.message);
-                            Vec::new()
-                        });
-                        let ddl = ddl.first().and_then(|r| r.get(1)).and_then(|d| d.as_deref());
                         read_mysql_properties(&mut details, row, ddl);
                     } else {
                         read_table_properties(&mut details, row);
@@ -3217,7 +3371,7 @@ impl DbManager {
     }
 
     /// Commits (or rolls back) the open transaction of a manual-commit data source.
-    pub async fn finish_transaction(&self, id: &str, commit: bool) -> IdeResult<()> {
+    pub async fn finish_transaction(&self, id: &str, commit: bool) -> IdeResult<DbTransactionOutcome> {
         if self.source(id).is_ok_and(|s| s.driver == DbDriver::Clickhouse) {
             return Err(IdeError::invalid("ClickHouse manual transactions are unsupported"));
         }
@@ -3225,7 +3379,7 @@ impl DbManager {
             return Err(IdeError::invalid("Custom JDBC manual transactions are unsupported"));
         }
         let session = self.sessions.lock().get(id).cloned();
-        let Some(session) = session else { return Ok(()) };
+        let Some(session) = session else { return Ok(DbTransactionOutcome::NoTransaction) };
         session.finish(commit).await
     }
 
@@ -3252,7 +3406,7 @@ impl DbManager {
         id: &str,
         console: ConsoleId<'_>,
         commit: bool,
-    ) -> IdeResult<()> {
+    ) -> IdeResult<DbTransactionOutcome> {
         let session =
             self.opened_connection(id).and_then(|connection| connection.console_transactions.session(console));
         match session {
@@ -3515,6 +3669,33 @@ mod tests {
         assert_eq!(size.total_bytes, 4096);
     }
 
+    #[test]
+    fn a_column_row_tells_what_the_database_fills() {
+        let column = |cells: &[Option<&str>]| {
+            ColumnInfo::from_row(cells.iter().map(|c| c.map(str::to_owned)).collect()).unwrap()
+        };
+        let base = [Some("total"), Some("int"), Some("YES"), None, Some("0")];
+        // Every driver's query ends in the same mark after the comment; SQL Server adds the constraint.
+        let computed = column(&[base.as_slice(), &[Some("in cents"), Some("s"), None, Some("\nprice * 3")]].concat());
+        assert_eq!(computed.comment.as_deref(), Some("in cents"));
+        assert_eq!(computed.generation, Some(DbColumnGeneration::Computed));
+        assert_eq!(computed.generation_kind, Some(DbGenerationKind::Stored));
+        assert_eq!(computed.generation_expression.as_deref(), Some("price * 3"));
+        assert_eq!(computed.default_constraint, None);
+        let identity = column(&[base.as_slice(), &[None, Some("a"), None, None, Some("1000, 5")]].concat());
+        assert_eq!(identity.generation, Some(DbColumnGeneration::Generated));
+        assert_eq!(identity.generation_kind, Some(DbGenerationKind::Always));
+        assert_eq!(identity.identity_seed.as_deref(), Some("1000, 5"));
+        // A sequence's default is no identity.
+        let serial = column(&[base.as_slice(), &[None, Some("g")]].concat());
+        assert_eq!((serial.generation, serial.generation_kind), (Some(DbColumnGeneration::Generated), None));
+        let plain = column(&[base.as_slice(), &[None, None, Some("df_total")]].concat());
+        assert_eq!(plain.generation, None);
+        assert_eq!(plain.default_constraint.as_deref(), Some("df_total"));
+        // JDBC and ClickHouse rows end at the comment, Snowflake's at the key.
+        assert_eq!(column(&base).generation, None);
+    }
+
     fn manager(dir: &Path) -> DbManager {
         ide_ssh::secrets::testing::use_memory_store();
         let data = dir.join("data");
@@ -3717,6 +3898,29 @@ mod tests {
         assert_eq!(files_containing(tmp.path(), "other-pw"), Vec::<PathBuf>::new());
         let other = SecretStore::new(tmp.path().join("data/db-passwords.json"), Path::new("/other"));
         assert_eq!(other.get("s2").as_deref(), Some("other-pw"));
+    }
+
+    #[tokio::test]
+    async fn invalid_data_source_file_blocks_saves_in_both_scopes() -> IdeResult<()> {
+        let tmp = tempfile::tempdir()?;
+        let app = tmp.path().join("app");
+        let db = manager(tmp.path()).with_global_sources(app.clone());
+        let local = db.root.join(".openidea").join(source::FILE);
+        let global = app.join(source::FILE);
+        let new_source = DataSource { id: "new".into(), name: "New".into(), global: true, ..Default::default() };
+        std::fs::create_dir_all(local.parent().unwrap())?;
+        std::fs::create_dir_all(&app)?;
+        let valid = "[[data-source]]\nid = 'old'\nname = 'Old'\ndriver = 'postgres'\n";
+        let broken = "<<<<<<< HEAD\n";
+        for (project_text, global_text) in [(broken, valid), (valid, broken)] {
+            std::fs::write(&local, project_text)?;
+            std::fs::write(&global, global_text)?;
+            let result = db.save_sources(vec![new_source.clone()]).await;
+            assert_eq!(std::fs::read_to_string(&local)?, project_text);
+            assert_eq!(std::fs::read_to_string(&global)?, global_text);
+            assert!(result.unwrap_err().message.contains(source::FILE));
+        }
+        Ok(())
     }
 
     #[tokio::test]

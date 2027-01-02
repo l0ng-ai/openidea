@@ -218,6 +218,12 @@ fn additions_need_a_newer_version() {
 }
 
 #[test]
+fn language_for_path_api_snapshot() {
+    let current = surface(&root().join("wit"));
+    assert_eq!(current["editor/func language-for-path"], "(path: string) -> option<string>");
+}
+
+#[test]
 fn detached_task_api_snapshot() {
     let current = surface(&root().join("wit"));
     assert_eq!(current["tasks/type error"], "= types.error");

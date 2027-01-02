@@ -137,7 +137,8 @@ pub(crate) fn dormant_tab_from_path_with_name(
             .unwrap_or(&remote.path)
             .to_owned();
         let remote_host = match &remote.target {
-            crate::remote_dev::RemoteTarget::Ssh { config } => Some(config.clone()),
+            crate::remote_dev::RemoteTarget::Ssh { config }
+            | crate::remote_dev::RemoteTarget::SshDevContainer { ssh: config, .. } => Some(config.clone()),
             crate::remote_dev::RemoteTarget::Wsl { distro } => Some(distro.clone()),
             crate::remote_dev::RemoteTarget::DevContainer { .. } | crate::remote_dev::RemoteTarget::Iroh { .. } => None,
         };

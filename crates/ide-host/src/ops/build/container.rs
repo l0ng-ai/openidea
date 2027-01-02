@@ -116,7 +116,7 @@ fn exec_for(toolchain: &Toolchain, root: Option<&Path>, data_dir: &Path) -> IdeR
         )));
     }
     let cli = ide_docker::binary(&endpoint)?;
-    Ok(container_of(toolchain, root, &cli.to_string_lossy(), ide_docker::run_env(&endpoint)))
+    Ok(container_of(toolchain, root, &cli.to_string_lossy(), ide_docker::run_env(&endpoint)?))
 }
 
 /// `toolchain`'s container for the docker executable `cli`, whose environment is `env`.

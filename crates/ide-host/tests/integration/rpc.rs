@@ -155,6 +155,12 @@ async fn serves_projects_files_documents_search_and_runs() {
     invoke(&peer, "project_trust_set", json!({"path": project, "trusted": true, "folder": false})).await.unwrap();
     let current = invoke(&peer, "project_current", json!({})).await.unwrap();
     assert_eq!(current["name"], "demo");
+    // Rename Project runs where the project is; an empty name brings the folder's back.
+    let renamed = invoke(&peer, "project_rename", json!({"name": " Shop "})).await.unwrap();
+    assert_eq!((&renamed["name"], &renamed["displayName"]), (&json!("Shop"), &json!("Shop")));
+    assert_eq!(invoke(&peer, "project_current", json!({})).await.unwrap()["displayName"], "Shop");
+    let renamed = invoke(&peer, "project_rename", json!({"name": ""})).await.unwrap();
+    assert_eq!(renamed["displayName"], "demo");
 
     // A SQL batch sends each outcome precisely once before the request reply.
     let file = project.join("test.sqlite");
@@ -461,6 +467,7 @@ async fn local_deployment_runs_on_the_project_host() {
         "http_environments",
         "http_execute",
         "http_execute_stream",
+        "http_sign_in_answer",
         "http_history",
         "http_history_get",
         "http_history_clear",
@@ -480,11 +487,15 @@ async fn local_deployment_runs_on_the_project_host() {
         "db_test_tunnel",
         "db_set_ssh_secret",
         "db_trust_ssh_host",
+        "db_agent_queries",
+        "db_set_agent_queries",
         "db_connected",
+        "db_unencrypted",
         "db_connect",
         "db_set_manual_commit",
         "db_finish_transaction",
         "db_disconnect",
+        "db_database_names",
         "db_databases",
         "db_schemas",
         "db_tables",
@@ -542,6 +553,24 @@ async fn local_deployment_runs_on_the_project_host() {
     assert_eq!(std::fs::read_to_string(target.join("local.txt")).unwrap(), "host file");
     let entries = invoke(&peer, "remote_list", json!({"connection":{"kind":"local"}, "path":target})).await.unwrap();
     assert_eq!(entries[0]["name"], "local.txt");
+    let saved = std::fs::File::options().write(true).open(&file).unwrap();
+    saved.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)).unwrap();
+    let warned = invoke(&peer, "deploy_upload", json!({"paths":[file], "request":1009})).await.unwrap();
+    assert_eq!(warned["uploaded"], json!(["local.txt"]), "the overwrite warning sees every file");
+    let option = |key: &str, value: &str| json!({"scope":"project", "key":key, "value":value});
+    invoke(&peer, "settings_set", option("deployment.warnOnOverwrite", "false")).await.unwrap();
+    let again = invoke(&peer, "deploy_upload", json!({"paths":[file], "request":1005})).await.unwrap();
+    assert_eq!(again, json!({"files":0, "skipped":0, "errors":[], "unchanged":["local.txt"]}));
+    let copy = target.join("local.txt");
+    invoke(&peer, "fs_rename", json!({"from":copy, "to":target.join("local.bak")})).await.unwrap();
+    let renamed = invoke(&peer, "deploy_upload", json!({"paths":[file], "request":1007})).await.unwrap();
+    invoke(&peer, "fs_delete", json!({"path":copy, "permanently":true})).await.unwrap();
+    let deleted = invoke(&peer, "deploy_upload", json!({"paths":[file], "request":1008})).await.unwrap();
+    assert_eq!((&renamed["files"], &deleted["files"], copy.exists()), (&json!(1), &json!(1), true));
+    invoke(&peer, "settings_set", option("deployment.overwriteUpToDate", "true")).await.unwrap();
+    let all = invoke(&peer, "deploy_upload", json!({"paths":[file], "request":1006})).await.unwrap();
+    assert_eq!((&all["files"], &all["uploaded"]), (&json!(1), &json!(["local.txt"])));
+    invoke(&peer, "settings_set", option("deployment.warnOnOverwrite", "true")).await.unwrap();
     std::fs::write(target.join("local.txt"), "host download").unwrap();
     let report = invoke(&peer, "deploy_download", json!({"paths":[file], "request":1002})).await.unwrap();
     assert_eq!(report["files"], 1);
@@ -556,6 +585,46 @@ async fn local_deployment_runs_on_the_project_host() {
     assert_eq!(std::fs::read_to_string(target.join("local.txt")).unwrap(), "host download");
     invoke(&peer, "deploy_delete_remote", json!({"paths":[file]})).await.unwrap();
     assert!(!target.join("local.txt").exists());
+    invoke(&peer, "close_project", json!({})).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sqlite_commit_returns_the_transaction_outcome() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("project");
+    std::fs::create_dir(&root).unwrap();
+    let file = root.join("test.sqlite");
+    std::fs::File::create(&file).unwrap();
+    let host = Arc::new(Host::new(common::host_config(tmp.path())));
+    host.open_project("main", &root).unwrap();
+    host.set_project_trust(&root, true, false).await.unwrap();
+    let (client_io, server_io) = tokio::io::duplex(1 << 20);
+    let (sr, sw) = tokio::io::split(server_io);
+    tokio::spawn(rpc::serve(host, Dispatcher::standard(), Arc::new(OnceLock::new()), sr, sw));
+    let (cr, cw) = tokio::io::split(client_io);
+    let peer = Peer::connect(cr, cw, Arc::new(Client::default()));
+
+    let source = ide_db::DataSource {
+        id: "test-db".into(),
+        name: "Test database".into(),
+        file: Some(file.into()),
+        ..Default::default()
+    };
+    invoke(&peer, "db_save_sources", json!({ "sources": [source] })).await.unwrap();
+    invoke(&peer, "db_set_manual_commit", json!({ "id": "test-db", "manual": true })).await.unwrap();
+    let statements =
+        ide_db::split::split("CREATE TABLE items (id INTEGER); INSERT INTO items VALUES (1)", ide_db::DbDriver::Sqlite);
+    let results = invoke(
+        &peer,
+        "db_execute",
+        json!({ "request": 1, "id": "test-db", "statements": statements, "maxRows": 10, "schema": null }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(results[1]["result"]["affected"].as_f64(), Some(1.0), "{results}");
+    let commit = json!({ "id": "test-db", "commit": true });
+    assert_eq!(invoke(&peer, "db_finish_transaction", commit.clone()).await.unwrap(), "committed");
+    assert_eq!(invoke(&peer, "db_finish_transaction", commit).await.unwrap(), "noTransaction");
     invoke(&peer, "close_project", json!({})).await.unwrap();
 }
 

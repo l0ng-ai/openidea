@@ -112,6 +112,7 @@ import {
   resetTomcatSessions,
 } from "./tomcatSession";
 import { gradleBootLaunch, gradleDelegation, gradleTestLaunch } from "./gradleRun";
+import { configuredBrowserFor } from "./browserField";
 import { openUrl, runDirectory } from "./navigate";
 import { tx, txPart } from "@/platform/i18n";
 import { needsSudoPassword, promptSudoPassword } from "@/workbench/elevation";
@@ -830,10 +831,9 @@ export async function saveTemporary(id: string): Promise<void> {
   const config = configs.find((c) => c.id === id);
   if (!config || !temporary.includes(id)) return;
   const user = configs.filter((c) => !c.detected && !temporary.includes(c.id));
-  useRun.setState({ temporary: temporary.filter((t) => t !== id) });
-  persistTemporary();
-  await saveUserConfigs([...user, { ...config, detected: false }]);
-  selectConfig(id);
+  const root = useProject.getState().project?.root;
+  await saveUserConfigs([...user, { ...config, detected: false }], [], [id]);
+  if (root === useProject.getState().project?.root) selectConfig(id);
 }
 
 /** Whether the chooser's Delete may remove `id`. */
@@ -868,21 +868,20 @@ export async function saveEditedConfigs(draft: readonly RunConfig[], removedDete
     return !!before && JSON.stringify(before) === JSON.stringify(c);
   };
   const kept = temporary.filter((id) => draft.some((c) => c.id === id && unchanged(c)));
-  if (kept.length !== temporary.length) {
-    useRun.setState({
-      configs: configs.filter((c) => !temporary.includes(c.id) || kept.includes(c.id)),
-      temporary: kept,
-    });
-    persistTemporary();
-  }
   await saveUserConfigs(
     draft.filter((c) => !c.detected && !kept.includes(c.id)),
     removedDetectedIds,
+    temporary.filter((id) => !kept.includes(id)),
   );
 }
 
 /** Persists user configurations and reloads the merged list. */
-export async function saveUserConfigs(user: RunConfig[], removedDetectedIds: string[] = []): Promise<void> {
+export async function saveUserConfigs(
+  user: RunConfig[],
+  removedDetectedIds: string[] = [],
+  forgetTemporary: string[] = [],
+): Promise<void> {
+  const root = useProject.getState().project?.root;
   user = await Promise.all(
     user.map(async (config) =>
       isJvmApplication(config) && config.module == null ? { ...config, module: await findJavaModule(config) } : config,
@@ -894,6 +893,12 @@ export async function saveUserConfigs(user: RunConfig[], removedDetectedIds: str
       removedDetectedIds,
     ),
   );
+  if (root !== useProject.getState().project?.root) return;
+  // Keep the temporary copies available for retry until the write succeeds.
+  if (forgetTemporary.length) {
+    useRun.setState((s) => ({ temporary: s.temporary.filter((id) => !forgetTemporary.includes(id)) }));
+    persistTemporary();
+  }
   await loadConfigs();
 }
 
@@ -1480,27 +1485,37 @@ async function startRunIn(
     });
     return null;
   }
-  if (
-    !options.launch &&
-    !options.prepared &&
-    !(await prepareLaunch(config, options.chain, options.show, check?.signal))
-  )
-    return null;
-  check?.signal.throwIfAborted();
-  if (options.unattended && !options.unattended()) return null;
-  const state = useRun.getState();
   const busy = (s: RunSession) => isLive(s);
-  let session = reuse ? state.sessions.find((s) => s.id === reuse) : undefined;
+  const runningConflicts = () => {
+    const cur = useRun.getState();
+    const curSession = reuse ? cur.sessions.find((s) => s.id === reuse) : undefined;
+    const others = config.allowParallel
+      ? []
+      : cur.sessions.filter((s) => sameRunInstance(s.config, config) && busy(s) && s.id !== curSession?.id);
+    const debugging = config.allowParallel || options.debuggerWaiting ? [] : liveDebugSessions(config.id, config);
+    return { curSession, others, debugging };
+  };
   // As in IDEA, a configuration that doesn't allow parallel
   // runs asks before stopping its running instances; rerunning a tab restarts it without asking.
-  const others = config.allowParallel
-    ? []
-    : state.sessions.filter((s) => sameRunInstance(s.config, config) && busy(s) && s.id !== session?.id);
-  const debugging = config.allowParallel || options.debuggerWaiting ? [] : liveDebugSessions(config.id, config);
+  let confirmed = false;
+  if (!options.launch && !options.prepared) {
+    const pre = runningConflicts();
+    if (pre.others.length || pre.debugging.length) {
+      if (check || options.unattended) return null;
+      const instances = pre.others.length + pre.debugging.length + (pre.curSession && busy(pre.curSession) ? 1 : 0);
+      if (workflowSettings().run.confirmRerun && !(await confirmRerun(config.name, instances))) return null;
+      confirmed = true;
+    }
+    if (!(await prepareLaunch(config, options.chain, options.show, check?.signal))) return null;
+  }
+  check?.signal.throwIfAborted();
+  if (options.unattended && !options.unattended()) return null;
+  const { curSession, others, debugging } = runningConflicts();
+  let session = curSession;
   if (others.length || debugging.length) {
     if (check || options.unattended) return null;
     const instances = others.length + debugging.length + (session && busy(session) ? 1 : 0);
-    if (workflowSettings().run.confirmRerun && !(await confirmRerun(config.name, instances))) return null;
+    if (!confirmed && workflowSettings().run.confirmRerun && !(await confirmRerun(config.name, instances))) return null;
     session ??= others.find((item) => !item.backgroundCheck);
   }
   const stopping = session && busy(session) && !others.includes(session) ? [...others, session] : others;
@@ -1609,11 +1624,23 @@ async function startRunIn(
         patchSession(sessionId, { httpPort: Number(config.params?.httpPort || "8080"), startupState: "ready" });
         if (!check && !browserOpened && config.params?.openBrowser === "true") {
           browserOpened = true;
-          void openUrl(tomcatBrowserUrl(config));
+          const url = tomcatBrowserUrl(config);
+          const browser = configuredBrowserFor(config);
+          void (browser ? openUrl(url, { browser }) : openUrl(url));
         }
       }
     }
     noteStartedServer(sessionId, generation, line);
+    if (!check && !browserOpened && config.kind !== "tomcat" && config.params?.openBrowser === "true") {
+      const liveSession = getSession(sessionId);
+      if (liveSession?.httpPort) {
+        browserOpened = true;
+        const path = liveSession.httpPath ? `${liveSession.httpPath}/` : "";
+        const url = `http://localhost:${liveSession.httpPort}${path}`;
+        const browser = configuredBrowserFor(config);
+        void (browser ? openUrl(url, { browser }) : openUrl(url));
+      }
+    }
     if (config.kind === "spring-boot") noteSpringBootStartup(sessionId, generation, line);
   });
   rt.onExit = options.onExit;
@@ -2797,6 +2824,7 @@ export function resetRuns(stopBackend = true) {
   activeUnityRun = null;
   pendingExits.clear();
   reattached = false;
+  pendingModifyCancels.clear();
   resetTomcatSessions();
   clearRecentTests();
   useRun.setState({
@@ -2821,6 +2849,17 @@ export function resetRuns(stopBackend = true) {
   });
 }
 
+const pendingModifyCancels = new Map<string, () => void>();
+
+/** Settles all pending "Modify Run Configuration…" entries when the standalone window saves or closes. */
+export function settlePendingModify(saved: boolean) {
+  const cancels = [...pendingModifyCancels.values()];
+  pendingModifyCancels.clear();
+  if (!saved) {
+    for (const cancel of cancels) cancel();
+  }
+}
+
 /**
  * "Modify Run Configuration…": `config` becomes the selected temporary
  * configuration and the edit dialog opens on it with pending changes, so OK
@@ -2828,22 +2867,39 @@ export function resetRuns(stopBackend = true) {
  */
 export function modifyTemporary(config: RunConfig) {
   const adopted = adoptTemporary({ ...config, detected: false });
-  const unsub = useRun.subscribe((s, prev) => {
-    if (s.editorOpen || !prev.editorOpen) return;
-    unsub();
-    useRun.setState({ editDirty: false });
-    // Not saved: back to an ordinary (detected) temporary configuration.
+  const revertIfTemporary = () => {
     const st = useRun.getState();
-    if (st.temporary.includes(adopted.id))
+    if (st.temporary.includes(adopted.id)) {
       useRun.setState({ configs: st.configs.map((c) => (c.id === adopted.id ? { ...c, detected: true } : c)) });
+    }
     persistTemporary();
-  });
-  useRun.setState({
-    editorOpen: true,
-    chooserOpen: false,
-    editTarget: adopted.id,
-    editDirty: adopted.detected === false,
-  });
+  };
+  const openInPage = () => {
+    pendingModifyCancels.delete(adopted.id);
+    const unsub = useRun.subscribe((s, prev) => {
+      if (s.editorOpen || !prev.editorOpen) return;
+      unsub();
+      useRun.setState({ editDirty: false });
+      revertIfTemporary();
+    });
+    useRun.setState({
+      editorOpen: true,
+      chooserOpen: false,
+      editTarget: adopted.id,
+      editDirty: adopted.detected === false,
+    });
+  };
+  if (isTauri() && !isRemoteWindow()) {
+    pendingModifyCancels.set(adopted.id, revertIfTemporary);
+    void import("./runConfigsWindow")
+      .then((m) => m.openRunConfigsWindow({ target: adopted.id, dirty: true }))
+      .then((opened) => {
+        if (!opened) openInPage();
+      })
+      .catch(() => openInPage());
+    return;
+  }
+  openInPage();
 }
 
 const SAMPLE_LINES = [
