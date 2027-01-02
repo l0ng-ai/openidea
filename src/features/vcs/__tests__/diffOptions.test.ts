@@ -18,7 +18,7 @@ import { diffInput, diffTitle, sideFile, sideKey } from "../diffInput";
 import { changedLineGutters, chunkKind, diffWordPieces, diffWords, viewerBase } from "../cm";
 import { unifiedChunkRows } from "../chunkRows";
 import { codeSoftWraps } from "@/editor/core/cm/prefs";
-import { restoresVcsText } from "@/editor/core/model/document";
+import { restoresVcsText } from "@/editor/api";
 import { usePlatform } from "@/platform/platformInfo";
 
 const doc = (s: string) => Text.of(s.split("\n"));

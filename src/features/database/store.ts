@@ -167,6 +167,8 @@ export interface ResultTab {
   sourceId: string;
   /** Schema used for these rows; retained across edits, paging and refresh. */
   schema?: string;
+  /** Names that can resolve differently on the connection used for edits. */
+  sessionTables?: "unqualified" | "all";
   outcome: DbStatementOutcome;
   /** The Query Plan tab: the plan of `outcome.statement` (which was explained, not run). */
   plan?: DbPlanNode[];
@@ -1878,6 +1880,7 @@ interface ConsoleScope {
   id: string;
   path: string;
   retired: boolean;
+  sessionTables?: ResultTab["sessionTables"];
   modeRequest: Promise<unknown>;
 }
 
@@ -2309,6 +2312,35 @@ function consoleScopeKey(id: string, path: string): string {
   return JSON.stringify([id, path]);
 }
 
+// Edits run outside the console session. In some dialects a temporary table can shadow
+// even a qualified name, or a schema can be relative to the session's database.
+function trackTableContext(scope: ConsoleScope, statements: SqlStatement[], driver: SqlDriver) {
+  for (const { text } of statements) {
+    if (scope.sessionTables === "all") return;
+    if (!/\b(use|temp|temporary|current_schema|set_config|set|reset)\b/i.test(text)) continue;
+    const { tokens } = lex(text, driver);
+    const first = tokens[0]?.upper;
+    const has = (word: string) => tokens.some((token) => token.upper === word);
+    if (first === "USE") {
+      scope.sessionTables = driver === "sqlServer" ? "all" : "unqualified";
+    } else if ((first === "CREATE" || (first === "SELECT" && has("INTO"))) && (has("TEMP") || has("TEMPORARY"))) {
+      scope.sessionTables = driver === "mysql" ? "all" : "unqualified";
+    } else if (
+      (first === "ALTER" && tokens[1]?.upper === "SESSION" && has("CURRENT_SCHEMA")) ||
+      (driver === "postgres" &&
+        (has("SET_CONFIG") ||
+          ((first === "SET" || first === "RESET") &&
+            (has("SEARCH_PATH") || has("SCHEMA") || has("ROLE") || has("ALL")))))
+    ) {
+      scope.sessionTables = "unqualified";
+    }
+  }
+}
+
+function sessionTables(id: string, path: string): ResultTab["sessionTables"] {
+  return consoleScopes.get(consoleScopeKey(id, path))?.sessionTables;
+}
+
 function openConsoleScope(id: string, path: string): ConsoleScope {
   const key = consoleScopeKey(id, path);
   const existing = consoleScopes.get(key);
@@ -2541,6 +2573,7 @@ async function run(
     id,
     path,
     async (console, manual) => {
+      if (console) trackTableContext(openConsoleScope(id, console), statements, driver);
       const execute = async () => {
         progress?.emit({ type: "started", index: 0 });
         const outcomes = await call(
@@ -3265,6 +3298,7 @@ export async function executeConsole(
           statementAt: [statementsAt[event.index]!],
           sourceId: id,
           schema,
+          sessionTables: sessionTables(id, path),
           outcome,
           page: 0,
           pageSize: tabPageSize,
@@ -3679,6 +3713,7 @@ export async function loadResultPage(tabId: number, page: number, pageSize: numb
       const sizeChanged = pageSize !== tab.pageSize;
       patchResult(tabId, {
         outcome,
+        sessionTables: sessionTables(tab.sourceId, tab.path),
         page,
         pageSize,
         busy: false,
@@ -3770,6 +3805,7 @@ async function loadAllResult(tab: ResultTab, _rerun: boolean): Promise<void> {
       };
       patchResult(tabId, {
         outcome: { ...outcome, result: merged },
+        sessionTables: sessionTables(tab.sourceId, tab.path),
         page: 0,
         pageSize: ALL_ROWS,
         busy: !done,

@@ -38,6 +38,14 @@ const base: CloseInput = {
 };
 
 describe("decideClose", () => {
+  it("keeps the project open when discarding a merge result is cancelled", async () => {
+    const { d } = deps([]);
+    d.confirmMergeResult = async () => false;
+    d.prepareClose = vi.fn(async () => undefined);
+    await expect(decideClose(base, d)).resolves.toBe(false);
+    expect(d.prepareClose).not.toHaveBeenCalled();
+  });
+
   it("keeps review drafts when leaving a project is cancelled", async () => {
     const { d } = deps([]);
     d.confirmReviewDrafts = async () => false;

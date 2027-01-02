@@ -332,10 +332,10 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
   const text = tab.outcome.statement.text;
   const editability = useMemo(() => resultEditability(text, driver), [text, driver]);
   const model = useDatabase((s) => s.completion[tab.sourceId]) ?? null;
-  const target = useMemo(
-    () => (editability.kind === "editable" ? resolveTarget(editability, model, tab.schema) : null),
-    [editability, model, tab.schema],
-  );
+  const target = useMemo(() => {
+    if (editability.kind !== "editable" || tab.sessionTables === "all") return null;
+    return resolveTarget(editability, model, tab.sessionTables === "unqualified" ? "" : tab.schema);
+  }, [editability, model, tab.schema, tab.sessionTables]);
   const queryExport = useMemo(() => {
     const exported = queryTable(text, driver, tab.schema, model);
     return { ...exported, target: exported.target ?? quoteIdent(exported.table, driver) };
@@ -697,6 +697,12 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     else if (driver === "clickhouse") notice = tx("Use the query console to change ClickHouse data.");
     else if (readOnlySource) notice = tx("Read-only data source.");
     else if (editability.kind === "readonly") notice = readonlyNotice(editability.reason);
+    else if (tab.sessionTables === "all")
+      notice = tx("Read-only: USE or a temporary table in this console may have changed which table the query reads.");
+    else if (!target && tab.sessionTables)
+      notice = tx(
+        "Read-only: this console changed its schema or created a temporary table. To edit, write the table name with its schema.",
+      );
     else if (!target) notice = tx("Read-only: the table schema could not be identified in the result database.");
     else if (detailsValue && tablePkCount > 0 && duplicateNames)
       notice = tx("Read-only: the result has several columns with the same name.");

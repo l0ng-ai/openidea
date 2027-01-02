@@ -24,7 +24,7 @@ import { checkOf, hunkIncluded } from "./changes";
 import { inDialogList, useChangelists, withListDefaults } from "./changelists";
 import { stagingAreaOn } from "./staging";
 import { useCommit, type ExcludedHunkLines } from "./commitStore";
-import { hunkKeys } from "./hunks";
+import { hunkKeys, resolveHunkExclusions } from "./hunks";
 import { repoOf, statusOf, useVcs, vcsKindOf } from "./store";
 
 interface Block extends LineHunk {
@@ -74,7 +74,7 @@ const shownField = StateField.define<Block[]>({
 });
 
 /** The effective inclusion of `path` (the defaults of its change list, or of the Commit dialog's, applied). */
-function inclusionOf(path: string) {
+function inclusionOf(path: string, keys: readonly string[] = []) {
   const fs = statusOf(path);
   // With the staging area, blocks go into the commit by staging them, not by checkboxes. A
   // working copy of another system commits whole files only.
@@ -86,7 +86,11 @@ function inclusionOf(path: string) {
   if (dialogList && !inDialogList(fs, root ?? "", lists, dialogList)) return null;
   const effective = dialogList ? checks : withListDefaults(status, root ?? "", lists, checks);
   const check = checkOf(fs, effective, workflowSettings().vcs.commit.includeChangesByDefault);
-  return { key: fs.path, check, excluded: excludedHunks.get(fs.path), lines: excludedHunkLines.get(fs.path) };
+  return {
+    key: fs.path,
+    check,
+    ...resolveHunkExclusions(keys, excludedHunks.get(fs.path), excludedHunkLines.get(fs.path)),
+  };
 }
 
 export type FileInclusion = {
@@ -122,7 +126,7 @@ function editInclusion(
   all: readonly string[],
   edit: (excluded: Set<string>, lines: Map<string, ExcludedHunkLines>) => void,
 ) {
-  const cur = inclusionOf(path);
+  const cur = inclusionOf(path, all);
   if (!cur) return;
   const excluded = new Set(
     cur.check === "none" ? all : cur.check === "hunks" ? all.filter((key) => cur.excluded?.has(key)) : [],
@@ -174,7 +178,10 @@ export function commitLineTarget(arg: unknown, include?: boolean): CommitLineTar
     !sides.some((side) => Array.isArray(selection[side]))
   )
     return null;
-  const current = inclusionOf(path);
+  const current = inclusionOf(
+    path,
+    view.state.field(blocksField, false)?.map((block) => block.key),
+  );
   if (!current) return null;
   const changes = selectedCommitLines(view, selection);
   const canChange = changes.some(({ block, offsets }) => {
@@ -317,7 +324,7 @@ export function inclusionGutter(
 ): Extension {
   let keys: string[] = [];
   function reportInclusion(view: EditorView) {
-    const cur = inclusionOf(path);
+    const cur = inclusionOf(path, keys);
     const blocks = view.state.field(blocksField);
     if (!cur || !blocks.length) return report(null);
     const original = base(view);
@@ -435,7 +442,7 @@ export function inclusionGutter(
   const markers = (view: EditorView) => {
     const blocks = view.state.field(shownField);
     const stale = blocks !== view.state.field(blocksField);
-    const cur = inclusionOf(path);
+    const cur = inclusionOf(path, keys);
     if (!cur || !blocks.length) return RangeSet.empty;
     const doc = view.state.doc;
     const seen = new Set<number>();

@@ -33,6 +33,7 @@ import {
   mirroredChange,
   onLibraryRootsChanged,
   remoteChange,
+  restoredChange,
   useEditorRegistry,
   type EditorDocContext,
 } from "@/editor/api";
@@ -260,19 +261,6 @@ export class ModifiedRanges {
     this.left = [];
     this.all = false;
   }
-}
-
-/**
- * User events of edits that put back text as it was: a diff's revert arrow, a gutter rollback,
- * or undo (which also takes back a save cleanup applied to that text).
- */
-const RESTORE_EVENTS = ["revert", "input.rollback", "undo"];
-
-/** Whether `tr` (or an edit with user event `event`) puts back text as it was (a rollback or undo). */
-export function restoresVcsText(tr: Transaction | string): boolean {
-  return typeof tr === "string"
-    ? RESTORE_EVENTS.some((e) => tr === e || tr.startsWith(`${e}.`))
-    : RESTORE_EVENTS.some((e) => tr.isUserEvent(e));
 }
 
 /** 0-based start lines of functions / methods in an outline (method separators). */
@@ -721,10 +709,9 @@ export class DocModel {
     });
     if (end) this.endRestored = restored;
     this.changeCounter++;
-    for (const s of this.slots)
-      if (s !== origin) s.applyExternal(changes, [mirroredChange.of(true), Transaction.addToHistory.of(false)]);
-    for (const a of this.attachments)
-      if (a !== origin) a.applyExternal(changes, [mirroredChange.of(true), Transaction.addToHistory.of(false)]);
+    const mirrored = [mirroredChange.of(true), restoredChange.of(restored), Transaction.addToHistory.of(false)];
+    for (const s of this.slots) if (s !== origin) s.applyExternal(changes, mirrored);
+    for (const a of this.attachments) if (a !== origin) a.applyExternal(changes, mirrored);
     this.moveResults(changes);
     markedFileChanged(this.paths, changes, this.resultsText, ofReload);
     this.syncSizeLimits(prevOverLimit);
@@ -754,8 +741,11 @@ export class DocModel {
     this.changeCounter++;
     const prevOverLimit = this.overInsightLimit;
     const primary = this.primarySlot();
+    // The backend reloads only saved documents from disk, and groups the edits of code actions.
+    const reloaded = !grouped && !this.meta.dirty;
     const annotations = (undoable: boolean) => [
       remoteChange.of(true),
+      restoredChange.of(reloaded),
       Transaction.addToHistory.of(undoable),
       // Its own Undo step: an edit right after it is not part of the reload.
       isolateHistory.of("full"),

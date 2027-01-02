@@ -97,6 +97,20 @@ function deploymentMenu(paths: string[], dirs?: boolean[]): MenuItem[] {
   ];
 }
 
+/** Keeps the Remote Host trees for the next session (`remoteCache.ts`), from the first one shown. */
+function saveRemoteHostTrees(): () => void {
+  let stop = useDeployment.subscribe((s) => {
+    if (!Object.keys(s.trees).length) return;
+    stop();
+    let stopped = false;
+    stop = () => (stopped = true);
+    void import("./remoteCache").then((m) => {
+      if (!stopped) stop = m.startRemoteHostCache();
+    });
+  });
+  return () => stop();
+}
+
 export function activate(): () => void {
   // Actions run from Find Action target what had focus before: the project view or the editor.
   const unsubFocus = useContextKeys.subscribe((ctx, prev) => {
@@ -126,6 +140,7 @@ export function activate(): () => void {
     unsubIrohHosts,
     onIdeEvent("deploymentConflicts", (event) => showConflicts(event.conflicts)),
     registerDeploymentActions(),
+    saveRemoteHostTrees(),
     installDeploymentEditorHost(),
     registerToolWindow({
       id: REMOTE_HOST_WINDOW,
