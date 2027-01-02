@@ -182,7 +182,7 @@ pub(crate) fn alias_paths(aliases: &[(String, String)]) -> Paths {
 }
 
 pub(crate) fn missing_typescript_message() -> String {
-    "Vue Language Server needs TypeScript 5 or 6 (TypeScript 7 has no language service API). \
+    "Vue Language Server needs TypeScript 5.3 through 6.x (TypeScript 7 has no language service API). \
      Reinstall it in Settings › Languages & Frameworks › Language Servers, add typescript@6 \
      to the project, or pick a TypeScript version in Settings › Languages & Frameworks › TypeScript."
         .to_owned()
@@ -249,7 +249,7 @@ mod tests {
     fn other_vue_projects_get_their_webpack_aliases_else_the_at_alias() {
         let tmp = tempfile::tempdir().unwrap();
         // As `__dirname` sees it (macOS: /private/var).
-        let t = &dunce::canonicalize(tmp.path()).unwrap();
+        let t = &ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::write(t.join("package.json"), r#"{"dependencies":{"react":"^18.0.0"}}"#).unwrap();
         std::fs::create_dir_all(t.join("src/views")).unwrap();
         assert!(cli_paths(t, None).is_empty(), "not a Vue project");
@@ -393,7 +393,7 @@ module.exports = { resolve: { alias: {
     #[test]
     fn used_matches_vue_manifests_monorepo_packages_and_sfc_files_only() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = &dunce::canonicalize(tmp.path()).unwrap();
+        let root = &ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir_all(root.join("apps/web/node_modules/dep")).unwrap();
         std::fs::write(root.join("package.json"), r#"{"dependencies":{"react":"^19.0.0"}}"#).unwrap();
         std::fs::write(root.join("apps/web/node_modules/dep/package.json"), r#"{"dependencies":{"vue":"^3.5.0"}}"#)

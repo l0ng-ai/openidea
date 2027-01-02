@@ -18,6 +18,15 @@ const MARKER: &str = "openidea-saved-changes";
 /// `.git/<DELETED>` lists the [`deleted_files`] of the saved entry and, ending in `/`, the
 /// folders above them that existed, NUL-separated.
 const DELETED: &str = "openidea-saved-deletions";
+const NOT_RESTORED: &str = "Local changes were not restored.";
+/// Where the changes that were not restored wait; the UI offers to show them.
+const SAVED_TO_SHELF: &str = "Your uncommitted changes were saved to the shelf.";
+const SAVED_TO_STASH: &str = "Your uncommitted changes were saved to the Git stash.";
+
+/// A failure to apply saved changes, which therefore stay where they were saved.
+fn not_restored(error: IdeError) -> IdeError {
+    IdeError { message: format!("{NOT_RESTORED}\n{}", error.message), ..error }
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
@@ -33,7 +42,16 @@ pub(crate) fn save(r: &Repo, message: &str) -> IdeResult<()> {
     save_locked(r, message).map(|_| ())
 }
 
+/// Whether an operation waits for its conflicts. A bisect only moves HEAD and keeps nothing in the index.
+fn stopped_operation(r: &Repo) -> IdeResult<bool> {
+    Ok(r.operation()?.is_some_and(|operation| operation != "bisect"))
+}
+
 fn save_locked(r: &Repo, message: &str) -> IdeResult<Option<Saved>> {
+    // Stashing staged conflict resolutions resets the index and can erase MERGE_HEAD.
+    if stopped_operation(r)? {
+        return Err(IdeError::invalid("Another Git operation is in progress."));
+    }
     if r.git_dir.join(MARKER).exists() {
         // Changes saved by an operation still in progress stay where they are; those of
         // one concluded outside the IDE come back first.
@@ -97,7 +115,7 @@ fn write_marker(r: &Repo, saved: &Saved) -> IdeResult<()> {
     let saved = serde_json::to_vec(saved).map_err(|e| IdeError::internal(e.to_string()))?;
     let mut temporary = tempfile::NamedTempFile::new_in(&r.git_dir)?;
     temporary.write_all(&saved)?;
-    temporary.persist(r.git_dir.join(MARKER)).map_err(|error| error.error)?;
+    ide_core::replace::persist(temporary, &r.git_dir.join(MARKER))?;
     Ok(())
 }
 
@@ -137,10 +155,17 @@ pub(crate) fn checkout(
     }
 }
 
+/// `message` with no-break spaces, which look the same and need no quotes on a Windows command line.
+/// Some endpoint security software (UniAccess) throws in the process that starts a command with a
+/// quoted argument, which ends the IDE (#14373).
+fn unquoted(message: &str) -> String {
+    if cfg!(windows) { message.replace(' ', "\u{a0}") } else { message.to_owned() }
+}
+
 // The caller holds the common stash lock until the new entry is identified.
 fn stash_local_changes(r: &Repo, message: &str) -> IdeResult<Option<Stash>> {
     let previous = r.stashes()?.into_iter().next();
-    let output = run(r.root(), &["stash", "push", "-m", message], None)?.stdout_str();
+    let output = run(r.root(), &["stash", "push", "-m", &unquoted(message)], None)?.stdout_str();
     // A stash that succeeds without a new entry found nothing it saves: the status above also
     // lists submodules at another commit or with changes inside, which a stash leaves in place.
     if output.lines().any(|line| line == "No local changes to save") {
@@ -173,7 +198,7 @@ fn apply_snapshot(r: &Repo, snapshot: &str, allow_unstaged: bool) -> IdeResult<V
             return Ok(conflicts);
         }
         if !allow_unstaged {
-            return Err(cli::failure(&with_index, &out.stderr, &out.stdout, out.code));
+            return Err(not_restored(cli::failure(&with_index, &out.stderr, &out.stdout, out.code)));
         }
         let staged = merge_saved_index(r, snapshot).unwrap_or_else(|error| {
             tracing::debug!(%error, "cannot merge saved index");
@@ -184,7 +209,7 @@ fn apply_snapshot(r: &Repo, snapshot: &str, allow_unstaged: bool) -> IdeResult<V
         if out.code != Some(0) {
             let conflicts = unmerged_paths(r)?;
             return if conflicts.is_empty() {
-                Err(cli::failure(&args, &out.stderr, &out.stdout, out.code))
+                Err(not_restored(cli::failure(&args, &out.stderr, &out.stdout, out.code)))
             } else {
                 Ok(conflicts)
             };
@@ -342,6 +367,19 @@ fn restore_entry(r: &Repo, saved: Saved, allow_unstaged: bool) -> IdeResult<Vec<
 }
 
 fn restore_entry_files(r: &Repo, saved: &Saved, allow_unstaged: bool) -> IdeResult<Vec<String>> {
+    restore_saved_files(r, saved, allow_unstaged).map_err(|error| saved_to(saved, error))
+}
+
+/// A restore failure also says where the changes are, so they can be found and brought back.
+fn saved_to(saved: &Saved, error: IdeError) -> IdeError {
+    if !error.message.starts_with(NOT_RESTORED) {
+        return error;
+    }
+    let place = if matches!(saved, Saved::Stash(_)) { SAVED_TO_STASH } else { SAVED_TO_SHELF };
+    IdeError { message: error.message.replacen(NOT_RESTORED, &format!("{NOT_RESTORED} {place}"), 1), ..error }
+}
+
+fn restore_saved_files(r: &Repo, saved: &Saved, allow_unstaged: bool) -> IdeResult<Vec<String>> {
     match saved {
         Saved::Stash(stash) => apply_snapshot(r, &stash.id, allow_unstaged),
         Saved::Shelf { directory, entry, snapshot } => {
@@ -392,6 +430,7 @@ fn restore_shelves(r: &Repo, shelves: &SavedShelves, allow_unstaged: bool) -> Id
     if conflicts.iter().all(|path| owned.iter().flatten().any(|file| file == path)) {
         for (entry, files) in pending.iter().zip(owned) {
             if files.iter().all(|file| !conflicts.contains(file)) {
+                crate::shelf::sync_restored(r.root(), files.iter().map(String::as_str))?;
                 crate::shelf::delete(&shelves.directory, &entry.id)?;
             }
         }
@@ -417,7 +456,7 @@ fn restore_selected(
         .collect();
     let selected = crate::patch::sections(patch);
     if selected.iter().any(|(section, file)| originals.get(&file.path) != Some(section)) {
-        return Ok(crate::patch::apply_with_prefix(r, patch, prefix)?.conflicts);
+        return Ok(crate::patch::apply_with_prefix(r, patch, prefix).map_err(not_restored)?.conflicts);
     }
     let paths: HashSet<_> = selected.into_iter().map(|(_, file)| file.path).collect();
     let select = |source: &str| -> String {
@@ -429,6 +468,7 @@ fn restore_selected(
     };
     let indexed = snapshot_tree(r, &base, &select(&staged), prefix)?;
     let worktree = snapshot_tree(r, &base, &select(&working), prefix)?;
+    let message = unquoted("Saved local changes");
     let commit = |tree: &str, parents: &[&str]| -> IdeResult<String> {
         let mut args = vec![
             "-c",
@@ -439,7 +479,7 @@ fn restore_selected(
             tree,
             "--no-gpg-sign",
             "-m",
-            "Saved local changes",
+            &message,
         ];
         for parent in parents {
             args.extend(["-p", parent]);
@@ -474,11 +514,13 @@ fn restore_shelf(
 ) -> IdeResult<Vec<String>> {
     match crate::shelf::pending_snapshot(directory, entry, snapshot)? {
         None => Ok(Vec::new()),
-        Some(false) => Ok(crate::shelf::unshelve(r, directory, entry, true)?.conflicts),
+        Some(false) => Ok(crate::shelf::unshelve(r, directory, entry, true).map_err(not_restored)?.conflicts),
         Some(true) => {
             crate::shelf::materialize_snapshot(r, directory, entry)?;
             let conflicts = apply_snapshot(r, snapshot, allow_unstaged)?;
             if conflicts.is_empty() {
+                let files = crate::patch::parse_patch(&crate::shelf::patch_of(directory, entry)?);
+                crate::shelf::sync_restored(r.root(), files.iter().map(|file| file.path.as_str()))?;
                 crate::shelf::delete(directory, entry)?;
             }
             Ok(conflicts)
@@ -511,7 +553,7 @@ fn restore_saved(r: &Repo, batch: Option<&str>) -> IdeResult<()> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error.into()),
     };
-    if r.operation()?.is_some() || !unmerged_paths(r)?.is_empty() {
+    if stopped_operation(r)? || !unmerged_paths(r)?.is_empty() {
         return Ok(());
     }
     let saved = saved.trim();
@@ -563,9 +605,21 @@ fn restore_saved(r: &Repo, batch: Option<&str>) -> IdeResult<()> {
 pub(crate) fn around<T>(r: &Repo, message: &str, op: impl FnOnce() -> IdeResult<T>) -> IdeResult<T> {
     save(r, message)?;
     let result = op();
-    let restored = restore(r);
-    let value = result?;
-    restored.map(|_| value)
+    with_restored(result, restore(r))
+}
+
+/// `result` of an operation run with the local changes put aside, then `restored`: a failed
+/// operation must not hide local changes it could not bring back (#11730).
+pub(crate) fn with_restored<T>(result: IdeResult<T>, restored: IdeResult<()>) -> IdeResult<T> {
+    match (result, restored) {
+        (Ok(value), restored) => restored.map(|()| value),
+        (Err(error), Ok(())) => Err(error),
+        // Keeps the operation's kind; a cancelled one stays quiet, and the next operation
+        // reports what is still put aside.
+        (Err(error), Err(restore)) => {
+            Err(IdeError { message: format!("{}\n{}", error.message, restore.message), ..error })
+        }
+    }
 }
 
 #[cfg(test)]
@@ -643,6 +697,27 @@ mod tests {
     }
 
     #[test]
+    fn a_restore_failure_says_where_the_changes_wait() {
+        let shelf = Saved::Shelf { directory: PathBuf::from("shelf"), entry: "e".into(), snapshot: "s".into() };
+        let error = saved_to(&shelf, not_restored(IdeError::invalid("would be overwritten")));
+        assert_eq!(error.message, format!("{NOT_RESTORED} {SAVED_TO_SHELF}\nwould be overwritten"));
+        let other = saved_to(&shelf, IdeError::invalid("index.lock exists"));
+        assert_eq!(other.message, "index.lock exists");
+    }
+
+    /// The message `unquoted` gives on Windows.
+    #[test]
+    fn a_stash_with_no_break_spaces_in_its_message_is_found_and_restored() {
+        let (tmp, repo) = repo_with_local_change();
+        let message = "Local\u{a0}changes\u{a0}saved\u{a0}before\u{a0}update";
+        save(&repo, message).unwrap();
+        assert_eq!(repo.stashes().unwrap()[0].message, format!("On main: {message}"));
+        assert_eq!(std::fs::read_to_string(tmp.path().join("file.txt")).unwrap(), "base\n");
+        restore(&repo).unwrap();
+        assert_local_changes_restored(&repo, tmp.path());
+    }
+
+    #[test]
     fn failed_marker_write_after_stash_restores_local_changes() {
         let (tmp, repo) = repo_with_local_change();
         let _scope = repo.execution_scope();
@@ -660,5 +735,59 @@ mod tests {
         let error = save(&repo, "Local changes saved before checkout").expect_err("deleted-list removal fails");
         assert!(error.message.contains("injected deleted-list removal failure"), "{}", error.message);
         assert_local_changes_restored(&repo, tmp.path());
+    }
+
+    /// Something rewrites a file the operation put aside, so the saved changes no longer apply.
+    fn rewrite_and_fail(dir: &Path, kind: ide_core::error::ErrorKind) -> IdeResult<()> {
+        std::fs::write(dir.join("file.txt"), "rewritten\n").unwrap();
+        Err(IdeError::new(kind, "merge refused"))
+    }
+
+    #[test]
+    fn local_changes_a_failed_operation_could_not_restore_are_reported() {
+        let (tmp, repo) = repo_with_local_change();
+        let _scope = repo.execution_scope();
+        let error = around(&repo, "Local changes saved before update", || {
+            rewrite_and_fail(tmp.path(), ide_core::error::ErrorKind::Cancelled)
+        })
+        .expect_err("the operation fails");
+        assert_eq!(error.kind, ide_core::error::ErrorKind::Cancelled);
+        assert!(error.message.contains("merge refused"), "{}", error.message);
+        assert!(error.message.contains(NOT_RESTORED), "{}", error.message);
+        assert!(error.message.contains(SAVED_TO_STASH), "{}", error.message);
+        // Nothing is lost: the saved changes wait for the next operation.
+        assert!(repo.git_dir.join(MARKER).exists());
+        assert_eq!(repo.stashes().unwrap().len(), 1);
+
+        // The next operation says why it stops instead of a bare Git refusal.
+        let mut ran = false;
+        let error = around(&repo, "Local changes saved before update", || {
+            ran = true;
+            Ok(())
+        })
+        .expect_err("the saved changes still do not apply");
+        assert!(!ran, "the next operation ran without putting the local changes aside");
+        assert!(error.message.contains(NOT_RESTORED), "{}", error.message);
+
+        // Restored by hand: the record goes with the stash.
+        git(tmp.path(), &["checkout", "--", "file.txt"]);
+        git(tmp.path(), &["stash", "pop", "-q"]);
+        restore(&repo).unwrap();
+        assert!(!repo.git_dir.join(MARKER).exists());
+        assert_eq!(std::fs::read_to_string(tmp.path().join("file.txt")).unwrap(), "changed\n");
+    }
+
+    #[test]
+    fn a_restore_failure_follows_the_operation_result() {
+        use ide_core::error::ErrorKind;
+        let fail = |kind, message: &str| -> IdeResult<()> { Err(IdeError::new(kind, message)) };
+        assert_eq!(with_restored(Ok(1), Ok(())).unwrap(), 1);
+        let error = with_restored(Ok(1), fail(ErrorKind::InvalidInput, "restore")).unwrap_err();
+        assert_eq!((error.kind, error.message.as_str()), (ErrorKind::InvalidInput, "restore"));
+        let error = with_restored::<()>(fail(ErrorKind::Io, "op"), Ok(())).unwrap_err();
+        assert_eq!((error.kind, error.message.as_str()), (ErrorKind::Io, "op"));
+        let error =
+            with_restored::<()>(fail(ErrorKind::Io, "op"), fail(ErrorKind::InvalidInput, "restore")).unwrap_err();
+        assert_eq!((error.kind, error.message.as_str()), (ErrorKind::Io, "op\nrestore"));
     }
 }

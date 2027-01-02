@@ -28,7 +28,7 @@ fn host(base: &Path) -> Host {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn restricted_mode_never_runs_p4_at_all() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let mark = base.join("p4-ran");
     let p4 = base.join("p4");
     std::fs::write(&p4, format!("#!/bin/sh\necho \"$@\" >> '{}'\nexit 1\n", mark.display())).unwrap();

@@ -3,6 +3,7 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { EventKind, PluginEditor, ProjectInfo, WorkbenchEvent } from "@/bindings";
 import { _emitEditorEvent, _setActiveEditor, type TextEditorHandle } from "@/editor/api";
+import { executeActionFrom, registerAction } from "@/platform/actions";
 import { commands } from "@/platform/ipc";
 import * as ipc from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -10,6 +11,7 @@ import { createMemoryPluginsBackend, setPluginsBackend, tauriPluginsBackend } fr
 import { providePluginEditorContext } from "../editorContext";
 import { refreshEventKinds, startRuntimeUi } from "../runtimeUi";
 import { notifyJavaClassesRedefined, notifyProjectViewExpanded } from "@/workbench/contributions";
+import { publishLocalDiagnostics } from "@/platform/localDiagnostics";
 
 const project: ProjectInfo = { root: "/work", name: "work", trusted: true, isGit: false, settings: {} };
 let received: WorkbenchEvent[];
@@ -105,6 +107,139 @@ describe("project tree expansion events", () => {
     ]);
     await vi.advanceTimersByTimeAsync(1000);
     expect(received).toHaveLength(2);
+  });
+});
+
+describe("action events", () => {
+  let posts: WorkbenchEvent[][];
+  let disposeActions: (() => void)[];
+
+  beforeEach(async () => {
+    posts = [];
+    disposeActions = [
+      registerAction({ id: "test.first", title: "First", run: () => {} }),
+      registerAction({ id: "test.second", title: "Second", run: () => {} }),
+    ];
+    setPluginsBackend({
+      ...createMemoryPluginsBackend(),
+      eventKinds: async () => ["file-saved", "action-performed"],
+      postEvents: async (events) => {
+        posts.push(events);
+      },
+    });
+    refreshEventKinds();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  afterEach(() => disposeActions.forEach((dispose) => dispose()));
+
+  it("are posted at once, together with the events already queued", async () => {
+    const batch = [
+      { kind: "fileSaved", value: "/work/a.ts" },
+      { kind: "actionPerformed", value: { action: "test.first", title: "First", source: "menu", shortcut: null } },
+    ];
+    _emitEditorEvent({ type: "docSaved", doc: 1, path: "/work/a.ts" });
+    await executeActionFrom("menu", "test.first");
+    expect(posts).toEqual([batch]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(posts).toEqual([batch]);
+  });
+
+  it("are posted one by one in the order they ran", async () => {
+    const batches = [
+      [{ kind: "actionPerformed", value: { action: "test.first", title: "First", source: "menu", shortcut: null } }],
+      [{ kind: "actionPerformed", value: { action: "test.second", title: "Second", source: "menu", shortcut: null } }],
+    ];
+    await executeActionFrom("menu", "test.first");
+    await executeActionFrom("menu", "test.second");
+    expect(posts).toEqual(batches);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(posts).toEqual(batches);
+  });
+});
+
+it("reports the window's focus at once, for a new subscriber too", async () => {
+  setPluginsBackend({
+    ...createMemoryPluginsBackend(),
+    eventKinds: async () => ["window-focused"],
+    postEvents: async (events) => {
+      received.push(...events);
+    },
+  });
+  const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  refreshEventKinds();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(received).toEqual([]);
+  window.dispatchEvent(new Event("focus"));
+  expect(received).toEqual([{ kind: "windowFocused" }]);
+  hasFocus.mockReturnValue(true);
+  refreshEventKinds();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(received).toEqual([{ kind: "windowFocused" }, { kind: "windowFocused" }]);
+  hasFocus.mockRestore();
+});
+
+describe("problems-changed-paths events", () => {
+  async function withKinds(kinds: EventKind[]) {
+    received = [];
+    setPluginsBackend({
+      ...createMemoryPluginsBackend(),
+      eventKinds: async () => kinds,
+      postEvents: async (events) => {
+        received.push(...events);
+      },
+    });
+    refreshEventKinds();
+    await vi.advanceTimersByTimeAsync(0);
+  }
+
+  it("coalesces local and backend diagnostic changes into one deduplicated paths event", async () => {
+    await withKinds(["problems-changed-paths"]);
+    publishLocalDiagnostics("/work/a.ts", "spelling", []);
+    publishLocalDiagnostics("/work/a.ts", "spelling", []);
+    publishLocalDiagnostics("/work/b.ts", "spelling", []);
+    ipc.emitLocalIdeEvent({ type: "diagnostics", path: "/work/c.ts", source: "rust-analyzer", items: [] });
+    await vi.advanceTimersByTimeAsync(499);
+    expect(received).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(received).toEqual([
+      { kind: "problemsChangedPaths", value: { paths: ["/work/a.ts", "/work/b.ts", "/work/c.ts"], full: false } },
+    ]);
+    // A later batch starts fresh: the paths of the previous flush are not repeated.
+    publishLocalDiagnostics("/work/d.ts", "spelling", []);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(received.at(-1)).toEqual({
+      kind: "problemsChangedPaths",
+      value: { paths: ["/work/d.ts"], full: false },
+    });
+  });
+
+  it("promotes more than 256 paths and pathless changes to a full refresh", async () => {
+    await withKinds(["problems-changed-paths"]);
+    for (let i = 0; i < 256; i++) publishLocalDiagnostics(`/work/f${i}.ts`, "spelling", []);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(received.at(-1)).toMatchObject({ kind: "problemsChangedPaths", value: { full: false } });
+    expect((received.at(-1) as { value: { paths: string[] } }).value.paths).toHaveLength(256);
+
+    received = [];
+    for (let i = 0; i < 257; i++) publishLocalDiagnostics(`/work/g${i}.ts`, "spelling", []);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(received).toEqual([{ kind: "problemsChangedPaths", value: { paths: [], full: true } }]);
+
+    received = [];
+    ipc.emitLocalIdeEvent({ type: "diagnostics", path: "", source: "rust-analyzer", items: [] });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(received).toEqual([{ kind: "problemsChangedPaths", value: { paths: [], full: true } }]);
+  });
+
+  it("keeps posting the legacy event alongside paths when a plugin wants both", async () => {
+    await withKinds(["problems-changed", "problems-changed-paths"]);
+    publishLocalDiagnostics("/work/a.ts", "spelling", []);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(received).toEqual([
+      { kind: "problemsChanged" },
+      { kind: "problemsChangedPaths", value: { paths: ["/work/a.ts"], full: false } },
+    ]);
   });
 });
 

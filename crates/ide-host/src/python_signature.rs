@@ -70,8 +70,8 @@ pub(crate) struct Context {
 
 fn context(host: &Host, window: &str, doc: DocId, pos: Pos) -> IdeResult<(std::sync::Arc<crate::Project>, Context)> {
     let project = host.project(window)?;
-    project.require_trust()?;
     let snap = project.documents.snapshot(doc)?;
+    project.require_file_trust(&snap.path)?;
     if snap.language.as_str() != "python" {
         return Err(IdeError::invalid("Change Signature of a Python function needs a Python file"));
     }

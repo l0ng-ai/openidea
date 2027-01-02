@@ -53,6 +53,24 @@ describe("GitHub clone source", () => {
     expect(matchRepos(repos, "olib").map((r) => r.repo.nameWithOwner)).toEqual(["org/lib"]);
   });
 
+  it("reports the displayed login independently of the repository owner", async () => {
+    ghAccountRepos.mockResolvedValue({ status: "ok", data: { kind: "ready", login: "collaborator", repos } });
+    const onAccountChange = vi.fn();
+    const { unmount } = render(
+      <GitHubCloneSource
+        url=""
+        onUrl={() => {}}
+        onClone={() => {}}
+        onAccountChange={onAccountChange}
+        disabled={false}
+      />,
+    );
+    await screen.findByText("collaborator");
+    expect(onAccountChange).toHaveBeenLastCalledWith("collaborator");
+    unmount();
+    expect(onAccountChange).toHaveBeenLastCalledWith(null);
+  });
+
   it("lists the account's repositories; a click picks one, Enter and double-click clone it", async () => {
     ghAccountRepos.mockResolvedValue({ status: "ok", data: { kind: "ready", login: "me", repos } });
     const onUrl = vi.fn();

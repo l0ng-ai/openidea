@@ -10,7 +10,7 @@ fn host(base: &std::path::Path) -> Arc<Host> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn removed_detections_stay_removed_and_overrides_restore() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     std::fs::write(root.join("package.json"), r#"{"scripts":{"dev":"node app.js","test":"node test.js"}}"#).unwrap();
     let host = host(&root.join("app"));
     host.trust.decide(&root, true, false).unwrap();
@@ -48,7 +48,7 @@ async fn removed_detections_stay_removed_and_overrides_restore() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn gradle_defaults_are_not_saved_as_explicit_run_choices() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     std::fs::write(root.join("build.gradle"), "plugins { id 'java' }").unwrap();
     let host = host(&root.join("app"));
     host.trust.decide(&root, true, false).unwrap();
@@ -75,7 +75,7 @@ async fn gradle_defaults_are_not_saved_as_explicit_run_choices() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn maven_defaults_are_resolved_at_launch_and_explicit_choices_survive_reload() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     std::fs::write(root.join("pom.xml"), "<project/>").unwrap();
     let home = root.join("maven");
     std::fs::create_dir_all(home.join("bin")).unwrap();
@@ -115,7 +115,7 @@ async fn maven_defaults_are_resolved_at_launch_and_explicit_choices_survive_relo
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn workspace_cmake_before_launch_tasks_resolve_in_the_member() {
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     let member = root.join("native");
     std::fs::create_dir(&member).unwrap();
     std::fs::write(member.join("CMakeLists.txt"), "project(demo)").unwrap();

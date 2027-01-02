@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { registerActions } from "@/platform/actions";
+import { setContext } from "@/platform/context";
 import { registerBuildToolLaunch } from "@/platform/buildModel";
 import { commands, type BuildTool, type RunConfig } from "@/platform/ipc";
 import { runBeforeLaunch } from "./beforeLaunch";
@@ -139,4 +141,17 @@ describe("Tomcat artifact build", () => {
     await tomcatType.prepareLaunch!(tomcat);
     expect(build).toHaveBeenCalledTimes(1);
   });
+});
+
+it("builds the project an Unreal Engine configuration opens, and a failed build stops the launch", async () => {
+  const run = vi.fn((_arg: unknown) => setContext("build.lastStatus", "failed"));
+  const dispose = registerActions([{ id: "build.buildModule", title: "Build Module", run: ({ arg }) => run(arg) }]);
+  try {
+    const game = { ...config, kind: "unreal", args: ["/p/Game.uproject", "-game"] };
+    const ok = await runBeforeLaunch({ ...game, beforeLaunch: [{ kind: "unrealBuild" }] }, [game.id], false);
+    expect(run).toHaveBeenCalledWith({ target: "/p/Game.uproject", activate: false, wait: true });
+    expect(ok).toBe(false);
+  } finally {
+    dispose();
+  }
 });

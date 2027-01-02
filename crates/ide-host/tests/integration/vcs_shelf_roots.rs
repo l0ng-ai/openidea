@@ -25,7 +25,7 @@ async fn open_project(base: &Path, root: &Path, repo_count: usize) -> Host {
 
 async fn check_shelves(layout: &str) {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let project_root = base.join("project");
     let roots = match layout {
         "same" => vec![project_root.clone()],
@@ -191,7 +191,7 @@ async fn shelf_in_project_below_repository() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn automatic_shelf_batch_restores_repositories_independently() {
     let temp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(temp.path()).unwrap();
+    let base = ide_core::canonicalize(temp.path()).unwrap();
     let project_root = base.join("project");
     let clean = project_root.join("repo A");
     let paused = project_root.join("repo B");

@@ -83,11 +83,17 @@ pub enum Stream {
 pub struct CliTool {
     name: &'static str,
     decoding: Decoding,
+    max_output: u64,
 }
 
 impl CliTool {
     pub const fn new(name: &'static str, decoding: Decoding) -> Self {
-        Self { name, decoding }
+        Self { name, decoding, max_output: u64::MAX }
+    }
+
+    /// Makes [`run`](Self::run) close a pipe after this many bytes, for a program that may not be the tool.
+    pub const fn max_output(self, max_output: u64) -> Self {
+        Self { max_output, ..self }
     }
 
     fn spawn(self, cmd: &mut Command) -> IdeResult<Child> {
@@ -138,8 +144,8 @@ impl CliTool {
             _ => {}
         }
         let decoding = self.decoding;
-        let out = child.stdout.take().map(read_shared);
-        let err = child.stderr.take().map(read_shared);
+        let out = child.stdout.take().map(|pipe| read_shared(pipe.take(self.max_output)));
+        let err = child.stderr.take().map(|pipe| read_shared(pipe.take(self.max_output)));
         let deadline = Instant::now() + timeout;
         let status = loop {
             if let Some(status) = child.try_wait()? {
@@ -413,6 +419,16 @@ mod tests {
     impl Drop for KillRecordedPid {
         fn drop(&mut self) {
             kill_recorded_pid(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_program_that_floods_a_pipe_is_cut_off() {
+        for script in ["yes", "yes >&2"] {
+            let tool = TOOL.max_output(1000);
+            let out = finish_within(Duration::from_secs(5), move || tool.run(sh(script), Duration::from_secs(4), None));
+            let out = out.unwrap();
+            assert_eq!((out.success, out.stdout.len() + out.stderr.len()), (false, 1000), "{script}");
         }
     }
 

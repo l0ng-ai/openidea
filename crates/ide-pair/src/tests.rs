@@ -577,6 +577,67 @@ async fn desktop_fs_stream_supports_metadata_streaming_transfers_and_cancellatio
 }
 
 #[tokio::test]
+async fn desktop_fs_list_preserves_sorting_symlinks_and_missing_dir_errors() {
+    use crate::fs::{FsClient, FsErrorKind};
+
+    let host = desktop().await;
+    let ticket = host.listener.ticket(Duration::from_secs(60)).await.0;
+    let laptop = endpoint(vec![]).await;
+    let (conn, _) = connect_desktop(&laptop, ticket.addr, "MacBook", Some(&ticket.code)).await.unwrap();
+    let client = FsClient::connect(conn.clone()).await.unwrap();
+
+    let root = tempfile::tempdir().unwrap();
+    let root_str = root.path().to_string_lossy().replace('\\', "/");
+
+    std::fs::create_dir(root.path().join("zeta-dir")).unwrap();
+    std::fs::create_dir(root.path().join("Alpha-dir")).unwrap();
+    std::fs::write(root.path().join("Beta.txt"), b"bb").unwrap();
+    std::fs::write(root.path().join("alpha.txt"), b"a").unwrap();
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.path().join("zeta-dir"), root.path().join("dir-link")).unwrap();
+        std::os::unix::fs::symlink(root.path().join("alpha.txt"), root.path().join("file-link")).unwrap();
+        std::os::unix::fs::symlink(root.path().join("does-not-exist"), root.path().join("broken-link")).unwrap();
+    }
+
+    let entries = client.list(&root_str).await.unwrap();
+    let summary: Vec<_> = entries.iter().map(|e| (e.name.as_str(), e.is_dir, e.is_symlink)).collect();
+
+    #[cfg(unix)]
+    assert_eq!(
+        summary,
+        vec![
+            ("Alpha-dir", true, false),
+            ("dir-link", true, true),
+            ("zeta-dir", true, false),
+            ("alpha.txt", false, false),
+            ("Beta.txt", false, false),
+            ("broken-link", false, true),
+            ("file-link", false, true),
+        ]
+    );
+
+    #[cfg(not(unix))]
+    assert_eq!(
+        summary,
+        vec![
+            ("Alpha-dir", true, false),
+            ("zeta-dir", true, false),
+            ("alpha.txt", false, false),
+            ("Beta.txt", false, false),
+        ]
+    );
+
+    let missing = client.list(&format!("{root_str}/missing-subdir")).await.unwrap_err();
+    assert_eq!(missing.kind, FsErrorKind::NotFound);
+
+    client.close().await;
+    conn.close(0u32.into(), b"bye");
+    host.listener.close().await;
+}
+
+#[tokio::test]
 async fn mobile_peer_cannot_open_fs_stream() {
     use crate::fs::FsClient;
 

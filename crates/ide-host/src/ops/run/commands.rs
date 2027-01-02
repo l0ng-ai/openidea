@@ -85,7 +85,8 @@ pub async fn run_application_build(
     }
     let project = host.project(window)?;
     tokio::task::spawn_blocking(move || {
-        let model = crate::ops::build::load(&project.root, &project.build_cache_dir(), &project.settings.effective());
+        let scope = crate::ops::build::workspace::window_scope(&project);
+        let model = crate::ops::build::with_maven_sync_options(crate::ops::build::load(&scope), &scope.cache);
         let plan = ide_build::application_update::plan(
             &project.root,
             &model,
@@ -313,6 +314,7 @@ fn build_project_war(
             jdk,
             language_level: &settings.languages.java.language_level,
             javac_heap_mb: settings.build.javac_heap_mb,
+            javac_vm_options: &ide_run::import::split_args(&settings.build.javac_vm_options),
             cache,
             jar: &jar,
             service,
@@ -382,7 +384,7 @@ pub async fn run_tomcat_artifacts(host: &Host, window: &str) -> IdeResult<Vec<id
     let project = host.project(window)?;
     tokio::task::spawn_blocking(move || {
         let settings = project.settings.effective();
-        let model = crate::ops::build::load(&project.root, &project.build_cache_dir(), &settings);
+        let model = crate::ops::build::load(&crate::ops::build::workspace::window_scope(&project));
         let mut artifacts = ide_build::web::artifacts(&project.root, &model);
         // Without a build tool, the Project Structure's WAR artifacts are built by the IDE.
         if model.maven.is_none() && model.gradle.is_empty() {
@@ -431,7 +433,8 @@ async fn run_tomcat_build_inner(
             let _ = on_event.send(event);
         };
         let settings = project.settings.effective();
-        let model = crate::ops::build::load(&project.root, &project.build_cache_dir(), &settings);
+        let scope = crate::ops::build::workspace::window_scope(&project);
+        let model = crate::ops::build::with_maven_sync_options(crate::ops::build::load(&scope), &scope.cache);
         let mut artifacts = ide_build::web::artifacts(&project.root, &model);
         if model.maven.is_none() && model.gradle.is_empty() {
             let detected = project.detected_roots.read().clone();
@@ -467,7 +470,7 @@ async fn run_tomcat_build_inner(
             return Ok(None);
         }
         // "Build before launch" is skipped when the built WAR is already newer than
-        // the sources of every module in the build.
+        // the sources of every module in the build and Maven's options (its profiles) are the same.
         let modules: Vec<std::path::PathBuf> = model
             .maven
             .iter()
@@ -475,7 +478,10 @@ async fn run_tomcat_build_inner(
             .chain(model.gradle.iter().flat_map(|g| g.projects.iter().map(|p| p.dir.as_str())))
             .map(std::path::PathBuf::from)
             .collect();
-        if !force_full && ide_run::tomcat::artifact_is_current(&project.root, &base, &config, &modules) {
+        if !force_full
+            && ide_build::web::built_with_current_options(&model, &id, &base)
+            && ide_run::tomcat::artifact_is_current(&project.root, &base, &config, &modules)
+        {
             return Ok(None);
         }
         let mut plan = ide_build::web::build(&project.root, &model, &id, &base)?;
@@ -529,43 +535,179 @@ pub async fn run_tomcat_sync(
     module: std::path::PathBuf,
     class_paths: Vec<String>,
     resources_only: bool,
-) -> IdeResult<bool> {
+) -> IdeResult<ide_run::tomcat::TomcatSyncResult> {
     // Updates a running Tomcat artifact deployment from the module's compiled output and web
-    // resources (`ide_run::tomcat::sync_outputs`). `false`: rebuild the WAR instead.
+    // resources (`ide_run::tomcat::sync_outputs`). `synced: false`: rebuild the WAR instead.
     host.require_trust(window)?;
     let project = host.project(window)?;
     if !host.processes.list().iter().any(|r| r.running && r.config_id == config.id) {
         return Err(IdeError::invalid("Start this Tomcat configuration before updating it"));
     }
     if config.extras.params.get("deployment").is_some_and(|v| v != "artifact") {
-        return Ok(false);
+        return Ok(Default::default());
     }
     tokio::task::spawn_blocking(move || {
-        let module = dunce::canonicalize(project.root.join(module))?;
+        let module = ide_core::canonicalize(project.root.join(module))?;
         let class_paths: Vec<_> =
-            class_paths.iter().filter_map(|p| dunce::canonicalize(project.root.join(p)).ok()).collect();
-        let cached_output = if let Ok(cache) = dunce::canonicalize(project.build_cache_dir())
-            && class_paths.iter().any(|p| p.starts_with(&cache))
-        {
-            let scope = crate::ops::build::workspace::scope_for(&project, &module)?;
-            let model = crate::ops::build::load_synced(&scope.root, &scope.cache, &scope.settings);
-            ide_build::jbuild::recorded_main_output(&scope.root, &scope.cache, &model, &module)
-                .and_then(|dir| dunce::canonicalize(dir).ok())
-                .filter(|dir| class_paths.contains(dir))
-        } else {
-            None
-        };
+            class_paths.iter().filter_map(|p| ide_core::canonicalize(project.root.join(p)).ok()).collect();
         let base = ide_run::tomcat::effective_base_dir(&project.root, &project.cache_dir, &config)?;
+        let state = ide_run::tomcat::state_dir(&base, &config);
+        // The build model maps each dependency module's output to the archive packaging it.
+        let (cached_output, lib_modules) = match crate::ops::build::workspace::scope_for(&project, &module) {
+            Ok(scope) => {
+                let model = crate::ops::build::load_synced(&scope);
+                let cached = ide_build::jbuild::recorded_main_output(&scope.root, &scope.cache, &model, &module)
+                    .and_then(|dir| ide_core::canonicalize(dir).ok())
+                    .filter(|dir| class_paths.contains(dir));
+                let libs = tomcat_lib_modules(
+                    &scope.root,
+                    &scope.cache,
+                    &model,
+                    &class_paths,
+                    &module,
+                    cached.as_deref(),
+                    &state,
+                );
+                (cached, libs)
+            }
+            Err(_) => (None, Vec::new()),
+        };
         ide_run::tomcat::sync_outputs(
-            &ide_run::tomcat::state_dir(&base, &config),
+            &state,
             &module,
             &class_paths,
             cached_output.as_deref(),
             resources_only,
+            &lib_modules,
         )
     })
     .await
     .map_err(|e| IdeError::internal(e.to_string()))?
+}
+
+/// Maps dependency modules' class output directories to the archives that package them in the
+/// exploded deployment under `state` (`WEB-INF/lib/<name>.jar`). A directory the build model
+/// cannot attribute to an archive is left out: `sync_outputs` then rebuilds the WAR for it.
+fn tomcat_lib_modules(
+    root: &std::path::Path,
+    cache: &std::path::Path,
+    model: &ide_build::BuildModel,
+    class_paths: &[std::path::PathBuf],
+    module: &std::path::Path,
+    own_output: Option<&std::path::Path>,
+    state: &std::path::Path,
+) -> Vec<ide_run::tomcat::LibModule> {
+    let lib = state.join("deployment/WEB-INF/lib");
+    let is_own = |p: &std::path::Path| own_output.map_or_else(|| p.starts_with(module), |out| p == out);
+    let dirs: Vec<&std::path::PathBuf> = class_paths.iter().filter(|p| p.is_dir() && !is_own(p)).collect();
+    if dirs.is_empty() {
+        return Vec::new();
+    }
+    // Maven modules name their archive `<artifactId>-<version>.jar` by default; match the
+    // project's recorded output directory (or Maven's `target/classes`) to that name.
+    let maven_outputs: Vec<(std::path::PathBuf, String, String)> = model
+        .maven
+        .iter()
+        .flat_map(|m| m.projects.iter())
+        .filter_map(|p| {
+            let dir = root.join(&p.dir);
+            let recorded = ide_build::jbuild::recorded_main_output(root, cache, model, &dir)
+                .and_then(|out| ide_core::canonicalize(out).ok());
+            let default = ide_core::canonicalize(dir.join("target/classes")).ok();
+            let output = recorded.or(default)?;
+            Some((output, p.artifact_id.clone(), p.version.clone()))
+        })
+        .collect();
+    let mut mapped = Vec::new();
+    for dir in dirs {
+        let named = maven_outputs.iter().find(|(output, ..)| output == dir).and_then(|(_, artifact_id, version)| {
+            let exact = format!("{artifact_id}-{version}.jar");
+            lib.join(&exact).is_file().then_some(exact).or_else(|| unique_artifact_jar(&lib, artifact_id))
+        });
+        let jar = named.or_else(|| matching_lib_jar(&lib, dir));
+        if let Some(jar) = jar {
+            mapped.push(ide_run::tomcat::LibModule {
+                output: dir.clone(),
+                jar: std::path::PathBuf::from("WEB-INF/lib").join(jar),
+            });
+        }
+    }
+    mapped
+}
+
+/// The only jar in `lib` named `<artifactId>.jar` or `<artifactId>-<some version>.jar`: matches a module whose
+/// archive has another version, classifier or final name than the build model reports.
+fn unique_artifact_jar(lib: &std::path::Path, artifact_id: &str) -> Option<String> {
+    let prefix = format!("{artifact_id}-");
+    let bare = format!("{artifact_id}.jar");
+    let mut found = None;
+    for entry in std::fs::read_dir(lib).ok()?.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        // `core` is not the module of `core-utils-1.0.jar`.
+        let versioned = name.strip_prefix(&prefix).is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+        if name.ends_with(".jar") && (name == bare || versioned) {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(name);
+        }
+    }
+    found
+}
+
+/// The jar in `lib` whose entries include most files of the output directory `dir` (classes and
+/// resources, since a module can package only resources), when exactly one archive matches best
+/// (for a module whose archive name isn't `<artifactId>-<version>`).
+fn matching_lib_jar(lib: &std::path::Path, dir: &std::path::Path) -> Option<String> {
+    let mut files = Vec::new();
+    collect_output_files(dir, dir, &mut files);
+    if files.is_empty() {
+        return None;
+    }
+    let mut best: Option<(String, usize)> = None;
+    let mut tie = false;
+    for entry in std::fs::read_dir(lib).ok()?.flatten() {
+        let path = entry.path();
+        if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("jar")) {
+            continue;
+        }
+        let Ok(file) = std::fs::File::open(&path) else { continue };
+        let Ok(mut archive) = zip::ZipArchive::new(std::io::BufReader::new(file)) else { continue };
+        let hits = files.iter().filter(|rel| archive.by_name(rel).is_ok()).count();
+        // A few shared files don't make a library the module's archive.
+        if hits * 2 <= files.len() {
+            continue;
+        }
+        let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+        if best.as_ref().is_some_and(|(_, n)| *n == hits) {
+            tie = true;
+        }
+        if best.as_ref().is_none_or(|(_, n)| hits > *n) {
+            best = Some((name, hits));
+            tie = false;
+        }
+    }
+    if tie { None } else { best.map(|(name, _)| name) }
+}
+
+/// Files below `dir`, as `/`-separated paths relative to `root`.
+fn collect_output_files(root: &std::path::Path, dir: &std::path::Path, files: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_dir() {
+            collect_output_files(root, &path, files);
+        } else if kind.is_file()
+            && let Ok(rel) = path.strip_prefix(root)
+        {
+            files.push(rel.to_string_lossy().replace('\\', "/"));
+        }
+    }
 }
 
 #[command(trust = trusted)]
@@ -679,7 +821,7 @@ mod tests {
         }
 
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let main = base.join("main");
         let other = base.join("other");
         let host = Arc::new(Host::new(crate::HostConfig::for_test(&base)));
@@ -768,7 +910,7 @@ mod tests {
     #[test]
     fn project_structure_war_and_exploded_artifacts_survive_tomcat_prepare() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join("EJSH");
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("EJSH");
         let cache = root.parent().unwrap().join("cache");
         let tomcat_home = root.parent().unwrap().join("tomcat-home");
         fake_tomcat(&tomcat_home);
@@ -858,7 +1000,7 @@ mod tests {
     #[test]
     fn build_project_war_streams_build_events_and_honors_cancellation() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join("EJSH");
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("EJSH");
         let cache = root.parent().unwrap().join("cache");
         std::fs::create_dir_all(root.join("WebRoot/WEB-INF")).unwrap();
         std::fs::write(root.join("WebRoot/WEB-INF/web.xml"), "<web-app/>").unwrap();
@@ -919,5 +1061,126 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.kind, ide_core::error::ErrorKind::Cancelled);
+    }
+
+    #[test]
+    fn tomcat_lib_modules_map_dependency_outputs_to_their_archives() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(temp.path()).unwrap();
+        let cache = root.join("cache");
+        let state = root.join("state");
+        let lib = state.join("deployment/WEB-INF/lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        let write = |rel: &str, text: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            "pom.xml",
+            "<project><modelVersion>4.0.0</modelVersion><groupId>t</groupId><artifactId>p</artifactId><version>1.0</version><packaging>pom</packaging><modules><module>common</module><module>web</module></modules></project>",
+        );
+        write(
+            "common/pom.xml",
+            "<project><modelVersion>4.0.0</modelVersion><parent><groupId>t</groupId><artifactId>p</artifactId><version>1.0</version></parent><artifactId>common</artifactId></project>",
+        );
+        write(
+            "web/pom.xml",
+            "<project><modelVersion>4.0.0</modelVersion><parent><groupId>t</groupId><artifactId>p</artifactId><version>1.0</version></parent><artifactId>web</artifactId><packaging>war</packaging></project>",
+        );
+        write("common/target/classes/demo/Core.class", "core");
+        write("web/target/classes/demo/App.class", "app");
+        let write_jar = |name: &str, entries: &[&str]| {
+            let mut w = zip::ZipWriter::new(std::fs::File::create(lib.join(name)).unwrap());
+            for entry in entries {
+                w.start_file(*entry, zip::write::SimpleFileOptions::default()).unwrap();
+                std::io::Write::write_all(&mut w, b"old").unwrap();
+            }
+            w.finish().unwrap();
+        };
+        write_jar("common-1.0.jar", &["demo/Core.class"]);
+        let model = ide_build::load(&root, &cache, None);
+        let common = ide_core::canonicalize(root.join("common/target/classes")).unwrap();
+        let web = ide_core::canonicalize(root.join("web/target/classes")).unwrap();
+        let module = ide_core::canonicalize(root.join("web")).unwrap();
+        let paths = [common.clone(), web.clone()];
+        let mapped = tomcat_lib_modules(&root, &cache, &model, &paths, &module, None, &state);
+        assert_eq!(
+            mapped,
+            [ide_run::tomcat::LibModule { output: common.clone(), jar: "WEB-INF/lib/common-1.0.jar".into() }]
+        );
+
+        // A module whose archive isn't named after its Maven coordinates matches by content.
+        std::fs::remove_file(lib.join("common-1.0.jar")).unwrap();
+        write_jar("custom.jar", &["demo/Core.class"]);
+        let mapped = tomcat_lib_modules(&root, &cache, &model, &paths, &module, None, &state);
+        assert_eq!(mapped[0].jar, std::path::PathBuf::from("WEB-INF/lib/custom.jar"));
+
+        // Two archives carrying the module's classes: ambiguous, left to the WAR rebuild.
+        write_jar("copy.jar", &["demo/Core.class"]);
+        assert!(tomcat_lib_modules(&root, &cache, &model, &paths, &module, None, &state).is_empty());
+    }
+
+    #[test]
+    fn tomcat_lib_modules_map_resource_only_outputs_to_their_archives() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(temp.path()).unwrap();
+        let cache = root.join("cache");
+        let state = root.join("state");
+        let lib = state.join("deployment/WEB-INF/lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        let write = |rel: &str, text: &str| {
+            let path = root.join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        write(
+            "pom.xml",
+            "<project><modelVersion>4.0.0</modelVersion><groupId>t</groupId><artifactId>p</artifactId><version>1.0</version><packaging>pom</packaging><modules><module>assets</module><module>web</module></modules></project>",
+        );
+        write(
+            "assets/pom.xml",
+            "<project><modelVersion>4.0.0</modelVersion><parent><groupId>t</groupId><artifactId>p</artifactId><version>1.0</version></parent><artifactId>assets</artifactId></project>",
+        );
+        write(
+            "web/pom.xml",
+            "<project><modelVersion>4.0.0</modelVersion><parent><groupId>t</groupId><artifactId>p</artifactId><version>1.0</version></parent><artifactId>web</artifactId><packaging>war</packaging></project>",
+        );
+        write("assets/target/classes/static/app.js", "console.log(1)");
+        write("assets/target/classes/messages.properties", "a=b");
+        write("web/target/classes/demo/App.class", "app");
+        let write_jar = |name: &str, entries: &[&str]| {
+            let mut w = zip::ZipWriter::new(std::fs::File::create(lib.join(name)).unwrap());
+            for entry in entries {
+                w.start_file(*entry, zip::write::SimpleFileOptions::default()).unwrap();
+                std::io::Write::write_all(&mut w, b"old").unwrap();
+            }
+            w.finish().unwrap();
+        };
+        let model = ide_build::load(&root, &cache, None);
+        let assets = ide_core::canonicalize(root.join("assets/target/classes")).unwrap();
+        let web = ide_core::canonicalize(root.join("web/target/classes")).unwrap();
+        let module = ide_core::canonicalize(root.join("web")).unwrap();
+        let paths = [assets.clone(), web.clone()];
+        // A resource-only module has no classes: its resource entries identify its archive.
+        write_jar("custom-assets.jar", &["static/app.js", "messages.properties"]);
+        let mapped = tomcat_lib_modules(&root, &cache, &model, &paths, &module, None, &state);
+        assert_eq!(
+            mapped,
+            [ide_run::tomcat::LibModule { output: assets.clone(), jar: "WEB-INF/lib/custom-assets.jar".into() }]
+        );
+        // Two archives carrying the same resources: ambiguous, left to the WAR rebuild.
+        write_jar("copy.jar", &["static/app.js", "messages.properties"]);
+        assert!(tomcat_lib_modules(&root, &cache, &model, &paths, &module, None, &state).is_empty());
+        // A unique `<artifactId>-*.jar` matches even when the model's version differs.
+        std::fs::remove_file(lib.join("custom-assets.jar")).unwrap();
+        std::fs::remove_file(lib.join("copy.jar")).unwrap();
+        write_jar("assets-2.0.jar", &["static/app.js", "messages.properties"]);
+        let mapped = tomcat_lib_modules(&root, &cache, &model, &paths, &module, None, &state);
+        assert_eq!(mapped[0].jar, std::path::PathBuf::from("WEB-INF/lib/assets-2.0.jar"));
+        // Another library whose name only starts with the artifact's.
+        std::fs::remove_file(lib.join("assets-2.0.jar")).unwrap();
+        write_jar("assets-pipeline-3.1.jar", &["other.txt"]);
+        assert!(tomcat_lib_modules(&root, &cache, &model, &paths, &module, None, &state).is_empty());
     }
 }

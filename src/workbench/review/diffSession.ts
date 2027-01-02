@@ -10,13 +10,17 @@ export const DIFF_REVIEW_KIND = "review.diff";
 // a snapshot until the last tab closes.
 const sessions = new Map<string, DiffReviewSession>();
 
+// The host hands out a session again when a plugin reopens the same review diff: its tabs
+// show the new snapshot and keep their drafts.
 export function registerDiffReview(
   session: string,
   initial: DiffReview,
   send: (action: DiffReviewAction) => Promise<DiffReview>,
   close: () => Promise<void>,
 ) {
-  sessions.set(session, new DiffReviewSession(session, initial, send, close));
+  const open = sessions.get(session);
+  if (open) open.update(initial);
+  else sessions.set(session, new DiffReviewSession(session, initial, send, close));
   return { kind: DIFF_REVIEW_KIND, session };
 }
 
@@ -135,6 +139,10 @@ export class DiffReviewSession {
     this.checkActive();
     const next = await this.send(action);
     this.checkActive();
+    this.update(next);
+  }
+
+  update(next: DiffReview) {
     this.snapshot = next;
     const live = new Set(next.threads.map((thread) => thread.id));
     for (const id of this.replies.keys()) if (!live.has(id) && !this.hasReply(id)) this.replies.delete(id);

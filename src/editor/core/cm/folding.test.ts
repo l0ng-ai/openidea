@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { EditorSelection, EditorState, StateEffect } from "@codemirror/state";
+import { EditorSelection, EditorState, StateEffect, StateField } from "@codemirror/state";
 import {
   codeFolding,
   foldEffect,
@@ -9,7 +9,7 @@ import {
   syntaxTree,
   unfoldEffect,
 } from "@codemirror/language";
-import { EditorView } from "@codemirror/view";
+import { Decoration, EditorView, type DecorationSet } from "@codemirror/view";
 import { javascript } from "@codemirror/lang-javascript";
 import {
   backendFoldingChanged,
@@ -33,6 +33,7 @@ import {
 } from "./folding";
 import { findLanguageDescription, loadSupport } from "./languages";
 import { gherkinSupport } from "./gherkin";
+import { previewHighlights } from "./renderLineContent";
 
 /** Folds `{ … }` blocks whose header line ends with `{`. */
 const braces = foldService.of((state, from, to) => {
@@ -131,6 +132,71 @@ describe("bottom fold arrows", () => {
     }
   });
 
+  it("finds the offscreen header of a backend fold after an edit above moved it", () => {
+    const doc = ["// a long line above the import run", "import a;", "import b;", "import c;", "run();"].join("\n");
+    const view = new EditorView({ doc, extensions: [foldingExtension(true, "always")] });
+    const end = () => view.state.doc.line(4);
+    vi.spyOn(view, "viewport", "get").mockImplementation(() => ({ from: end().from, to: end().to }));
+    vi.spyOn(view, "visibleRanges", "get").mockImplementation(() => [view.viewport]);
+    vi.spyOn(view, "viewportLineBlocks", "get").mockImplementation(() => [view.lineBlockAt(end().from)]);
+    const bottom = () => view.dom.querySelector<HTMLButtonElement>(".cm-openidea-foldBottom");
+    try {
+      view.dispatch({ effects: setBackendFolds.of([{ start_line: 1, end_line: 3, kind: "imports" }]) });
+      expect(bottom()).not.toBeNull();
+      view.dispatch({ changes: { from: 3, to: 30 } });
+      expect(bottom()).not.toBeNull();
+      bottom()!.click();
+      const fold = foldedRanges(view.state).iter();
+      expect([fold.from, fold.to]).toEqual([view.state.doc.line(2).to, end().to]);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("keeps a fold's arrows when an edit above only moves it, and they fold where it is now", () => {
+    const view = new EditorView({ doc: text, extensions: [braces, foldingExtension()], parent: document.body });
+    const opens = () => [...view.dom.querySelectorAll<HTMLButtonElement>(".cm-foldGutter .cm-openidea-foldOpen")];
+    const bottoms = () => [...view.dom.querySelectorAll<HTMLButtonElement>(".cm-foldGutter .cm-openidea-foldBottom")];
+    try {
+      const firstOpens = opens();
+      const firstBottoms = bottoms();
+      expect(firstOpens).toHaveLength(2);
+      expect(firstBottoms).toHaveLength(2);
+      // A keystroke above both folds: each moves one character to the right.
+      view.dispatch({ changes: { from: 0, insert: " " } });
+      expect(opens().length).toBe(2);
+      expect(bottoms().length).toBe(2);
+      for (const [i, arrow] of opens().entries()) expect(arrow).toBe(firstOpens[i]);
+      for (const [i, arrow] of bottoms().entries()) expect(arrow).toBe(firstBottoms[i]);
+      // The kept arrow still folds its own range, where that is now.
+      opens()[0]!.click();
+      const fold = foldedRanges(view.state).iter();
+      expect([fold.from, fold.to]).toEqual([view.state.doc.line(1).to, text.lastIndexOf("}") + 1]);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("drops the arrows of a fold an edit removes; the ones left fold where they are", () => {
+    const view = new EditorView({ doc: text, extensions: [braces, foldingExtension()], parent: document.body });
+    const opens = () => [...view.dom.querySelectorAll<HTMLButtonElement>(".cm-foldGutter .cm-openidea-foldOpen")];
+    const bottoms = () => [...view.dom.querySelectorAll<HTMLButtonElement>(".cm-foldGutter .cm-openidea-foldBottom")];
+    try {
+      expect(opens()).toHaveLength(2);
+      // The outer block's header no longer ends with `{`; only the inner block can fold.
+      view.dispatch({ changes: { from: 7, to: 8, insert: " " } });
+      expect(opens()).toHaveLength(1);
+      expect(bottoms()).toHaveLength(1);
+      const inner = view.state.doc.line(2);
+      const expected = foldable(view.state, inner.from, inner.to)!;
+      opens()[0]!.click();
+      const fold = foldedRanges(view.state).iter();
+      expect([fold.from, fold.to]).toEqual([expected.from, expected.to]);
+    } finally {
+      view.destroy();
+    }
+  });
+
   it("omits the bottom arrow for a single-line custom range", () => {
     const single = foldService.of(() => ({ from: 2, to: 6 }));
     const view = new EditorView({ doc: "a(test)", extensions: [single, foldingExtension()] });
@@ -216,7 +282,12 @@ describe("foldsFromRanges", () => {
     });
     const ranges = [{ start_line: 0, end_line: 4, kind: "imports" as const }];
     const [f] = foldsFromRanges(s, ranges);
-    expect(f).toEqual({ from: "import ".length, to: s.doc.line(5).to, kind: "imports" });
+    expect(f).toEqual({
+      from: "import ".length,
+      to: s.doc.line(5).to,
+      kind: "imports",
+      endLine: 5,
+    });
     const state = s.update({ effects: setBackendFolds.of(ranges) }).state;
     expect(foldable(state, state.doc.line(1).from, state.doc.line(1).to)).toEqual({ from: f!.from, to: f!.to });
     const view = new EditorView({ state, parent: document.createElement("div") });
@@ -304,6 +375,74 @@ describe("foldsFromRanges", () => {
     }
   });
 
+  it("paints a semantic mark inside a compact fold's statement", async () => {
+    const support = await loadSupport(findLanguageDescription("Go", "/p/main.go")!);
+    const doc = ["package main", "func example(err error) {", "  if err != nil {", "    return err", "  }", "}"].join(
+      "\n",
+    );
+    const at = doc.indexOf("return err") + "return ".length;
+    const marks = Decoration.set([Decoration.mark({ class: "tok-param" }).range(at, at + "err".length)]);
+    const view = new EditorView({
+      doc,
+      extensions: [support!, previewHighlights.of(() => marks), foldingExtension(true)],
+      parent: document.body,
+    });
+    try {
+      view.dispatch({ effects: setBackendFolds.of([{ start_line: 2, end_line: 3, kind: "compact" }]) });
+      const [fold] = view.state.field(backendFolds);
+      view.dispatch({ effects: foldEffect.of(fold!) });
+      const chip = view.dom.querySelector<HTMLElement>(".cm-foldCompact")!;
+      expect(chip.textContent).toBe(" return err");
+      const mark = chip.querySelector(".tok-param")!;
+      expect(mark.textContent).toBe("err");
+      // As in the editor: the semantic mark inside the statement's syntax span.
+      expect(mark.parentElement).not.toBe(chip);
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it("repaints a compact chip when semantic marks arrive after the fold", async () => {
+    const support = await loadSupport(findLanguageDescription("Go", "/p/main.go")!);
+    const doc = ["package main", "func example(err error) {", "  if err != nil {", "    return err", "  }", "}"].join(
+      "\n",
+    );
+    const at = doc.indexOf("return err") + "return ".length;
+    const marks = Decoration.set([Decoration.mark({ class: "tok-param" }).range(at, at + "err".length)]);
+    const setMarks = StateEffect.define<DecorationSet>();
+    const marksField = StateField.define<DecorationSet>({
+      create: () => Decoration.none,
+      update: (set, tr) => {
+        for (const e of tr.effects) if (e.is(setMarks)) return e.value;
+        return set;
+      },
+    });
+    const view = new EditorView({
+      doc,
+      extensions: [
+        support!,
+        marksField,
+        previewHighlights.of((state) => state.field(marksField)),
+        foldingExtension(true),
+      ],
+      parent: document.body,
+    });
+    try {
+      view.dispatch({ effects: setBackendFolds.of([{ start_line: 2, end_line: 3, kind: "compact" }]) });
+      const [fold] = view.state.field(backendFolds);
+      view.dispatch({ effects: foldEffect.of(fold!) });
+      const chip = view.dom.querySelector<HTMLElement>(".cm-foldCompact")!;
+      expect(chip.querySelector(".tok-param")).toBeNull();
+      view.dispatch({ effects: setMarks.of(marks) });
+      // The same chip, so its click handler survives, with the statement repainted.
+      expect(view.dom.querySelector(".cm-foldCompact")).toBe(chip);
+      expect(chip.querySelector(".tok-param")?.textContent).toBe("err");
+      expect(chip.textContent).toBe(" return err");
+    } finally {
+      view.destroy();
+    }
+  });
+
   it("starts an Allman block's fold on its declaration line", () => {
     const s = EditorState.create({ doc: "namespace Demo\n{\n    class A\n    {\n    }\n}\n" });
     const folds = foldsFromRanges(s, [fold(1, 5), fold(3, 4)]);
@@ -331,18 +470,18 @@ describe("foldsFromRanges", () => {
       ].join("\n"),
     });
     expect(foldsFromRanges(s, [{ start_line: 0, end_line: 10, kind: "imports" }])).toEqual([
-      { from: s.doc.line(1).to, to: s.doc.line(11).to, kind: "imports" },
+      { from: s.doc.line(1).to, to: s.doc.line(11).to, kind: "imports", endLine: 11 },
     ]);
   });
 
   it("keeps a bare closing delimiter of an import block visible", () => {
     const go = EditorState.create({ doc: 'package main\n\nimport (\n  "fmt"\n  "os"\n)\n' });
     expect(foldsFromRanges(go, [{ start_line: 2, end_line: 5, kind: "imports" }])).toEqual([
-      { from: go.doc.line(3).to, to: go.doc.line(6).from, kind: "imports" },
+      { from: go.doc.line(3).to, to: go.doc.line(6).from, kind: "imports", endLine: 6 },
     ]);
     const rust = EditorState.create({ doc: "use a::{\n  b,\n  c,\n};\n" });
     expect(foldsFromRanges(rust, [{ start_line: 0, end_line: 3, kind: "imports" }])).toEqual([
-      { from: rust.doc.line(1).to, to: rust.doc.line(4).from, kind: "imports" },
+      { from: rust.doc.line(1).to, to: rust.doc.line(4).from, kind: "imports", endLine: 4 },
     ]);
   });
 
@@ -365,6 +504,19 @@ describe("foldsFromRanges", () => {
   it("keeps a brace line that follows a statement or comment", () => {
     const s = EditorState.create({ doc: "x();\n{\n    y();\n}\n// c\n{\n}\n" });
     expect(foldsFromRanges(s, [fold(1, 3), fold(5, 6)]).map((f) => s.doc.lineAt(f.from).number)).toEqual([2, 6]);
+  });
+
+  it("maps each closing line through edits and newlines", () => {
+    const s = EditorState.create({
+      doc: "a {\n  b\n}\nc {\n  d\n}\n",
+      extensions: [foldingExtension(false)],
+    });
+    const ranges = [fold(0, 2), fold(3, 5)];
+    let state = s.update({ effects: setBackendFolds.of(ranges) }).state;
+    state = state.update({ changes: { from: 0, insert: "x" } }).state;
+    expect(state.field(backendFolds).map((f) => f.endLine)).toEqual([3, 6]);
+    state = state.update({ changes: { from: 0, insert: "// x\n" } }).state;
+    expect(state.field(backendFolds).map((f) => f.endLine)).toEqual([4, 7]);
   });
 });
 
@@ -778,6 +930,29 @@ describe("foldChipWidth", () => {
     view.destroy();
   });
 
+  it("includes kept closing text rendered in flow after the folded chip", () => {
+    const view = editor("function f({\n  x\n}) {\n  console.log(1)\n}\n");
+    const realCreateRange = document.createRange.bind(document);
+    document.createRange = () =>
+      ({
+        selectNodeContents() {},
+        getBoundingClientRect: () => ({ width: 30 }) as DOMRect,
+      }) as unknown as Range;
+    try {
+      // Fold from the end of line 1 to the start of `}` on line 3, keeping `}) {` in flow.
+      view.dispatch({ effects: foldEffect.of({ from: view.state.doc.line(1).to, to: view.state.doc.line(3).from }) });
+      const chip = view.dom.querySelector(".cm-foldPlaceholder")!;
+      chip.getBoundingClientRect = () => ({ width: 18 }) as DOMRect;
+      const anchor = document.createElement("span");
+      chip.before(anchor);
+      expect(view.dom.querySelector(".cm-line")?.textContent).toContain("}) {");
+      expect(foldChipWidth(anchor)).toBe(48);
+    } finally {
+      document.createRange = realCreateRange;
+      view.destroy();
+    }
+  });
+
   it("is zero with no chip on the line, or when the chip precedes the anchor", () => {
     const view = editor("const a = 1\nconst b = 2");
     const other = document.createElement("span");
@@ -792,6 +967,27 @@ describe("foldChipWidth", () => {
     chip.after(anchor);
     expect(foldChipWidth(anchor)).toBe(0);
     view.destroy();
+  });
+
+  it("is zero when the chip precedes the anchor even with kept closing text after the chip", () => {
+    const view = editor("function f({\n  x\n}) {\n  console.log(1)\n}\n");
+    const realCreateRange = document.createRange.bind(document);
+    document.createRange = () =>
+      ({
+        selectNodeContents() {},
+        getBoundingClientRect: () => ({ width: 30 }) as DOMRect,
+      }) as unknown as Range;
+    try {
+      view.dispatch({ effects: foldEffect.of({ from: view.state.doc.line(1).to, to: view.state.doc.line(3).from }) });
+      const chip = view.dom.querySelector(".cm-foldPlaceholder")!;
+      chip.getBoundingClientRect = () => ({ width: 18 }) as DOMRect;
+      const anchor = document.createElement("span");
+      chip.after(anchor);
+      expect(foldChipWidth(anchor)).toBe(0);
+    } finally {
+      document.createRange = realCreateRange;
+      view.destroy();
+    }
   });
 });
 

@@ -1,0 +1,12 @@
+id = "test.input-method-snapshot"
+name = "Current input method fixture"
+version = "0.1.0"
+engines.openidea = "^1.26"
+wasm = "dist/plugin.wasm"
+
+[capabilities]
+optional = ["events.input"]
+
+[[contributes.commands]]
+id = "current"
+title = "Read this window’s current input method"

@@ -150,3 +150,23 @@ export function applyImageZoomWidth(
   img.dataset.naturalWidth = box.dataset.naturalWidth = "";
   return true;
 }
+
+/** The size an SVG gives itself: from its style or attributes, else its `viewBox`, else a browser's 300×150. */
+export function svgIntrinsicSize(svg: SVGSVGElement): { width: number; height: number } {
+  const box = parseViewBoxSize(svg.getAttribute("viewBox"));
+  const w = parseLengthPx(svg.style.width || svg.getAttribute("width"));
+  const h = parseLengthPx(svg.style.height || svg.getAttribute("height"));
+  return {
+    width: Math.max(1, Math.round(w ?? (h && box ? (h * box.w) / box.h : (box?.w ?? 300)))),
+    height: Math.max(1, Math.round(h ?? (w && box ? (w * box.h) / box.w : (box?.h ?? 150)))),
+  };
+}
+
+/** `svg` as an image URL with this layout viewport, so that rasterizing it at that size doesn't stretch it. */
+export function svgAtViewport(svg: SVGSVGElement, { width, height }: { width: number; height: number }): string {
+  svg.setAttribute("width", String(width));
+  svg.setAttribute("height", String(height));
+  svg.style.setProperty("width", width + "px", "important");
+  svg.style.setProperty("height", height + "px", "important");
+  return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(svg));
+}

@@ -32,10 +32,11 @@ use syn::{FnArg, GenericArgument, Ident, ItemFn, Pat, PathArguments, ReturnType,
 /// keep answering clients older than the argument.
 ///
 /// Options:
-/// - `trust = always | outside_restricted | outside_project | trusted` (required): where the command may run;
-///   `always` includes Restricted Mode, `outside_restricted` needs no project or a trusted
-///   one, `outside_project` also allows a window editing loose files, `trusted` needs a trusted
-///   project.
+/// - `trust = always | outside_restricted | outside_project | trusted_file | trusted` (required):
+///   where the command may run; `always` includes Restricted Mode, `outside_restricted` needs no
+///   project or a trusted one, `outside_project` also allows a window editing loose files,
+///   `trusted_file` needs a trusted project or, for loose files, that the file of its `doc` is
+///   trusted, `trusted` needs a trusted project.
 /// - `desktop_body = async | sync | spawn`: the Tauri adapter calls the hand-written fn of the
 ///   same name in `src-tauri` instead of this one, which stays the server's implementation.
 ///   `spawn` runs that sync body off the invoking thread.
@@ -876,10 +877,11 @@ impl Opts {
             Some("always") => Ok(quote!(Always)),
             Some("outside_restricted") => Ok(quote!(OutsideRestricted)),
             Some("outside_project") => Ok(quote!(OutsideProject)),
+            Some("trusted_file") => Ok(quote!(TrustedFile)),
             Some("trusted") => Ok(quote!(Trusted)),
             _ => Err(syn::Error::new(
                 proc_macro2::Span::call_site(),
-                "every command declares its trust class: `trust = always | outside_restricted | outside_project | trusted`",
+                "every command declares its trust class: `trust = always | outside_restricted | outside_project | trusted_file | trusted`",
             )),
         }
     }

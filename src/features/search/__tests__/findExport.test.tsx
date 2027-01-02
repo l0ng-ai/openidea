@@ -17,10 +17,9 @@ vi.mock(import("@/workbench/contributions"), async (importOriginal) => ({
 }));
 
 const { buildFindTree } = await import("../find/findTree");
-const { canExportFind, exportFindToTextFile, findReportText, setFindMarks, useFindMarks } =
-  await import("../find/findExport");
+const { canExportFind, exportFindToTextFile, findReportText } = await import("../find/findExport");
 const { toggleExcluded } = await import("../find/replaceFlow");
-const { disposeFindWindow, useFindWindow } = await import("../find/windowStore");
+const { disposeFindWindow, setFindMarks, useFindMarks, useFindWindow } = await import("../find/windowStore");
 
 const query: SearchQuery = {
   pattern: "total",

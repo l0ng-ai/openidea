@@ -13,8 +13,10 @@ const POINTER_OWNERS = new Set(
     [
       ["src/editor/core/cm/codeLens.ts", ".cm-openidea-lensAction"],
       ["src/editor/core/cm/renderedDocs.ts", ".cm-openidea-docToggle"],
+      ["src/editor/core/cm/renderedDocs.ts", ".cm-openidea-renderedDoc code[data-doc-link-target]"],
       ["src/editor/lsp/theme.ts", ".cm-lsp-diag-action"],
       ["src/editor/lsp/theme.ts", ".cm-lsp-navigation-modifier .cm-lsp-inlay-part:hover"],
+      ["src/editor/lsp/RenameErrorList.module.css", ".location"],
       ["src/editor/navigation/LineMarkers.module.css", ".marker"],
       ["src/editor/navigation/LineMarkers.module.css", ".stubMarker"],
       ["src/features/agents/Session.module.css", ".crumb"],
@@ -35,6 +37,7 @@ const POINTER_OWNERS = new Set(
       ["src/features/debugger/ui/VariablesView.module.css", ".showValue"],
       ["src/features/github/timeline/comments/comments.module.css", ".author"],
       ["src/features/github/timeline/comments/comments.module.css", ".fileName"],
+      ["src/features/django/DjangoTemplates.module.css", ".marker"],
       ["src/features/graphql/GraphQL.module.css", ".runMarker"],
       ["src/features/http-client/HttpClient.module.css", ".runMarker"],
       ["src/features/plugins/indexedMarkers.ts", ".cm-plugin-mapping-button"],
@@ -49,7 +52,11 @@ const POINTER_OWNERS = new Set(
       ["src/features/settings/dialog/SettingsDialog.module.css", ".reset"],
       ["src/features/settings/languages/Sdk.module.css", ".psDialogReset"],
       ["src/features/vcs/CommitView.module.css", ".inspectionFix"],
+      ["src/features/android-preview/AndroidPreview.module.css", ".zoomBtn"],
+      ["src/features/android-preview/AndroidPreview.module.css", ".staticInspectWrapClickable"],
+      ["src/features/android-preview/AndroidPreview.module.css", ".interactiveFrame"],
       ["src/workbench/Notifications.module.css", ".clear"],
+      ["src/features/vcs/gutter.ts", ".cm-gutters.cm-vcs-overChange, .cm-gutters.cm-vcs-overChange *"],
       ["src/features/vcs/inlineBlame.ts", '.cm-vcs-inline-blame-inner[role="button"]'],
     ] as Array<[string, string]>
   ).map(([file, owner]) => `${file}\0${owner.toLowerCase()}`),
@@ -104,8 +111,8 @@ it("keeps the hand cursor limited to links, link-styled text and clickable gutte
       for (let line = 0; line < lines.length; line++) {
         for (const match of lines[line]!.matchAll(/cursor\s*:\s*["']?pointer["']?/gi)) {
           const owner = ownerAt(lines, line, match.index);
-          if (!pointerOwner(file.slice(ROOT.length + 1), owner))
-            offenders.push(`${file.slice(ROOT.length + 1)}:${line + 1} (${owner})`);
+          if (!pointerOwner(file.slice(ROOT.length + 1).replaceAll("\\", "/"), owner))
+            offenders.push(`${file.slice(ROOT.length + 1).replaceAll("\\", "/")}:${line + 1} (${owner})`);
         }
       }
     }

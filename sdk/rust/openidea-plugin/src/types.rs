@@ -6,7 +6,7 @@
 pub enum Error {
     /// Not granted; names the capability (`editor.write`).
     Denied(String),
-    /// The document changed since the version the edit was made for.
+    /// The document or file changed since the version the edit was made for.
     Stale,
     NotFound(String),
     Invalid(String),
@@ -18,7 +18,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Denied(c) => write!(f, "permission denied: {c} is not granted"),
-            Self::Stale => f.write_str("the document changed in the meantime"),
+            Self::Stale => f.write_str("the document or file changed in the meantime"),
             Self::NotFound(m) => write!(f, "not found: {m}"),
             Self::Invalid(m) => write!(f, "invalid: {m}"),
             Self::Cancelled => f.write_str("cancelled"),
@@ -56,6 +56,14 @@ pub enum LogLevel {
     Info,
     Warn,
     Error,
+}
+
+/// Whether the IDE window is light or dark, from [`crate::host::appearance`] (API 1.26).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Appearance {
+    #[default]
+    Light,
+    Dark,
 }
 
 /// Severity of [`crate::host::notify`].
@@ -126,6 +134,17 @@ impl Document {
         let end = crate::text::offset(&self.text, range.end)?;
         self.text.get(start.min(end)..end.max(start))
     }
+}
+
+/// A snapshot of the running call's time limits in whole milliseconds (API 1.26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CallBudget {
+    /// Time left for the answer after queueing. `None` means the caller waits
+    /// for the whole call, while `Some(0)` means less than a millisecond remains.
+    pub answer_ms: Option<u32>,
+    /// Time until interruption, including any task renewals so far and
+    /// limited by the caller's hard deadline, if any.
+    pub interrupt_ms: u32,
 }
 
 /// What `activate` receives.
@@ -223,6 +242,13 @@ pub struct PickItem {
     pub key: String,
     pub label: String,
     pub description: Option<String>,
+}
+
+/// A page from a [searchable picker](crate::host::pick_search).
+pub struct PickPage {
+    pub items: Vec<PickItem>,
+    /// Opaque continuation for the same query. None ends pagination.
+    pub next: Option<String>,
 }
 
 impl PickItem {
@@ -435,11 +461,19 @@ pub enum EventKind {
     /// `{path, line, col, settled}` with 0-based UTF-16 positions; `settled`
     /// marks the final position once the caret rests).
     CaretMoved,
+    /// The focused editor entered a different syntax context or language (API 1.27, requires `events`).
+    EditorContextChanged,
     /// Needs `events.input`.
     ActionPerformed,
     VcsChanged,
     /// Problems of the window's files changed (a language server or a report): JSON object (`Event::Other`).
     ProblemsChanged,
+    /// Problems of specific files changed (API 1.26): JSON `{paths, full}` (`Event::ProblemsChangedPaths`).
+    ProblemsChangedPaths,
+    /// A window took the focus: when the user switches to it, when it opens, and once when the
+    /// plugin subscribes (`Event::Other` `"window-focused"`; API 1.26). The invocation is the
+    /// focused window's.
+    WindowFocused,
     Scheduled,
     /// A project was closed (or its window closed): the project root path (`Event::ProjectClosed`).
     ProjectClosed,
@@ -483,9 +517,12 @@ impl EventKind {
             Self::FilesChanged => "files-changed",
             Self::EditorFocused => "editor-focused",
             Self::CaretMoved => "caret-moved",
+            Self::EditorContextChanged => "editor-context-changed",
             Self::ActionPerformed => "action-performed",
             Self::VcsChanged => "vcs-changed",
             Self::ProblemsChanged => "problems-changed",
+            Self::ProblemsChangedPaths => "problems-changed-paths",
+            Self::WindowFocused => "window-focused",
             Self::ProjectClosed => "project-closed",
             Self::WatchedFilesChanged => "watched-files-changed",
             Self::ProjectTreeExpanded => "project-tree-expanded",
@@ -506,6 +543,18 @@ pub struct RunOutputEvent {
     pub config_id: Option<String>,
     pub stream: String,
     pub text: String,
+}
+
+/// Paths whose problems changed, delivered by `problems-changed-paths` events (API 1.26).
+/// Read `paths` with [`crate::host::problems`]`(Some(path))`, or everything with
+/// `problems(None)` when `full` is true.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProblemsChangedPaths {
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub full: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -649,6 +698,9 @@ pub enum Event {
     /// Paths watched with [`crate::host::watch_paths`] changed (API 1.18): absolute
     /// paths, and `project` is the project the watch belongs to.
     WatchedFilesChanged(FilesChanged),
+    /// Problems of specific files changed (API 1.26). Re-read `paths` with
+    /// [`crate::host::problems`]`(Some(path))`, or all problems when `full` is true.
+    ProblemsChangedPaths(ProblemsChangedPaths),
     /// A kind this SDK doesn't know: its name and JSON data.
     Other {
         kind: String,
@@ -821,6 +873,30 @@ impl HttpRequest {
     }
 }
 
+/// How to send an [`HttpRequest`] (API 1.28), for [`crate::host::fetch_with_options`],
+/// [`crate::host::fetch_stream_with_options`] and [`crate::host::start_fetch_with_options`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct HttpOptions {
+    /// On by default: redirects to destinations the grants cover are followed.
+    /// When off, a `3xx` is returned as it is and its `location` is not contacted,
+    /// even on the same origin.
+    pub follow_redirects: bool,
+}
+
+impl Default for HttpOptions {
+    fn default() -> Self {
+        Self { follow_redirects: true }
+    }
+}
+
+impl HttpOptions {
+    pub fn follow_redirects(mut self, follow: bool) -> Self {
+        self.follow_redirects = follow;
+        self
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HttpResponse {
     pub status: u16,
@@ -834,6 +910,17 @@ impl HttpResponse {
     }
 }
 
+/// Approval of a declared executable, without exposing its path (API 1.26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProgramState {
+    Ready,
+    NotGranted,
+    /// Permission granted, but the executable was missing at grant time.
+    NotApproved,
+    /// The approved file changed or was removed. Review it in Settings.
+    Changed,
+}
+
 /// What a process printed (see [`crate::host::run_process`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ProcessOutput {
@@ -841,49 +928,6 @@ pub struct ProcessOutput {
     pub status: Option<i32>,
     pub stdout: String,
     pub stderr: String,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn names_the_ide_uses() {
-        assert_eq!(EventKind::ActionPerformed.name(), "action-performed");
-        assert_eq!(ActionSource::parse("context-menu"), ActionSource::ContextMenu);
-        assert_eq!(ActionSource::parse("pen"), ActionSource::Other, "a source of a newer IDE");
-        let d = Diagnostic::new(Range::default(), Severity::Hint, "m").code("c");
-        assert_eq!((d.code.as_deref(), d.unnecessary, d.related.len()), (Some("c"), false, 0));
-    }
-
-    #[test]
-    fn decodes_document_and_websocket_events() {
-        let change = Event::from_other(
-            "document-changed".into(),
-            r#"{"path":"/p/a.rs","baseVersion":7,"version":8,"changes":[{"from":1,"to":2,"insert":"x"}]}"#.into(),
-        );
-        assert!(matches!(change, Event::DocumentChanged(DocumentChanged { base_version: 7, project: None, .. })));
-        let change = Event::from_other(
-            "document-changed".into(),
-            r#"{"path":"a.rs","project":"/p","baseVersion":7,"version":8,"changes":[]}"#.into(),
-        );
-        assert!(matches!(change, Event::DocumentChanged(DocumentChanged { project: Some(ref p), .. }) if p == "/p"));
-        let ready = Event::from_other("websocket-ready".into(), r#"{"pluginId":"collab","connection":42}"#.into());
-        assert_eq!(ready, Event::WebSocketReady(WebSocketReady { plugin_id: "collab".into(), connection: 42 }));
-
-        let document = Document { version: 7, text: "a😀b".into() };
-        let change = DocumentChanged {
-            path: "/p/a.rs".into(),
-            project: None,
-            base_version: 7,
-            version: 8,
-            changes: vec![DocumentTextChange { from: 1, to: 3, insert: "x".into() }],
-        };
-        assert_eq!(
-            change.text_edits(&document).unwrap(),
-            [TextEdit { range: Range::new(Position::new(0, 1), Position::new(0, 3)), text: "x".into() }]
-        );
-    }
 }
 
 /// A notification button invoking a command declared by this plugin.
@@ -937,6 +981,11 @@ impl Event {
             && let Ok(id) = serde_json::from_str(&data)
         {
             return Self::Timer(id);
+        }
+        if kind == "problems-changed-paths"
+            && let Ok(change) = serde_json::from_str(&data)
+        {
+            return Self::ProblemsChangedPaths(change);
         }
         Self::Other { kind, data }
     }
@@ -1022,6 +1071,60 @@ pub struct InlineLabel {
     pub text: String,
     pub colors: Option<DecorationColors>,
 }
+/// Font family of a decoration (API 1.26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecorationFontFamily {
+    /// The editor's configured font family.
+    Editor,
+    /// The monospace font family.
+    Monospace,
+    /// The UI font family.
+    Ui,
+}
+/// Font weight of a decoration (API 1.26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecorationFontWeight {
+    Normal,
+    Medium,
+    Semibold,
+    Bold,
+}
+/// Font style of a decoration (API 1.26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DecorationFontStyle {
+    Normal,
+    Italic,
+}
+/// Typography override of an editor decoration (API 1.26). Unset dimensions keep
+/// the decoration's normal styling.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DecorationFont {
+    pub family: Option<DecorationFontFamily>,
+    /// Percentage of the editor font size, 50-200.
+    pub size_percent: Option<u16>,
+    pub weight: Option<DecorationFontWeight>,
+    pub style: Option<DecorationFontStyle>,
+}
+/// An editor annotation with typography overrides (API 1.26).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontDecoration {
+    pub range: Range,
+    pub style: String,
+    pub hover: Option<String>,
+    pub after: Option<String>,
+    pub markdown_hover: Option<String>,
+    pub colors: Option<DecorationColors>,
+    pub actions: Vec<CardAction>,
+    pub font: Option<DecorationFont>,
+}
+/// An inline label with typography overrides (API 1.26).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontInlineLabel {
+    pub position: Position,
+    pub text: String,
+    pub colors: Option<DecorationColors>,
+    pub font: Option<DecorationFont>,
+}
 /// A hover-card action button (API 1.21): runs one of this plugin's declared commands
 /// as if the user ran it from Find Action, then closes the card. No new capability.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1031,6 +1134,14 @@ pub struct CardAction {
     pub tooltip: Option<String>,
     pub command: String,
     pub argument: Option<String>,
+}
+/// A plugin banner above a file's text editors (API 1.27).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EditorNotice {
+    pub level: String,
+    pub text: String,
+    pub icon: Option<String>,
+    pub actions: Vec<CardAction>,
 }
 /// An editor annotation with its own colors and hover-card actions (API 1.21).
 /// Like [`StyledDecoration`], with buttons rendered on the Markdown hover card.
@@ -1082,6 +1193,18 @@ pub struct HttpEnvironmentChangedEvent {
     pub path: String,
     pub environment: Option<String>,
 }
+/// A fresh, read-only observation of the invoking window's system input source (API 1.26).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InputMethodSnapshot {
+    /// Opaque, platform-specific identifier; never interpret this as a language code.
+    pub source_id: String,
+    /// A language tag, when supplied by the operating system.
+    pub language: Option<String>,
+    /// OS-reported IME open/closed state. Unknown on platforms without a corresponding flag.
+    pub ime_open: Option<bool>,
+}
+
 /// Payload delivered by `input-method-changed` events (API 1.25).
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1178,6 +1301,20 @@ pub struct ProjectStructure {
     pub excluded: Vec<String>,
     pub libraries: Vec<StructureLibrary>,
     pub modules: Vec<StructureModule>,
+}
+
+/// Script libraries a plugin contributes with [`crate::Project::set_script_libraries`]
+/// (API 1.26): what JavaScript and TypeScript code without a `tsconfig.json` /
+/// `jsconfig.json` knows beyond its own files.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScriptLibraries {
+    /// Absolute paths of `.d.ts` / `.js` files the plugin may read, at most 1,000.
+    pub files: Vec<String>,
+    /// TypeScript's own libraries as in `compilerOptions.lib` (`ES2020`, `DOM`). Empty keeps
+    /// the default, which includes the DOM.
+    pub lib: Vec<String>,
+    /// Files without `import` / `export` share one global scope.
+    pub shared_globals: bool,
 }
 
 /// A library of a [`ProjectStructure`]: jars or class folders with their sources.
@@ -1375,6 +1512,14 @@ pub struct GitActionContext {
     pub branch: Option<GitActionBranch>,
 }
 
+/// A Git commit selected when a `git.log.context` command was invoked (API 1.26).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GitActionCommit {
+    pub repository: String,
+    pub hash: String,
+    pub subject: String,
+}
+
 /// A native comparison of two full commit object IDs in a Git repository.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RevisionComparison {
@@ -1418,4 +1563,57 @@ pub struct DatabaseQueryResult {
     pub affected: Option<u64>,
     pub has_more: bool,
     pub elapsed_ms: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_the_ide_uses() {
+        assert_eq!(EventKind::ActionPerformed.name(), "action-performed");
+        assert_eq!(EventKind::ProblemsChangedPaths.name(), "problems-changed-paths");
+        assert_eq!(EventKind::WindowFocused.name(), "window-focused");
+        assert_eq!(ActionSource::parse("context-menu"), ActionSource::ContextMenu);
+        assert_eq!(ActionSource::parse("pen"), ActionSource::Other, "a source of a newer IDE");
+        let d = Diagnostic::new(Range::default(), Severity::Hint, "m").code("c");
+        assert_eq!((d.code.as_deref(), d.unnecessary, d.related.len()), (Some("c"), false, 0));
+    }
+
+    #[test]
+    fn decodes_document_and_websocket_events() {
+        let change = Event::from_other(
+            "document-changed".into(),
+            r#"{"path":"/p/a.rs","baseVersion":7,"version":8,"changes":[{"from":1,"to":2,"insert":"x"}]}"#.into(),
+        );
+        assert!(matches!(change, Event::DocumentChanged(DocumentChanged { base_version: 7, project: None, .. })));
+        let change = Event::from_other(
+            "document-changed".into(),
+            r#"{"path":"a.rs","project":"/p","baseVersion":7,"version":8,"changes":[]}"#.into(),
+        );
+        assert!(matches!(change, Event::DocumentChanged(DocumentChanged { project: Some(ref p), .. }) if p == "/p"));
+        let ready = Event::from_other("websocket-ready".into(), r#"{"pluginId":"collab","connection":42}"#.into());
+        assert_eq!(ready, Event::WebSocketReady(WebSocketReady { plugin_id: "collab".into(), connection: 42 }));
+        let problems =
+            Event::from_other("problems-changed-paths".into(), r#"{"paths":["/p/a.rs"],"full":false}"#.into());
+        assert_eq!(
+            problems,
+            Event::ProblemsChangedPaths(ProblemsChangedPaths { paths: vec!["/p/a.rs".into()], full: false })
+        );
+        let malformed = Event::from_other("problems-changed-paths".into(), "{".into());
+        assert!(matches!(malformed, Event::Other { ref kind, .. } if kind == "problems-changed-paths"));
+
+        let document = Document { version: 7, text: "a😀b".into() };
+        let change = DocumentChanged {
+            path: "/p/a.rs".into(),
+            project: None,
+            base_version: 7,
+            version: 8,
+            changes: vec![DocumentTextChange { from: 1, to: 3, insert: "x".into() }],
+        };
+        assert_eq!(
+            change.text_edits(&document).unwrap(),
+            [TextEdit { range: Range::new(Position::new(0, 1), Position::new(0, 3)), text: "x".into() }]
+        );
+    }
 }

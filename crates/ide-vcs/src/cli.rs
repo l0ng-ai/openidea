@@ -297,9 +297,8 @@ pub(crate) fn run_paths(root: &Path, args: &[&str], paths: &[String]) -> IdeResu
     run_paths_env(root, args, paths, None, &[])
 }
 
-const RESTRICTED_CONFIG: [&str; 9] = [
+const RESTRICTED_CONFIG: [&str; 8] = [
     "core.fsmonitor=false",
-    "core.hooksPath=",
     // `git diff` writes the index back after refreshing it, and that write runs the hooks a
     // config names for `post-index-change`, which `core.hooksPath` does not reach.
     "diff.autoRefreshIndex=false",
@@ -320,8 +319,22 @@ fn no_program() -> &'static std::ffi::OsStr {
     static PATH: OnceLock<std::ffi::OsString> = OnceLock::new();
     PATH.get_or_init(|| match std::env::current_exe() {
         Ok(exe) if exe.is_absolute() => exe.join("no-program").into_os_string(),
-        _ => Default::default(),
+        _ => if cfg!(windows) { r"\\.\NUL\no-program" } else { NO_PROGRAM_UNIX }.into(),
     })
+}
+
+const NO_PROGRAM_UNIX: &str = "/dev/null/no-program";
+
+/// The setting that keeps this machine's git from running hooks. An empty `core.hooksPath` is not
+/// enough: git then looks for them in the root of the file system.
+pub(crate) fn no_hooks() -> String {
+    format!("core.hooksPath={}", no_program().to_string_lossy())
+}
+
+/// [`no_hooks`] for the git of a WSL distro.
+#[cfg(windows)]
+pub(crate) fn no_hooks_wsl() -> String {
+    format!("core.hooksPath={NO_PROGRAM_UNIX}")
 }
 
 /// Keeps `cmd`, a git that reads a repository, from running what that repository's config names
@@ -339,6 +352,7 @@ fn restrict_repository_programs(cmd: &mut Command) {
     for setting in RESTRICTED_CONFIG {
         cmd.arg("-c").arg(setting);
     }
+    cmd.arg("-c").arg(no_hooks());
     for key in VERIFIER_KEYS {
         let mut setting = std::ffi::OsString::from(format!("{key}="));
         setting.push(no_program());
@@ -787,16 +801,21 @@ pub(crate) fn run_with_saved_credentials_raw(
     run_capture(root, args, None, cancel, 1 << 20, Credentials::Saved, &[])
 }
 
+/// The askpass program of a dev container, which asks the desktop.
+pub const LOGIN_PROGRAM: &str = "openidea-git-askpass";
+
 fn suppress_credential_prompts(cmd: &mut Command) {
     cmd.env("GCM_INTERACTIVE", "never");
     let ide_askpass = cmd.get_envs().any(|(key, value)| key == ide_core::process::ASKPASS_PORT_ENV && value.is_some());
-    if ide_askpass {
+    let program = cmd.get_envs().find(|(key, _)| *key == "GIT_ASKPASS");
+    let program = program.map_or_else(|| std::env::var_os("GIT_ASKPASS"), |(_, value)| value.map(Into::into));
+    if ide_askpass || program.is_some_and(|program| Path::new(&program).ends_with(LOGIN_PROGRAM)) {
         cmd.env(ide_core::process::ASKPASS_SILENT_ENV, "1");
     } else {
-        cmd.args(["-c", "credential.interactive=false"])
-            .env("GIT_ASKPASS", no_program())
-            .env("SSH_ASKPASS", no_program())
-            .env("SSH_ASKPASS_REQUIRE", "never");
+        cmd.args(["-c", "credential.interactive=false"]).env("GIT_ASKPASS", no_program());
+    }
+    if !ide_askpass {
+        cmd.env("SSH_ASKPASS", no_program()).env("SSH_ASKPASS_REQUIRE", "never");
     }
 }
 
@@ -810,13 +829,13 @@ pub(crate) fn settings_transport(
     run_capture(root, args, None, cancel, max, Credentials::SettingsSync { prompts }, &[])
 }
 
-enum Credentials {
+pub(crate) enum Credentials {
     SettingsSync { prompts: bool },
     Interactive,
     Saved,
 }
 
-fn run_capture(
+pub(crate) fn run_capture(
     root: &Path,
     args: &[&str],
     stdin: Option<&[u8]>,
@@ -1198,7 +1217,55 @@ fn run_streaming_command(
     if silent {
         suppress_credential_prompts(&mut cmd);
     }
-    add_args(&mut cmd, args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    add_args(&mut cmd, args);
+    stream_command(cmd, args, should_cancel, on_output, (capture_stream, capture))
+}
+
+/// The distro's own git through `wsl.exe`, started in `cwd` (a Linux path): a folder inside a WSL
+/// distro gets that machine's git, SSH keys and configuration, not the Windows ones.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn wsl_git_command(distro: &str, cwd: &str) -> Command {
+    let mut cmd = Command::new(ide_core::wsl::EXE);
+    cmd.args(["-d", distro, "--cd", cwd, "--exec", "git", "-c", "core.quotepath=off", "-c", "color.ui=false"]);
+    // `WSL_UTF8`: wsl.exe's own messages (an unknown distro) in UTF-8 rather than UTF-16.
+    cmd.env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C").env("LANG", "C").env("WSL_UTF8", "1");
+    // Windows variables reach the Linux process only when WSLENV names them.
+    let mut shared = std::env::var("WSLENV").unwrap_or_default();
+    for name in ["GIT_TERMINAL_PROMPT", "LC_ALL", "LANG"] {
+        if !shared.split(':').any(|entry| entry.split('/').next() == Some(name)) {
+            if !shared.is_empty() {
+                shared.push(':');
+            }
+            shared.push_str(name);
+        }
+    }
+    cmd.env("WSLENV", shared);
+    ide_core::process::prepare(&mut cmd);
+    cmd
+}
+
+/// Streams a prepared git command (`args` are its git arguments, already added) like [`run_streaming`].
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn run_streaming_prepared(
+    cmd: Command,
+    args: &[&str],
+    cancel: &CancellationToken,
+    on_output: &dyn Fn(String),
+) -> IdeResult<()> {
+    if cancel.is_cancelled() {
+        return Err(IdeError::cancelled());
+    }
+    stream_command(cmd, args, &|| cancel.is_cancelled(), on_output, (Stream::Stdout, &mut |_| {}))
+}
+
+fn stream_command(
+    mut cmd: Command,
+    args: &[&str],
+    should_cancel: &dyn Fn() -> bool,
+    on_output: &dyn Fn(String),
+    (capture_stream, capture): (Stream, &mut dyn FnMut(&str)),
+) -> IdeResult<()> {
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     own_group(&mut cmd);
     tracing::debug!(?args, "git (streaming)");
     let mut session = CommandSession::start(&mut cmd);
@@ -1456,6 +1523,14 @@ mod command_session_tests {
 #[cfg(test)]
 mod restrict_tests {
     use super::*;
+
+    #[test]
+    fn hooks_are_looked_up_where_nothing_can_be() {
+        let setting = no_hooks();
+        let folder = Path::new(setting.strip_prefix("core.hooksPath=").unwrap());
+        assert!(folder.is_absolute() && !folder.exists());
+        assert!(!folder.parent().unwrap().is_dir(), "{} could be created", folder.display());
+    }
 
     #[test]
     fn restrict_names_a_verifier_git_opens_directly_and_cannot_find() {
@@ -1898,5 +1973,25 @@ mod untrusted_tests {
         let out =
             run_raw_env(root, &["diff", "--no-ext-diff", "--no-index", "--", "f", "g"], None, &other_owner).unwrap();
         assert_eq!(out.code, Some(1), "{}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+#[cfg(test)]
+mod wsl_git_tests {
+    #[test]
+    fn wsl_git_runs_the_distros_git_with_the_prompt_and_locale_shared() {
+        let cmd = super::wsl_git_command("Ubuntu", "/home/me");
+        assert_eq!(cmd.get_program(), ide_core::wsl::EXE);
+        let args: Vec<_> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(&args[..7], ["-d", "Ubuntu", "--cd", "/home/me", "--exec", "git", "-c"]);
+        let wslenv = cmd
+            .get_envs()
+            .find(|(k, _)| *k == "WSLENV")
+            .and_then(|(_, v)| v)
+            .map(|v| v.to_string_lossy().into_owned())
+            .unwrap();
+        for name in ["GIT_TERMINAL_PROMPT", "LC_ALL", "LANG"] {
+            assert!(wslenv.split(':').any(|e| e == name), "{wslenv}");
+        }
     }
 }

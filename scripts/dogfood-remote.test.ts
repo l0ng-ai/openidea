@@ -18,6 +18,7 @@ import {
   parseRunningServerPids,
   parseToml,
   readWorkspaceMetadata,
+  remoteDogfoodBuildCommand,
   resolveAppDirs,
   resolveSshConfig,
   stageLocalDogfoodServer,
@@ -221,5 +222,21 @@ describe("dogfood:remote", () => {
     expect(args).toContain("--exclude=plugins/target");
     expect(args).toContain("crates");
     expect(args).toContain("generators");
+  });
+
+  it("enables incremental release compilation by default for remote builds while respecting caller overrides", () => {
+    const defaultCmd = remoteDogfoodBuildCommand({});
+    expect(defaultCmd).toContain("CARGO_PROFILE_RELEASE_LTO='off'");
+    expect(defaultCmd).toContain("CARGO_PROFILE_RELEASE_CODEGEN_UNITS='16'");
+    expect(defaultCmd).toContain("CARGO_PROFILE_RELEASE_INCREMENTAL='true'");
+
+    const overrideCmd = remoteDogfoodBuildCommand({
+      CARGO_PROFILE_RELEASE_LTO: "thin",
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "4",
+      CARGO_PROFILE_RELEASE_INCREMENTAL: "false",
+    });
+    expect(overrideCmd).toContain("CARGO_PROFILE_RELEASE_LTO='thin'");
+    expect(overrideCmd).toContain("CARGO_PROFILE_RELEASE_CODEGEN_UNITS='4'");
+    expect(overrideCmd).toContain("CARGO_PROFILE_RELEASE_INCREMENTAL='false'");
   });
 });

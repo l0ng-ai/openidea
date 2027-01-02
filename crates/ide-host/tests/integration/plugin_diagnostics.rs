@@ -290,7 +290,7 @@ async fn replace(host: &Host, window: &str, info: &ide_workspace::DocumentInfo, 
 async fn typing_is_debounced_versioned_and_scoped_to_document_project_and_window_lifetimes() {
     let _providers = crate::common::editor_providers_guard();
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     let path = root.join("a.txt");
     std::fs::write(&path, "clean").unwrap();
     let events: Events = Arc::default();

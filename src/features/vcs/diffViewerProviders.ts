@@ -56,7 +56,7 @@ export interface DiffViewerContribution {
   extensions?(pane: DiffPaneInfo): Extension;
   /** The panes were built; the returned function runs before they are destroyed. */
   attach?(host: DiffViewerHost): (() => void) | void;
-  /** Rendered at the end of the diff toolbar (before the settings button). */
+  /** Rendered after the viewer controls and before external tools and Help. */
   Toolbar?: ComponentType<{ host: DiffViewerHost | null }>;
   /** Items appended to the viewer settings popup (⇧⌘D, the gear). */
   settingsItems?(): MenuItem[];
@@ -69,6 +69,8 @@ export interface DiffViewerProvider {
   id: string;
   /** A contribution for the diff, or null when the provider does not apply. */
   create(data: DiffData): DiffViewerContribution | null;
+  /** Optional toolbar rendered in `CombinedDiffTab` when this provider applies to its items. */
+  CombinedToolbar?: ComponentType<{ items: readonly DiffData[] }>;
 }
 
 const providers = new Map<string, DiffViewerProvider>();
@@ -78,6 +80,15 @@ export function registerDiffViewerProvider(provider: DiffViewerProvider): () => 
   return () => {
     if (providers.get(provider.id) === provider) providers.delete(provider.id);
   };
+}
+
+/** Combined-diff toolbar components contributed by registered diff viewer providers. */
+export function combinedDiffToolbars(): Array<{ id: string; Toolbar: ComponentType<{ items: readonly DiffData[] }> }> {
+  const out: Array<{ id: string; Toolbar: ComponentType<{ items: readonly DiffData[] }> }> = [];
+  for (const p of providers.values()) {
+    if (p.CombinedToolbar) out.push({ id: p.id, Toolbar: p.CombinedToolbar });
+  }
+  return out;
 }
 
 /** The contributions of every provider that applies to `data`. */

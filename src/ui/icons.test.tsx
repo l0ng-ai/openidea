@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { fireEvent, render } from "@testing-library/react";
-import { activateFeatures } from "@/features";
+import { activateFeatures, featuresReady } from "@/features";
+import { getAction } from "@/platform/actions";
 import { useContributions } from "@/workbench/contributions";
 import {
   Icon,
@@ -22,9 +23,12 @@ import {
 
 describe("tool window icons", () => {
   let dispose: () => void = () => {};
-  beforeAll(() => {
+  beforeAll(async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     dispose = activateFeatures();
+    await featuresReady();
+    // Settings loads the language status widgets asynchronously in development.
+    await vi.waitFor(() => expect(getAction("python.interpreterPopup")).toBeDefined());
   });
   afterAll(() => {
     dispose();
@@ -72,6 +76,33 @@ describe("Icon", () => {
     for (const name of ICON_NAMES) expect(iconMarkup(name), name).toMatch(/^<svg/);
   });
 
+  it("resolves literal icon names on built-in icons and buttons without the generic file fallback", () => {
+    const src = path.resolve(import.meta.dirname, "..");
+    const unknown: string[] = [];
+    for (const file of fs.readdirSync(src, { recursive: true, encoding: "utf8" })) {
+      if (!file.endsWith(".tsx") || file.endsWith(".test.tsx")) continue;
+      const source = fs.readFileSync(path.join(src, file), "utf8");
+      const literal = /<(?:Icon\b[^<>]*?\bname|(?:IconButton|Button|BarButton|ToolButton)\b[^<>]*?\bicon)="([\w-]+)"/g;
+      for (const [, name] of source.matchAll(literal)) {
+        if (name && !hasIcon(name)) unknown.push(file + " " + name);
+      }
+    }
+    expect(unknown).toEqual([]);
+  });
+
+  it("uses the new UI edit glyph for Edit Source and distinct glyphs for related actions", () => {
+    const glyph = (name: string) => iconMarkup(name)?.replace(/ data-icon="[^"]+"/, "");
+    expect(glyph("edit-source")).toBe(glyph("edit"));
+    for (const [name, other] of [
+      ["move-to-window", "external-link"],
+      ["diff-with-clipboard", "diff"],
+      ["bulb-grey", "bulb"],
+    ] as const) {
+      expect(glyph(name)).toBeTruthy();
+      expect(glyph(name)).not.toBe(glyph(other));
+    }
+  });
+
   it("rejects inherited object keys as icon names", () => {
     for (const name of ["__proto__", "constructor", "toString", "symbol-__proto__", "symbol-toString"]) {
       expect(isIconName(name), name).toBe(false);
@@ -111,14 +142,17 @@ describe("Icon", () => {
   it("repaints markup outside React when the icon theme changes", () => {
     const unregister = registerExternalIcons([["ext:t/arrow", '<svg viewBox="0 0 16 16"><path d="M1 1h9z"/></svg>']]);
     document.body.innerHTML = `<div>${iconMarkupOrFallback("chevron-right", 14)}</div>`;
+    const svg = document.body.querySelector("svg");
     setFileIconTheme({
       file: () => null,
       folder: () => null,
       icon: (n) => (n === "chevron-right" ? "ext:t/arrow" : null),
     });
+    expect(document.body.querySelector("svg")).toBe(svg);
     expect(document.body.innerHTML).toContain("M1 1h9z");
     expect(document.body.querySelector("[data-icon]")?.getAttribute("data-icon")).toBe("chevron-right");
     setFileIconTheme(null);
+    expect(document.body.querySelector("svg")).toBe(svg);
     expect(document.body.innerHTML).not.toContain("M1 1h9z");
     unregister();
     document.body.innerHTML = "";
@@ -248,6 +282,7 @@ describe("fileIconName", () => {
     ["Pipfile", "file-pipenv"],
     ["notebook.ipynb", "file-jupyter"],
     ["index.js", "file-js"],
+    ["index.ejs", "file-js"],
     ["App.jsx", "file-jsx"],
     ["api.ts", "file-ts"],
     ["Index.ets", "file-arkts"],
@@ -298,6 +333,7 @@ describe("fileIconName", () => {
     ["test.go", "file-go"],
     ["cart_test.go.tmpl", "file-go"],
     ["page.gotmpl", "file-go"],
+    ["page.gohtml", "file-go"],
     ["message.tmpl", "file-go"],
     ["docker-stack.yaml.go.tmpl", "file-go"],
     ["main.c", "file-c"],
@@ -322,17 +358,22 @@ describe("fileIconName", () => {
     ["init.lua", "file-lua"],
     ["build.zig", "file-zig"],
     ["main.odin", "file-odin"],
+    ["main.gleam", "file-gleam"],
     ["main.dart", "file-dart"],
     ["App.vue", "file-vue"],
     ["App.svelte", "file-svelte"],
     ["index.jsp", "file-jsp"],
     ["footer.jspf", "file-jsp"],
     ["card.tag", "file-jsp"],
+    ["show.gsp", "file-gsp"],
     ["Index.cshtml", "file-razor"],
     ["Counter.razor", "file-razor"],
     ["orders.ftl", "file-freemarker"],
     ["Model.tt", "file-t4"],
     ["Shared.ttinclude", "file-t4"],
+    ["Application.cfc", "file-cfml"],
+    ["index.cfm", "file-cfml"],
+    ["build.cfs", "file-cfml"],
     ["styles.scss", "file-scss"],
     ["Theme.uss", "file-uss"],
     ["Window.uxml", "file-uxml"],
@@ -344,11 +385,20 @@ describe("fileIconName", () => {
     ["docker-compose.yml", "file-docker"],
     ["compose.yaml", "file-docker"],
     [".dockerignore", "file-ignored"],
+    ["Dockerfile.dockerignore", "file-ignored"],
+    ["Dockerfile.dev.dockerignore", "file-ignored"],
+    ["Containerfile.containerignore", "file-ignored"],
+    ["dockerignore", "file-text"],
     ["Makefile", "file-makefile"],
     ["rules.mk", "file-makefile"],
     ["CMakeLists.txt", "file-cmake"],
     ["toolchain.cmake", "file-cmake"],
     ["main.tf", "file-terraform"],
+    ["network.tfcomponent.hcl", "file-terraform"],
+    ["prod.tfdeploy.hcl", "file-terraform"],
+    ["web.tftest.hcl", "file-terraform"],
+    ["aws.tfmock.hcl", "file-terraform"],
+    ["find.tfquery.hcl", "file-terraform"],
     ["config.hcl", "file-hcl"],
     ["Jenkinsfile", "file-jenkins"],
     ["BUILD.bazel", "file-bazel"],

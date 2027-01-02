@@ -4,23 +4,32 @@
  * are several); an edit keeps them on their lines until the edited text is indexed,
  * so the icon area keeps its width while typing.
  */
-import { RangeSet, StateEffect, StateField, type Extension } from "@codemirror/state";
+import { RangeSet, StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
 import { EditorView, GutterMarker, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { iconAreaSource, rangeToOffsets, registerEditorContribution } from "@/editor/api";
 import { gutterIconsOn, localAppearanceField } from "@/editor/core/cm/localAppearance";
 import { useProject } from "@/platform/project";
 import type { FileMarkers, IndexedMarker, Location } from "@/platform/ipc";
-import { markerIcon } from "./lineMarkerGutter";
+import { indexedTargets, markedLines, markerIcon } from "./lineMarkerGutter";
 import { onMarkerIconsChanged, resolveIndexedMarkerIcon, type IndexedMarkerIcon } from "./markerIcons";
 import { usePluginMarkers, watchPluginMarkers } from "./markerStore";
 import { navigationButton } from "./navigationButton";
 
+/** One plugin's share of a line's marker. */
+interface Share {
+  targets: Location[];
+  icon?: IndexedMarkerIcon;
+}
+
 class MappingMarker extends GutterMarker {
-  constructor(
-    readonly targets: Location[],
-    readonly icon: IndexedMarkerIcon | undefined,
-  ) {
+  readonly targets: Location[] = [];
+  readonly icon: IndexedMarkerIcon | undefined;
+  constructor(readonly shares: ReadonlyMap<string, Share>) {
     super();
+    for (const share of shares.values()) {
+      addTargets(this.targets, share.targets);
+      this.icon ??= share.icon;
+    }
   }
   override eq(other: GutterMarker) {
     return (
@@ -33,6 +42,12 @@ class MappingMarker extends GutterMarker {
   override toDOM() {
     return navigationButton(this.targets, markerIcon(this.icon?.icon ?? null), this.icon?.tooltip);
   }
+}
+
+function addTargets(to: Location[], targets: readonly Location[]) {
+  for (const target of targets)
+    if (!to.some((t) => t.path === target.path && JSON.stringify(t.range) === JSON.stringify(target.range)))
+      to.push(target);
 }
 
 const iconKey = (marker: IndexedMarker) => `${marker.pluginId}:${marker.icon}`;
@@ -67,20 +82,46 @@ export function markersOf(
 ): RangeSet<GutterMarker> {
   if (!entry || !gutterIconsOn(view.state)) return RangeSet.empty;
   const doc = view.state.doc;
-  const rows = new Map<number, { targets: Location[]; icon?: IndexedMarkerIcon }>();
+  const rows = new Map<number, Map<string, Share>>();
   for (const marker of entry.markers) {
     const line = doc.lineAt(rangeToOffsets(doc, marker.range).from).from;
-    const row = rows.get(line) ?? { targets: [] };
-    for (const target of marker.targets)
-      if (!row.targets.some((t) => t.path === target.path && JSON.stringify(t.range) === JSON.stringify(target.range)))
-        row.targets.push(target);
-    row.icon ??= marker.icon === null ? undefined : icons.get(iconKey(marker));
+    const row = rows.get(line) ?? new Map<string, Share>();
+    const share = row.get(marker.pluginId) ?? { targets: [] };
+    addTargets(share.targets, marker.targets);
+    share.icon ??= marker.icon === null ? undefined : icons.get(iconKey(marker));
+    row.set(marker.pluginId, share);
     rows.set(line, row);
   }
   return RangeSet.of(
-    [...rows].map(([pos, row]) => new MappingMarker(row.targets, row.icon).range(pos)),
+    [...rows].map(([pos, row]) => new MappingMarker(row).range(pos)),
     true,
   );
+}
+
+/** The markers without the plugins that have a line marker on the same line: that one has their targets too. */
+function besideLineMarkers(state: EditorState): RangeSet<GutterMarker> {
+  const markers = state.field(markersField);
+  const lines = markers.size ? markedLines(state) : null;
+  if (!lines?.size) return markers;
+  const shown = [];
+  for (const it = markers.iter(); it.value; it.next()) {
+    const { shares } = it.value as MappingMarker;
+    const plugins = lines.get(state.doc.lineAt(it.from).from);
+    const rest = plugins ? new Map([...shares].filter(([plugin]) => !plugins.has(plugin))) : shares;
+    if (rest.size) shown.push((rest.size === shares.size ? it.value : new MappingMarker(rest)).range(it.from));
+  }
+  return RangeSet.of(shown);
+}
+
+/** What `plugin`'s index has for the line at `pos`. */
+function targetsAt(state: EditorState, plugin: string, pos: number): readonly Location[] {
+  if (!gutterIconsOn(state)) return [];
+  const line = state.doc.lineAt(pos);
+  const targets: Location[] = [];
+  state.field(markersField).between(line.from, line.to, (_from, _to, marker) => {
+    addTargets(targets, (marker as MappingMarker).shares.get(plugin)?.targets ?? []);
+  });
+  return targets;
 }
 
 /** Created once: every `EditorView.baseTheme` call mounts new CSS rules into the document. */
@@ -101,10 +142,11 @@ const INDEXED_MARKERS_THEME = EditorView.baseTheme({
 export function indexedMarkers(path: string): Extension {
   return [
     markersField,
+    indexedTargets.of(targetsAt),
     // In the shared icon area, after the plugins' line markers and gutter actions.
     iconAreaSource.of({
       order: 70,
-      markers: (view) => (gutterIconsOn(view.state) ? view.state.field(markersField) : RangeSet.empty),
+      markers: (view) => (gutterIconsOn(view.state) ? besideLineMarkers(view.state) : RangeSet.empty),
       reserve: (state) => gutterIconsOn(state) && state.field(markersField).size > 0,
     }),
     INDEXED_MARKERS_THEME,

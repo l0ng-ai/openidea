@@ -7,6 +7,8 @@ import type { LineHunk } from "@/bindings";
 const ghApi = vi.fn();
 const config: Record<string, string | null> = {};
 let mergeBase: string | null = "head";
+let remoteHeadOid = "head";
+let stubDetails = false;
 let diffHunks: (oldText: string, newText: string) => LineHunk[] = () => [];
 const checkout = vi.fn();
 /** The repository of each git config, remotes and merge-base call. */
@@ -297,6 +299,13 @@ function respond(req: {
       status: "ok",
       data: JSON.stringify({ data: { addPullRequestReviewThread: { thread: thread("T-new", 4) } } }),
     };
+  if (stubDetails && /pullRequest\(number: \$number\)/.test(q))
+    return {
+      status: "ok",
+      data: JSON.stringify({
+        data: { repository: { pullRequest: { id: "PR1", number: N, headRefOid: remoteHeadOid, baseRefOid: "base" } } },
+      }),
+    };
   return { status: "error", error: { kind: "other", message: "not stubbed" } };
 }
 
@@ -313,6 +322,8 @@ beforeEach(() => {
   provideNotificationService({ notify } as unknown as NotificationService);
   restPulls = [{ number: N }];
   mergeBase = "head";
+  remoteHeadOid = "head";
+  stubDetails = false;
   diffHunks = () => [];
   for (const k of Object.keys(config)) delete config[k];
   gitRepos.length = 0;
@@ -427,6 +438,65 @@ describe("the pull request of the current branch", () => {
     mergeBase = null;
     await refreshCurrentBranchPullRequest();
     expect(useReviewBranch.getState()).toMatchObject({ number: N, updateRequired: true });
+  });
+
+  it("clears the sync warning when an amend and force push are seen in one refresh", async () => {
+    config["branch.feature.remote"] = "origin";
+    config["branch.feature.merge"] = "refs/heads/feature";
+    setPullRequestData(
+      N,
+      "details",
+      () => ({ id: "PR1", number: N, headRefOid: "old", baseRefOid: "base" }) as GHPullRequest,
+    );
+    remoteHeadOid = "new";
+    stubDetails = true;
+    mergeBase = null;
+    deactivate = activateReviewMode();
+    await waitFor(() => expect(useReviewBranch.getState().updateRequired).toBe(true));
+
+    mergeBase = "new";
+    useVcs.setState((s) => ({
+      branch: {
+        ...s.branch!,
+        headCommit: "new",
+        trackedTip: { tracking: { remote: "origin", branch: "feature" }, commit: "new" },
+      },
+    }));
+    await waitFor(() => expect(useReviewBranch.getState().updateRequired).toBe(false));
+    expect(calls(/pullRequest\(number: \$number\)/).length).toBeGreaterThan(0);
+  });
+
+  it("clears the sync warning when only the upstream tip moves after an amend", async () => {
+    config["branch.feature.remote"] = "origin";
+    config["branch.feature.merge"] = "refs/heads/feature";
+    setPullRequestData(
+      N,
+      "details",
+      () => ({ id: "PR1", number: N, headRefOid: "old", baseRefOid: "base" }) as GHPullRequest,
+    );
+    remoteHeadOid = "new";
+    stubDetails = true;
+    mergeBase = "old";
+    useVcs.setState((s) => ({
+      branch: {
+        ...s.branch!,
+        trackedTip: { tracking: { remote: "origin", branch: "feature" }, commit: "old" },
+      },
+    }));
+    deactivate = activateReviewMode();
+    await waitFor(() => expect(useReviewBranch.getState().number).toBe(N));
+    expect(useReviewBranch.getState().updateRequired).toBe(false);
+
+    // A force push moves only the remote-tracking tip while HEAD is unchanged in this refresh.
+    mergeBase = "new";
+    useVcs.setState((s) => ({
+      branch: {
+        ...s.branch!,
+        trackedTip: { tracking: { remote: "origin", branch: "feature" }, commit: "new" },
+      },
+    }));
+    await waitFor(() => expect(calls(/pullRequest\(number: \$number\)/).length).toBeGreaterThan(0));
+    expect(useReviewBranch.getState().updateRequired).toBe(false);
   });
 
   it("finds nothing without an upstream or an open pull request", async () => {

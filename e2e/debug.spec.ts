@@ -405,7 +405,7 @@ test("Evaluate keeps a multiline expression and its result visible in a short di
   await expect
     .poll(() =>
       dialog.locator("[data-dialog-body]").evaluate((body) => {
-        const area = body.querySelector("textarea")!;
+        const area = body.querySelector(".cm-scroller")!;
         const resultRow = body.querySelector('[role="treeitem"]')!.getBoundingClientRect();
         const bounds = body.getBoundingClientRect();
         return (
@@ -430,7 +430,7 @@ test("Evaluate keeps a multiline expression and its result visible in a short di
   await expect(option).toHaveCSS("font-size", "18px");
   await expect
     .poll(async () => {
-      const inputBounds = (await field.locator("..").boundingBox())!;
+      const inputBounds = (await historyButton.locator("..").boundingBox())!;
       const menuBounds = (await history.locator("..").boundingBox())!;
       return Math.max(Math.abs(inputBounds.x - menuBounds.x), Math.abs(inputBounds.width - menuBounds.width));
     })
@@ -440,8 +440,16 @@ test("Evaluate keeps a multiline expression and its result visible in a short di
   await expect(historyButton).toBeFocused();
   await historyButton.press("Enter");
   await option.press("Enter");
-  await expect(field).toHaveValue(expression);
+  await expect(field.locator(".cm-line")).toHaveText(expression.split("\n"));
   await expect(field).toBeFocused();
+  // The caret lands at the end of the recalled text, scrolled into view.
+  await expect
+    .poll(async () => {
+      const box = (await dialog.locator(".cm-scroller").boundingBox())!;
+      const last = (await field.locator(".cm-line").last().boundingBox())!;
+      return last.y + last.height <= box.y + box.height + 1;
+    })
+    .toBe(true);
 });
 
 test("Variables keeps evaluation, watches and expression history together in a narrow dock", async ({

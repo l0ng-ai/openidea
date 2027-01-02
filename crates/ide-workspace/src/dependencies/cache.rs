@@ -10,6 +10,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 const TTL: Duration = Duration::from_secs(3600);
 const FAILURE_TTL: Duration = Duration::from_secs(30);
 const MAX_DISK_BYTES: u64 = 2 * 1024 * 1024;
+/// Entries are cheap, but a long IDE session resolves packages from many projects: bound the
+/// in-memory map and prune expired entries instead of retaining every package ever queried.
+const PRUNE_AT: usize = 512;
+const MAX_ENTRIES: usize = 4096;
 type Slot = Arc<Mutex<Option<Cached>>>;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -44,7 +48,25 @@ impl VersionCache {
         }) else {
             return Ok(Vec::new());
         };
-        let slot = self.entries.lock().entry(key.clone()).or_default().clone();
+        let slot = {
+            let mut entries = self.entries.lock();
+            if entries.len() >= PRUNE_AT {
+                let now = now();
+                entries.retain(|_, slot| match slot.try_lock() {
+                    Some(guard) => guard.as_ref().is_some_and(|c| {
+                        let ttl = if c.failed { FAILURE_TTL } else { self.ttl }.as_secs();
+                        c.fetched <= now && now - c.fetched < ttl
+                    }),
+                    // A slot being used by another lookup may be about to be filled.
+                    None => true,
+                });
+                if entries.len() >= MAX_ENTRIES {
+                    // Still too many fresh or active entries: drop unlocked ones; they are on disk.
+                    entries.retain(|_, slot| slot.try_lock().is_none());
+                }
+            }
+            entries.entry(key.clone()).or_default().clone()
+        };
         let mut cached = loop {
             if cancel.is_cancelled() {
                 return Err(IdeError::cancelled());

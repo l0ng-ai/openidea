@@ -110,6 +110,14 @@
 .currentIcon {
   color: var(--accent);
 }
+/* A 14px icon in the 16px column of the branch star, so the icons and names of a level line up. */
+.treeIcon {
+  margin: 0 1px;
+}
+/* A folder's chevron hangs to the left of that column, as in IDEA. */
+.folderChevron {
+  margin-inline: calc(-12px - var(--space-1)) calc(var(--space-1) - var(--space-2));
+}
 .label {
   flex: 0 1 auto;
   min-width: 40px;

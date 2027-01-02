@@ -52,7 +52,7 @@ pub(crate) fn project_bin(command: &str, root: &Path, server_root: &Path) -> Opt
             ide_core::tool_path::find_command(command, dir.join("node_modules/.bin").as_os_str(), server_root)
         });
     }
-    let (Ok(canon_root), Ok(canon_server)) = (dunce::canonicalize(root), dunce::canonicalize(server_root)) else {
+    let (Ok(canon_root), Ok(canon_server)) = (ide_core::canonicalize(root), ide_core::canonicalize(server_root)) else {
         return None;
     };
     canon_server.ancestors().take_while(|dir| dir.starts_with(&canon_root)).find_map(|dir| {
@@ -96,7 +96,7 @@ pub(crate) fn native_typescript(dir: &Path) -> Option<PathBuf> {
             .find(|exe| exe.is_file())
     };
     find_executable(package).or_else(|| {
-        dunce::canonicalize(package)
+        ide_core::canonicalize(package)
             .ok()
             .filter(|resolved| resolved != package)
             .and_then(|resolved| find_executable(&resolved))
@@ -129,7 +129,7 @@ pub(crate) fn package_dir(bin: &Path, package: &str) -> Option<PathBuf> {
     {
         candidates.push(node_modules.join(package));
     }
-    if let Ok(real) = dunce::canonicalize(bin) {
+    if let Ok(real) = ide_core::canonicalize(bin) {
         candidates.extend(real.ancestors().filter(|a| a.ends_with(package)).map(Path::to_path_buf));
     }
     if let Some(prefix) = dir.parent() {
@@ -173,7 +173,7 @@ fn script_targets(bin: &Path, package: &str) -> Vec<PathBuf> {
     let text = String::from_utf8_lossy(&bytes).replace('\\', "/");
     let bases: Vec<PathBuf> = [
         bin.parent().map(Path::to_path_buf),
-        dunce::canonicalize(bin).ok().and_then(|r| r.parent().map(Path::to_path_buf)),
+        ide_core::canonicalize(bin).ok().and_then(|r| r.parent().map(Path::to_path_buf)),
     ]
     .into_iter()
     .flatten()
@@ -206,7 +206,7 @@ fn script_targets(bin: &Path, package: &str) -> Vec<PathBuf> {
             None => {}
         }
     }
-    targets.into_iter().map(|t| dunce::canonicalize(&t).unwrap_or(t)).collect()
+    targets.into_iter().map(|t| ide_core::canonicalize(&t).unwrap_or(t)).collect()
 }
 
 /// For a version manager's shim (`~/.asdf/shims`, mise's `shims`), which names
@@ -262,7 +262,7 @@ mod tests {
         let package = dir.join("node_modules").join(PACKAGE);
         std::fs::create_dir_all(&package).unwrap();
         std::fs::write(package.join("package.json"), "{}").unwrap();
-        dunce::canonicalize(package).unwrap()
+        ide_core::canonicalize(package).unwrap()
     }
 
     #[test]

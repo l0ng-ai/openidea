@@ -84,8 +84,9 @@ for (const kind of ["ssh", "iroh"] as const) {
       const { executeAction } = await import(/* @vite-ignore */ actions);
       await executeAction("mobile.pair");
     });
-    await expect(page.getByRole("dialog", { name: "Pair Mobile Device with This Computer" })).toBeVisible();
-    await expect(page.getByText("Copy Pairing Code")).toBeVisible();
+    const desktop = page.getByRole("dialog", { name: "Pair Mobile Device with This Computer" });
+    await expect(desktop).toBeVisible();
+    await expect(desktop.getByText("Copy Pairing Code")).toBeVisible();
     expect(await ipcCalls(page, "mobile_pair")).toHaveLength(1);
   });
 }

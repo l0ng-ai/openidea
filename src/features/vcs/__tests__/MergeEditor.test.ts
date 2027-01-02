@@ -7,9 +7,10 @@ import { scrollbarMarks } from "@/editor/api";
 import { commands } from "@/platform/ipc";
 import { setInvokeRoute } from "@/platform/tauriCore";
 import { optimizeSnapshotImports } from "@/editor/lsp/actions";
-import { formatAsFile, snapshotImportsCleanup } from "@/editor/lsp/format";
+import { formatAsFile, snapshotImports } from "@/editor/lsp/format";
 import { mergeResultDiagnostics } from "../MergeEditor";
-import { deduplicateJavaImports } from "../mergeJavaImports";
+import { mergeImports } from "../mergeJavaImports";
+import { mergeField, startMerge } from "../mergeModel";
 
 const ok = <T>(data: T) => Promise.resolve({ status: "ok" as const, data });
 const err = (kind: "unavailable" | "cancelled", message: string) =>
@@ -52,9 +53,30 @@ describe("Optimize Imports in a Java merge result (#10879)", () => {
     new EditorView({
       state: EditorState.create({
         doc,
-        extensions: [formatAsFile.of("/p/App.java"), java ? snapshotImportsCleanup.of(deduplicateJavaImports) : []],
+        extensions: [formatAsFile.of("/p/App.java"), mergeField, snapshotImports.of(mergeImports(java))],
       }),
     });
+
+  it("keeps the server out, sorts and says why while a conflict is open", async () => {
+    const file = (x: string) => `import b.B;\nimport a.A;\nclass App { int x = ${x}; }\n`;
+    const start = startMerge(file("1"), file("0"), file("2"));
+    const view = resultView(start.text);
+    view.setState(
+      EditorState.create({
+        doc: start.text,
+        extensions: [
+          formatAsFile.of("/p/App.java"),
+          mergeField.init(() => start.changes),
+          snapshotImports.of(mergeImports(true)),
+        ],
+      }),
+    );
+    const request = vi.spyOn(commands, "lspSourceActionText");
+    await optimizeSnapshotImports(view, "/p/App.java");
+    expect(request).not.toHaveBeenCalled();
+    expect(view.state.doc.toString()).toMatch(/^import a\.A;\nimport b\.B;\nclass App/);
+    view.destroy();
+  });
 
   it("deduplicates Java imports when the language server returns no edits", async () => {
     const doc = [

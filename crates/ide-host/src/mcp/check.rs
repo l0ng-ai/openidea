@@ -65,7 +65,7 @@ the file on disk. Lines and UTF-16 columns are 1-based."
 
 async fn check_one(call: &Call, path: PathBuf, limit: Duration, errors_only: bool) -> Value {
     let mut out = json!({ "filePath": call.display(&path) });
-    if !call.project().is_trusted() {
+    if !call.is_trusted() {
         out["status"] = "untrusted".into();
         return out;
     }

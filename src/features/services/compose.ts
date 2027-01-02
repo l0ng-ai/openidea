@@ -120,6 +120,7 @@ const dir = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/"))) 
 
 export function isDockerfile(path: string): boolean {
   const name = base(path);
+  if (/\.(dockerignore|containerignore)$/i.test(name)) return false;
   return /^(Dockerfile|Containerfile)(\.[\w.-]+)?$/i.test(name) || /\.(dockerfile|containerfile)$/i.test(name);
 }
 
@@ -311,13 +312,62 @@ export function isAutoDetectedComposeFile(path: string, text?: string): boolean 
   return useComposeFiles.getState().overrides[path] !== "kept";
 }
 
-/** Every `FROM` line; a named stage (`AS build`) is built with `--target`, the last one whole. */
+const HEREDOC_INSTRUCTION = /^\s*(?:ONBUILD\s+)?(?:RUN|COPY|ADD)\s/i;
+const SHELL_WORD = /(?:\d*<<-?[ \t]+)?(?:"(?:\\.|[^"\\])*"|'[^']*'|\\(?:.|$)|[^\s"'\\])+/g;
+
+/** The heredocs an instruction opens; `tabs` when `<<-` lets tabs precede the terminator. */
+function heredocs(instruction: string): { end: string; tabs: boolean }[] {
+  if (!HEREDOC_INSTRUCTION.test(instruction)) return [];
+  // An unclosed quote is left over; Docker reads no heredoc then.
+  if (instruction.replace(SHELL_WORD, "").trim()) return [];
+  return (instruction.match(SHELL_WORD) ?? []).flatMap((word) => {
+    const m = /^\d*<<(-?)[ \t]*([^<]+)$/.exec(word);
+    const end = m?.[2]!.replace(/["'\\]/g, "");
+    return end ? [{ end, tabs: !!m![1] }] : [];
+  });
+}
+
+/** The escape character set by an `# escape=` directive, which only counts at the top of the file. */
+function dockerfileEscape(lines: string[]): string {
+  for (const line of lines) {
+    const m = /^\s*#\s*(syntax|check|escape)\s*=(.+)$/i.exec(line);
+    if (!m) break;
+    if (m[1]!.toLowerCase() === "escape") return m[2]!.trim();
+  }
+  return "\\";
+}
+
+/** Instructions with their continuation lines joined, at the line they start on; heredoc text is left out. */
+export function dockerfileInstructions(text: string): { line: number; text: string }[] {
+  const lines = text.split(/\r?\n/);
+  const continued = dockerfileEscape(lines) === "`" ? /(^|[^`])`[ \t]*$/ : /(^|[^\\])\\[ \t]*$/;
+  const out: { line: number; text: string }[] = [];
+  let open: { line: number; text: string } | null = null;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (/^\s*(?:#|$)/.test(line)) continue;
+    open ??= { line: i, text: "" };
+    open.text += line.replace(continued, "$1");
+    if (continued.test(line)) continue;
+    out.push(open);
+    for (const { end, tabs } of heredocs(open.text)) {
+      const at = lines.findIndex((l, n) => n > i && (tabs ? l.replace(/^\t+/, "") : l) === end);
+      if (at < 0) break;
+      i = at;
+    }
+    open = null;
+  }
+  if (open) out.push(open);
+  return out;
+}
+
+/** Every `FROM` instruction; a named stage (`AS build`) is built with `--target`, the last one whole. */
 export function dockerfileTargets(text: string): DockerTarget[] {
   const out: Array<Extract<DockerTarget, { kind: "build" }>> = [];
-  text.split("\n").forEach((line, i) => {
-    const m = /^\s*FROM\s+(?:--\S+\s+)*\S+(?:\s+AS\s+([\w.-]+))?\s*$/i.exec(line.replace(/\r$/, ""));
-    if (m) out.push({ kind: "build", line: i, stage: m[1] ?? null, last: false });
-  });
+  for (const instruction of dockerfileInstructions(text)) {
+    const m = /^\s*FROM\s+(?:--\S+\s+)*\S+(?:\s+AS\s+([\w.-]+))?\s*$/i.exec(instruction.text);
+    if (m) out.push({ kind: "build", line: instruction.line, stage: m[1] ?? null, last: false });
+  }
   if (out.length) out[out.length - 1]!.last = true;
   return out;
 }

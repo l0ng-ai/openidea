@@ -129,4 +129,32 @@ describe("assets while a reply streams", () => {
       "#9",
     ]);
   });
+
+  it("re-evaluates cached entry findings once repoRemotes resolves a cd target", () => {
+    const entry: AgentEntry = {
+      type: "tool",
+      id: "gh-cd",
+      title: "cd /work/repos/app && gh pr view 42 --json title",
+      kind: "execute",
+      status: "completed",
+      locations: [],
+      output: null,
+      diffs: [],
+    };
+    const parentTask = { cwd: "/work/repos", projectRoot: "/work/repos" };
+    expect(
+      extractSessionAssets({
+        task: parentTask,
+        entries: [entry],
+        repoRemotes: new Map([["/work/repos/app", null]]),
+      }).pullRequests,
+    ).toEqual([]);
+    expect(
+      extractSessionAssets({
+        task: parentTask,
+        entries: [entry],
+        repoRemotes: new Map([["/work/repos/app", "git@github.com:acme/app.git"]]),
+      }).pullRequests.map((pr) => [pr.repo, pr.number]),
+    ).toEqual([["acme/app", 42]]);
+  });
 });

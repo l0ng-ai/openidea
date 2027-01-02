@@ -153,6 +153,46 @@ describe("while edits place icons again", () => {
     v.dispatch({ effects: setImpl.of([2]) });
     expect(spacerIcons(v)).toBe(2);
   });
+
+  it("leaves the sources alone on a caret move, and still narrows once settled", () => {
+    const runMarkers = vi.fn(dots("run", run));
+    const implMarkers = vi.fn(dots("impl", impl));
+    const reserve = vi.fn(() => true);
+    view = new EditorView({
+      state: EditorState.create({
+        doc: DOC,
+        extensions: [
+          run,
+          impl,
+          iconAreaExtension,
+          iconAreaSource.of({ order: 10, markers: runMarkers }),
+          iconAreaSource.of({ order: 50, markers: implMarkers, reserve }),
+        ],
+      }),
+      parent: document.body,
+    });
+    const v = view;
+    expect(spacerIcons(v)).toBe(2);
+
+    // Both icons go away: the area holds its width while a source reserves one.
+    v.dispatch({ effects: setImpl.of([]) });
+    vi.advanceTimersByTime(SETTLE_MS - 1);
+    v.dispatch({ effects: setRun.of([]) });
+    expect(reserve).toHaveBeenCalled();
+    expect(spacerIcons(v)).toBe(2);
+
+    runMarkers.mockClear();
+    implMarkers.mockClear();
+    reserve.mockClear();
+    v.dispatch({ selection: { anchor: lineStart(v.state, 2) } });
+    expect(runMarkers).not.toHaveBeenCalled();
+    expect(implMarkers).not.toHaveBeenCalled();
+    expect(reserve).not.toHaveBeenCalled();
+    expect(spacerIcons(v)).toBe(2);
+
+    vi.advanceTimersByTime(1);
+    expect(spacerIcons(v)).toBe(1);
+  });
 });
 
 it("moves a line's marker down with its text when Enter is pressed at the line's start", () => {

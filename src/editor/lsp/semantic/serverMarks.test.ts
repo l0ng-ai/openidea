@@ -8,6 +8,9 @@ import type { SemanticTokens } from "@/platform/ipc";
 import type { EditorDocContext } from "@/editor/api";
 import { lspDoc } from "../lsp";
 import { highlightingLevelField, setHighlightingLevel } from "../../core/cm/localAppearance";
+import "./javascript";
+import "./kotlin";
+import "./scala";
 import { languageSemantics, semanticExtension, semanticHighlights } from "./index";
 
 const server = vi.hoisted(() => ({ answers: [] as Array<SemanticTokens | null> }));

@@ -19,7 +19,7 @@ fn fixture() -> PathBuf {
 }
 
 async fn setup(tmp: &Path, consent: &Consent) -> (Arc<Host>, Arc<PluginHost>, PathBuf) {
-    let root = dunce::canonicalize(tmp).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp).unwrap().join("project");
     for file in ["java/app/App.java", "javatests/app/AppTest.java", "out/gen.txt", "lib/guava.jar"] {
         let file = root.join(file);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();

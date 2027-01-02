@@ -13,6 +13,7 @@
  * closes the window (the last one exits the app). When `general.closeTabsWithWindow` is on, that
  * close drops the saved editor tabs.
  */
+import { confirmDiscardMergeResult } from "@/workbench/mergeResult";
 import { hasReviewDrafts } from "@/workbench/review/diffSession";
 import { confirmDiscardComments } from "@/workbench/review/confirmDiscard";
 import { createElement } from "react";
@@ -86,7 +87,8 @@ export function dirtyCount(): number {
 
 /**
  * Side-effect-free: whether this window holds unsaved text or custom documents (notebooks
- * included), unsent inline review comments, an unsaved Automation prompt or unsent Agent images.
+ * included), unsent inline review comments (on an agent's changes too), an unsaved Automation
+ * prompt or unsent Agent images.
  * Hibernation leaves such a tab awake.
  */
 export function hasUnsavedChanges(): boolean {
@@ -95,7 +97,11 @@ export function hasUnsavedChanges(): boolean {
   if (hasReviewDrafts()) return true;
   const ctx = getContext();
   return (
-    ctx.unsavedAutomationPrompt === true || ctx.unsavedGitHubReviewComment === true || ctx.unsentAgentImages === true
+    ctx.unsavedMergeResult === true ||
+    ctx.unsavedAutomationPrompt === true ||
+    ctx.unsavedGitHubReviewComment === true ||
+    ctx.unsentAgentImages === true ||
+    ctx.unsentAgentComments === true
   );
 }
 
@@ -174,7 +180,7 @@ export interface CloseDeps {
   disableConfirmExit: () => Promise<void>;
   disableConfirmTerminate: () => Promise<void>;
   disableConfirmTerminateAgents?: () => Promise<void>;
-  /** Saves the Stop / Keep Backend choice of a remote window's close when Don't ask again is checked. */
+  /** Saves the Stop / Keep Project choice of a remote window's close when Don't ask again is checked. */
   rememberRemoteClose?: (choice: "keep" | "stop") => Promise<void>;
   /** Running Run/Debug process names in this window. */
   runningProcesses: () => Promise<readonly string[]>;
@@ -190,6 +196,7 @@ export interface CloseDeps {
   waitForProcesses?: () => Promise<void>;
   onSaveFailed: (e: unknown) => void;
   confirmDiscardAutomationPrompt?: () => Promise<boolean>;
+  confirmMergeResult?: () => Promise<boolean>;
   confirmReviewDrafts?: () => Promise<boolean>;
   /** Stops custom document edits/execution before reading their final dirty state. */
   prepareClose?: () => Promise<EditorCloseSession | undefined>;
@@ -271,6 +278,7 @@ async function confirmClose(input: CloseInput, deps: CloseDeps): Promise<boolean
   let authorized = false;
   try {
     if ((await deps.confirmDiscardAutomationPrompt?.()) === false) return false;
+    if ((await deps.confirmMergeResult?.()) === false) return false;
     if ((await deps.confirmReviewDrafts?.()) === false) return false;
     session = await deps.prepareClose?.();
     const dirty = input.dirty + (session?.dirty ?? 0);
@@ -322,7 +330,9 @@ const defaultDeps: CloseDeps = {
     await maybeEditorService()?.saveAll(opts);
   },
   confirmDiscardAutomationPrompt: async () => maybeAgentsService()?.confirmDiscardAutomationPrompt?.() ?? true,
-  confirmReviewDrafts: async () => !hasReviewDrafts() || confirmDiscardComments(),
+  confirmMergeResult: async () => getContext().unsavedMergeResult !== true || confirmDiscardMergeResult(),
+  confirmReviewDrafts: async () =>
+    (!hasReviewDrafts() && getContext().unsentAgentComments !== true) || confirmDiscardComments(),
   prepareClose: async () => maybeEditorService()?.prepareClose?.(),
   disableConfirmExit: async () => {
     const r = await commands.settingsSet("global", "general.confirmExit", "false");
@@ -377,13 +387,29 @@ async function processNames(deps: CloseDeps): Promise<string[]> {
   return [...new Set(await deps.runningProcesses().catch(() => []))].filter(Boolean);
 }
 
+/** How long a close waits for the project's host: one that never answers must not keep the window open. */
+export const HOST_ANSWER_MS = 5_000;
+
+/** `answer`, or `fallback` when it fails or the host doesn't give it in time. */
+async function answerOr<T, F>(answer: Promise<T>, fallback: F): Promise<T | F> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<F>((resolve) => {
+    timer = setTimeout(() => resolve(fallback), HOST_ANSWER_MS);
+  });
+  try {
+    return await Promise.race([answer.catch(() => fallback), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** On failure ask about both running processes and drafts that might stay behind. */
 async function isShared(deps: CloseDeps): Promise<boolean | null> {
-  return deps.projectShared ? deps.projectShared().catch(() => null) : false;
+  return deps.projectShared ? answerOr(deps.projectShared(), null) : false;
 }
 
 async function agentTasksForClose(deps: CloseDeps): Promise<readonly RunningAgentTask[]> {
-  return (await deps.runningAgentTasks?.().catch(() => [])) ?? [];
+  return deps.runningAgentTasks ? answerOr(deps.runningAgentTasks(), []) : [];
 }
 
 let closing = false;
@@ -506,8 +532,8 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean | "quit"> {
           title: tx("Close Remote Development Window"),
           body: createElement(RemoteCloseMessage, { session: remote.session }),
           buttons: [
-            { id: "stop", label: tx("Stop Backend") },
-            { id: "keep", label: tx("Keep Backend Running"), primary: true },
+            { id: "stop", label: tx("Stop Project") },
+            { id: "keep", label: tx("Keep Project Running"), primary: true },
           ],
           checkbox: t("app.exit.dontAsk"),
         });
@@ -604,7 +630,7 @@ async function onCloseRequested(deps: CloseDeps): Promise<boolean | "quit"> {
 
 async function discardRemoteChanges() {
   // Unlike an unexpected transport loss, Don't Save must not keep these buffers for reattachment.
-  await Promise.all([...dirtyDocumentIds()].map((doc) => call(commands.docClose(doc))));
+  await answerOr(Promise.all([...dirtyDocumentIds()].map((doc) => call(commands.docClose(doc)))), null);
 }
 
 /**
@@ -693,6 +719,7 @@ async function confirmQuit(deps: CloseDeps): Promise<boolean> {
         ...raisingBeforeAsk(deps),
         prepareClose: undefined,
         confirmDiscardAutomationPrompt: undefined,
+        confirmMergeResult: undefined,
         confirmReviewDrafts: undefined,
       },
     );

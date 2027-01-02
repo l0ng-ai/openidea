@@ -24,7 +24,7 @@ import {
   useProjectTree,
 } from "./store";
 import { beginNew, commitEditing, copySelection, paste, transfer } from "./operations";
-import { closeFileRefactorDialog, pendingFileRefactorDialog } from "./FileRefactorDialogs";
+import { closeFileRefactorDialog, pendingFileRefactorDialog } from "./fileRefactorState";
 import { provideNotificationService } from "@/workbench/contributions";
 
 const ROOT = "/p";

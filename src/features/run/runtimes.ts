@@ -1,15 +1,14 @@
 /**
  * Runtime lookup for run-context producers: `sdk_locate_tools` (project-local
  * `node_modules/.bin`, then the search path, with versions), cached for a
- * minute per directory. Without that command (an older backend) Node.js and
- * Rust come from SDK discovery and everything else resolves at launch.
+ * minute per directory.
  */
 import { validateLanguages } from "@/platform/languageSettings";
 import { useProject } from "@/platform/project";
 import { withRunTarget } from "@/platform/runTargetSelection";
 import { call, commands, isTauri } from "@/platform/ipc";
 import { isWindows } from "./jvmTypes";
-import { projectJavaLauncher, type LocatedTool, type ToolEnv } from "./producers";
+import { OPTIMISTIC, projectJavaLauncher, type LocatedTool, type ToolEnv } from "./producers";
 
 const TTL = 60_000;
 
@@ -21,29 +20,12 @@ interface Entry {
 const cache = new Map<string, Entry>();
 let compileDir: string | null = null;
 let macosSysroot: string | null = null;
-let locateUnavailable = false;
 
 export function clearRuntimeCache() {
   cache.clear();
-  locateUnavailable = false;
 }
 
 const dirOf = (p: string) => p.slice(0, p.lastIndexOf("/")) || "/";
-
-async function viaSdkDetect(names: string[]): Promise<Map<string, LocatedTool | null | undefined>> {
-  const out = new Map<string, LocatedTool | null | undefined>();
-  for (const n of names) out.set(n, undefined);
-  if (names.includes("node")) {
-    const nodes = await call(commands.sdkDetect("node")).catch(() => []);
-    const node = nodes.find((s) => s.source === "path") ?? nodes[0];
-    out.set("node", node ? { path: node.path, version: node.version } : null);
-  }
-  if (names.includes("rustc")) {
-    const rust = (await call(commands.sdkDetect("rust")).catch(() => []))[0];
-    if (rust) out.set("rustc", { path: `${rust.path.replace(/\/+$/, "")}/rustc`, version: rust.version });
-  }
-  return out;
-}
 
 /** Looks up `names` near `file` (cached). */
 export async function locateTools(
@@ -55,26 +37,22 @@ export async function locateTools(
   const out = new Map<string, LocatedTool | null | undefined>();
   const todo: string[] = [];
   for (const n of names) {
-    const hit = cache.get(`${near}|${n}`);
+    const key = `${near}|${n}`;
+    const hit = cache.get(key);
     if (hit && now - hit.at < TTL) out.set(n, hit.tool);
-    else todo.push(n);
+    else {
+      if (hit) cache.delete(key);
+      todo.push(n);
+    }
+  }
+  if (cache.size > 512) {
+    for (const [key, entry] of cache) if (now - entry.at >= TTL) cache.delete(key);
   }
   if (!todo.length || !isTauri()) return out;
-  let found: Map<string, LocatedTool | null | undefined>;
-  if (!locateUnavailable) {
-    try {
-      const res = await call(commands.sdkLocateTools(todo, near || null));
-      compileDir = res.compileDir;
-      macosSysroot = res.macosSysroot ?? null;
-      found = new Map(res.tools.map((t) => [t.name, t.path ? { path: t.path, version: t.version } : null]));
-    } catch {
-      // The backend predates `sdk_locate_tools` (needs a restart).
-      locateUnavailable = true;
-      found = await viaSdkDetect(todo);
-    }
-  } else {
-    found = await viaSdkDetect(todo);
-  }
+  const res = await call(commands.sdkLocateTools(todo, near || null));
+  compileDir = res.compileDir;
+  macosSysroot = res.macosSysroot ?? null;
+  const found = new Map(res.tools.map((t) => [t.name, t.path ? { path: t.path, version: t.version } : null]));
   for (const n of todo) {
     const tool = found.get(n);
     out.set(n, tool);
@@ -159,7 +137,7 @@ export async function toolEnv(
   ]);
   return {
     tool: (n) => tools.get(n),
-    compileDir: compileDir ?? "/tmp/openidea-run",
+    compileDir: compileDir ?? OPTIMISTIC.compileDir,
     macosSysroot,
     windows: isWindows(),
     // A single Java file runs on the Project JDK, like the project's own launch

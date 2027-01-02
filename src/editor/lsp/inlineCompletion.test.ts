@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { EditorSelection, EditorState } from "@codemirror/state";
+import { autocompletion, completionStatus, startCompletion } from "@codemirror/autocomplete";
+import { EditorSelection, EditorState, StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { InlineCompletionItem } from "@/bindings";
 
@@ -27,6 +28,7 @@ const {
 } = await import("./inlineCompletion");
 const { lspDoc } = await import("./lsp");
 const { clearBackoffs } = await import("./availability");
+const { useAiPolicy } = await import("@/platform/aiPolicy");
 
 const item = (insertText: string, extra: Partial<InlineCompletionItem> = {}): InlineCompletionItem => ({
   insertText,
@@ -42,6 +44,7 @@ afterEach(() => {
   views.splice(0).forEach((v) => v.destroy());
   vi.clearAllMocks();
   clearBackoffs();
+  useAiPolicy.setState({ projectNoai: false });
 });
 
 function editor(doc: string, caret = doc.length) {
@@ -77,6 +80,37 @@ describe("inline completion", () => {
     expect(ghostDom(view)).toBe("o(1);");
   });
 
+  it("is suppressed by the project's .noai marker", async () => {
+    const view = editor("let x = ");
+    useAiPolicy.setState({ projectNoai: true });
+    expect(await requestInline(view, true)).toBe(false);
+    expect(ipc.lspInlineCompletion).not.toHaveBeenCalled();
+
+    useAiPolicy.setState({ projectNoai: false });
+    expect(await suggest(view, item("foo()"))).toBe(true);
+    expect(ipc.lspInlineCompletion).toHaveBeenCalledOnce();
+    expect(ghostDom(view)).toBe("foo()");
+  });
+
+  it.each(["before", "after"])("hides a suggestion arriving %s the lookup opens", async (when) => {
+    const view = editor("let x = ");
+    view.dispatch({
+      effects: StateEffect.appendConfig.of(
+        autocompletion({ override: [() => ({ from: 8, options: [{ label: "foo" }] })] }),
+      ),
+    });
+    if (when === "before") {
+      await suggest(view, item("bar"));
+      expect(ghostDom(view)).toBe("bar");
+    }
+    startCompletion(view);
+    await vi.waitFor(() => expect(completionStatus(view.state)).toBe("active"));
+    if (when === "after") await suggest(view, item("bar"));
+    expect(ghostDom(view)).toBeNull();
+    expect(acceptInline(view)).toBe(false);
+    expect(completionStatus(view.state)).toBe("active");
+  });
+
   it("stays while the typed text matches it and goes when it doesn't", async () => {
     const view = editor("let x = ");
     await suggest(view, item("foo()"));
@@ -89,6 +123,55 @@ describe("inline completion", () => {
     });
     expect(view.state.field(ghostField)).toBeNull();
     expect(ghostDom(view)).toBeNull();
+  });
+
+  it("requests suggestions after a line break and after paste, but not after accepting", async () => {
+    const view = editor("if (flag) {");
+    // Enter: a newline (with auto-indent) counts as an input.
+    view.dispatch({
+      changes: { from: 11, insert: "\n    " },
+      selection: EditorSelection.cursor(16),
+      userEvent: "input",
+    });
+    ipc.lspInlineCompletion.mockResolvedValueOnce({ status: "ok", data: [] });
+    await new Promise((r) => setTimeout(r, 120));
+    expect(ipc.lspInlineCompletion).toHaveBeenCalledTimes(1);
+    // Multi-line paste counts too.
+    ipc.lspInlineCompletion.mockClear();
+    view.dispatch({
+      changes: { from: 16, insert: "foo()\n" },
+      selection: EditorSelection.cursor(22),
+      userEvent: "input.paste",
+    });
+    ipc.lspInlineCompletion.mockResolvedValueOnce({ status: "ok", data: [] });
+    await new Promise((r) => setTimeout(r, 120));
+    expect(ipc.lspInlineCompletion).toHaveBeenCalledTimes(1);
+    // Accepting a suggestion must not trigger another request.
+    ipc.lspInlineCompletion.mockClear();
+    const accepting = editor("let x = fo");
+    await suggest(accepting, item("foo()"));
+    acceptInline(accepting);
+    await new Promise((r) => setTimeout(r, 120));
+    expect(ipc.lspInlineCompletion).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops the ghost when typed text is deleted and re-requests the shorter prefix", async () => {
+    const view = editor("let x = ");
+    await suggest(view, item("foo()"));
+    view.dispatch({ changes: { from: 8, insert: "f" }, selection: EditorSelection.cursor(9), userEvent: "input.type" });
+    expect(ghostDom(view)).toBe("oo()");
+    // Backspace over `f`: the old suggestion must go away at once...
+    view.dispatch({
+      changes: { from: 7, to: 8, insert: "" },
+      selection: EditorSelection.cursor(7),
+      userEvent: "delete",
+    });
+    expect(view.state.field(ghostField)).toBeNull();
+    expect(ghostDom(view)).toBeNull();
+    // ...and a fresh request for the shorter prefix goes out after the debounce.
+    ipc.lspInlineCompletion.mockResolvedValueOnce({ status: "ok", data: [] });
+    await new Promise((r) => setTimeout(r, 120));
+    expect(ipc.lspInlineCompletion).toHaveBeenCalledTimes(2);
   });
 
   it("accepts the whole suggestion or its next word, and runs its command", async () => {

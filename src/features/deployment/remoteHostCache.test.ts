@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RemoteEntry, RemoteTreeCache } from "@/bindings";
-import { DEFAULT_DEPLOYMENT_SERVER, deploymentCachePrefix } from "@/platform/remoteSettings";
+import { deploymentCachePrefix } from "@/platform/remoteHostCache";
+import { DEFAULT_DEPLOYMENT_SERVER } from "@/platform/remoteSettings";
 import {
   cacheLocation,
   cachedState,
@@ -315,6 +316,15 @@ it("refresh keeps the rows while it reads again", async () => {
   expect(names("/zone/data")).toEqual(["b.txt", "d.txt"]);
   release();
   await refreshing;
+});
+
+it("refresh forgets a collapsed folder's listing, which is read when it is expanded", async () => {
+  await ensureRoot(server);
+  await loadFolder(server, "/zone/data");
+  expect(names("/zone/data")).toBeDefined();
+  await refreshAll(server);
+  expect(names("/zone")).toEqual(["data"]);
+  expect(names("/zone/data")).toBeUndefined();
 });
 
 it("refresh clears the errors of folders it does not read again", async () => {

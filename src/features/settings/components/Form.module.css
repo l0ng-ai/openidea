@@ -114,7 +114,8 @@
   min-width: 0;
   min-height: var(--h-field);
 }
-.control > * {
+/* No specificity: a page's own field width wins whichever stylesheet loads first. */
+:where(.control > *) {
   max-width: 100%;
 }
 .hint {
@@ -123,6 +124,8 @@
   color: var(--fg-subtle);
   font-size: var(--fs-small);
   line-height: 1.4;
+  /* An option or a path in a hint must not widen a narrow page. */
+  overflow-wrap: anywhere;
   padding-bottom: 2px;
 }
 .toggleRow {

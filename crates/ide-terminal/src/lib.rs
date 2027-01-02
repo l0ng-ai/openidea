@@ -1,6 +1,9 @@
 //! Integrated terminal sessions over a native PTY, or over a [`TerminalChannel`]
 //! such as an SSH shell. Rendering is xterm.js.
 
+mod completion;
+mod fish;
+mod history;
 mod integration;
 mod scrollback;
 
@@ -18,6 +21,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
+
+pub use completion::{FishLine, TerminalCompletionRequest, TerminalSuggestion, TerminalSuggestionKind, complete};
+pub use history::history;
 
 /// Output is flushed to the UI at most this long after the first unsent byte (Max FPS
 /// Unlimited; a lower setting batches longer, see `ide_core::output_rate`).
@@ -279,6 +285,8 @@ struct Session {
     /// The process started is a launcher of the real shell (see [`is_git_launcher`]).
     #[cfg_attr(not(windows), allow(dead_code))]
     launcher: bool,
+    /// The fish that was started here, when the shell is fish.
+    fish: Option<String>,
 }
 
 type Sessions = Arc<Mutex<HashMap<TerminalId, Arc<Session>>>>;
@@ -295,6 +303,11 @@ enum Msg {
 
 /// Runs when a PTY exits, before the exit event is forwarded to the current sink.
 pub type TerminalExitHook = Arc<dyn Fn(Option<i32>) + Send + Sync>;
+
+enum Launch<'a> {
+    Shell(Option<&'a str>),
+    Program,
+}
 
 impl TerminalManager {
     pub fn new() -> Self {
@@ -313,7 +326,20 @@ impl TerminalManager {
         on_output: Box<dyn Fn(String) + Send>,
         on_exit: Option<TerminalExitHook>,
     ) -> IdeResult<TerminalInfo> {
-        self.spawn_impl(options, (key, viewer), sink, on_output, on_exit, false)
+        self.spawn_impl(options, (key, viewer), sink, on_output, on_exit, Launch::Shell(None))
+    }
+
+    /// Activate a trusted project's environment before the first prompt where the shell supports it.
+    /// The command comes from the host, never from the terminal's IPC options.
+    pub fn spawn_shell(
+        &self,
+        options: TerminalOptions,
+        activation: Option<&str>,
+        owner: (String, String),
+        sink: SharedSink,
+        on_output: Box<dyn Fn(String) + Send>,
+    ) -> IdeResult<TerminalInfo> {
+        self.spawn_impl(options, owner, sink, on_output, None, Launch::Shell(activation))
     }
 
     /// Runs an approved absolute executable with exact arguments and cwd.
@@ -332,7 +358,7 @@ impl TerminalManager {
         {
             return Err(IdeError::invalid("a program PTY requires an absolute executable and an existing cwd"));
         }
-        self.spawn_impl(options, (key, viewer), sink, on_output, on_exit, true)
+        self.spawn_impl(options, (key, viewer), sink, on_output, on_exit, Launch::Program)
     }
 
     fn spawn_impl(
@@ -342,8 +368,12 @@ impl TerminalManager {
         sink: SharedSink,
         on_output: Box<dyn Fn(String) + Send>,
         on_exit: Option<TerminalExitHook>,
-        exact: bool,
+        launch: Launch<'_>,
     ) -> IdeResult<TerminalInfo> {
+        let (exact, mut activation) = match launch {
+            Launch::Shell(line) => (false, line),
+            Launch::Program => (true, None),
+        };
         let spawn_started = Instant::now();
         let size = pty_size(options.cols, options.rows);
         let pair = native_pty_system().openpty(size).map_err(|e| IdeError::internal(format!("openpty failed: {e}")))?;
@@ -362,7 +392,10 @@ impl TerminalManager {
             env.insert("CHERE_INVOKING".to_owned(), "1".to_owned());
         }
         if options.shell_integration && !exact {
-            integration::apply(&shell_kind(&shell), &mut args, &mut env);
+            let kind = shell_kind(&shell);
+            if integration::apply(&kind, &mut args, &mut env, activation) {
+                activation = None;
+            }
         }
         let mut cmd = CommandBuilder::new(&shell);
         cmd.args(&args);
@@ -380,7 +413,7 @@ impl TerminalManager {
         // block and CreateProcessW fails with os error 87 (#6806). Build the
         // child's environment from sanitized host vars instead.
         cmd.env_clear();
-        for (k, v) in ide_core::process::spawnable_host_vars_in(&cwd) {
+        for (k, v) in ide_core::process::spawnable_launch_vars_in(&cwd, env.keys()) {
             cmd.env(k, v);
         }
         for (k, v) in env {
@@ -444,6 +477,7 @@ impl TerminalManager {
             started: Instant::now(),
             input_logged: AtomicBool::new(false),
             launcher: cfg!(windows) && is_git_launcher(&shell),
+            fish: (Path::new(&shell).file_name() == Some("fish".as_ref())).then(|| shell.clone()),
         });
         self.sessions.lock().insert(id, session);
 
@@ -481,6 +515,10 @@ impl TerminalManager {
         // `ms`: the PTY and the shell process (not the shell's own start-up, see "first output").
         let ms = spawn_started.elapsed().as_millis();
         tracing::info!(%id, shell, pid = ?info.pid, cols = size.cols, rows = size.rows, ms, "terminal spawned");
+        // Keep the existing input path for shells without startup hooks or with integration disabled.
+        if let Some(line) = activation {
+            let _ = self.write(id, &format!(" {line}\r"));
+        }
         Ok(info)
     }
 
@@ -512,6 +550,7 @@ impl TerminalManager {
             started: Instant::now(),
             input_logged: AtomicBool::new(false),
             launcher: false,
+            fish: None,
         });
         self.sessions.lock().insert(id, session);
         let receiver = feed.into_parts();
@@ -575,14 +614,24 @@ impl TerminalManager {
         Ok(())
     }
 
+    /// The fish a terminal was started with; none when its shell is another one.
+    pub fn fish_program(&self, id: TerminalId) -> Option<String> {
+        self.session(id).ok()?.fish.clone()
+    }
+
     /// Whether the shell is running a command, so closing its tab should ask first
     /// (as IDEA does). On Unix: the PTY's foreground process
     /// group isn't the shell's, i.e. a job is in the foreground (background helpers
-    /// such as prompt daemons don't count). On Windows: the shell has child processes.
+    /// such as prompt daemons don't count). On Windows: child processes or a Git Bash
+    /// command reported by shell integration.
     pub fn is_busy(&self, id: TerminalId) -> IdeResult<bool> {
         let session = self.session(id)?;
         if session.exited.load(Ordering::Acquire) {
             return Ok(false);
+        }
+        // Git Bash can emit OSC 133;C before the MSYS process appears in the Windows snapshot.
+        if session.launcher && session.output.lock().scrollback.command_running {
+            return Ok(true);
         }
         Ok(busy_sessions(std::slice::from_ref(&session))[0])
     }
@@ -1738,6 +1787,85 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_profiles_proxy_replaces_the_ides() {
+        thread_local! {
+            static FORWARDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+        // The forwarder is never used where the environment names a proxy.
+        let inherited = ide_core::proxy_settings::PROXY_ENV.iter().any(|name| std::env::var_os(name).is_some());
+        ide_core::process::set_auto_proxy(|| FORWARDER.get().then(|| "http://127.0.0.1:1".to_owned()));
+        FORWARDER.set(true);
+        use ide_core::proxy_settings::{ProxyMode, ProxySettings, set_proxy};
+        let manual = ProxySettings { mode: ProxyMode::Manual, host: "ours".into(), port: 1, ..Default::default() };
+        for (proxy, own, expected) in [
+            (ProxySettings::default(), "OPENIDEA_X", "<http://127.0.0.1:1|http://127.0.0.1:1>"),
+            (ProxySettings::default(), "HTTPS_PROXY", "<mine|>"),
+            (manual.clone(), "OPENIDEA_X", "<http://ours:1|http://ours:1>"),
+            (manual.clone(), "HTTPS_PROXY", "<mine|>"),
+            (manual, "https_proxy", "<|mine>"),
+        ] {
+            if inherited && !proxy.manual() {
+                continue;
+            }
+            set_proxy(proxy);
+            let h = harness();
+            let mut opts = sh("printf '<%s|%s>' \"$HTTPS_PROXY\" \"$https_proxy\"");
+            opts.env.insert(own.into(), "mine".into());
+            let (info, rx) = spawn_collect(&h, opts);
+            assert_eq!(wait_exit(&h, info.id), Some(0));
+            let out: String = rx.try_iter().collect();
+            set_proxy(ProxySettings::default());
+            assert!(out.contains(expected), "{out:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn activation_precedes_the_first_prompt_without_echo_or_history() {
+        let home = std::env::temp_dir().join(format!("openidea-activation-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("activate me"), "export VIRTUAL_ENV=/test/env\necho activation-output >&2\n").unwrap();
+        for shell in ["/bin/bash", "/bin/zsh"] {
+            if !Path::new(shell).exists() {
+                continue;
+            }
+            let h = harness();
+            let mut opts = sh("");
+            opts.shell = Some(shell.into());
+            opts.args = vec!["-i".into()];
+            opts.cwd = home.clone().into();
+            opts.shell_integration = true;
+            for key in ["HOME", "ZDOTDIR"] {
+                opts.env.insert(key.into(), home.to_string_lossy().into_owned());
+            }
+            let (tx, rx) = mpsc::channel();
+            let info = h
+                .manager
+                .spawn_shell(
+                    opts,
+                    Some("source './activate me'"),
+                    ("test".into(), "test".into()),
+                    h.sink.clone(),
+                    Box::new(move |chunk| {
+                        let _ = tx.send(chunk);
+                    }),
+                )
+                .unwrap();
+            let first = read_until(&rx, "\x1b]133;B\x07");
+            h.manager.write(info.id, "history\n").unwrap();
+            let history = read_until(&rx, "\x1b]133;B\x07");
+            h.manager.write(info.id, "exit\n").unwrap();
+            wait_exit(&h, info.id);
+            assert!(first.contains("VIRTUAL_ENV=/test/env\x07"), "{shell}: {first:?}");
+            assert_eq!(first.matches("activation-output").count(), 1, "{shell}: {first:?}");
+            assert!(!first.contains("activate me"), "{shell}: {first:?}");
+            assert!(!history.contains("activate me"), "{shell}: {history:?}");
+        }
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn bash_integration_reports_cwd() {
         if !Path::new("/bin/bash").exists() {
             return;
@@ -2639,6 +2767,45 @@ mod windows_busy {
         out
     }
 
+    /// cmd marks its prompt and folder, and follows `cd`.
+    #[test]
+    fn cmd_integration_marks_the_prompt_and_folder() {
+        let manager = TerminalManager::new();
+        let (info, rx) = spawn(&manager, "cmd.exe", true);
+        let end = "\x1b]133;B\x1b\\";
+        let out = pump(&manager, info.id, &rx, end, Duration::from_secs(20));
+        assert!(out.contains("\x1b]133;OpenIDEA;History;cmd;\x1b\\") && out.contains(end), "{out:?}");
+        manager.write(info.id, "cd /d C:\\Windows\r").unwrap();
+        let folder = "\x1b]133;OpenIDEA;Cwd;C:\\Windows\x1b\\";
+        let out = pump(&manager, info.id, &rx, folder, Duration::from_secs(20));
+        assert!(out.contains(folder), "{out:?}");
+        let _ = manager.kill(info.id);
+    }
+
+    /// PowerShell's integration marks the prompt and completes the typed line on a key. No command runs:
+    /// it would stay in the user's own history.
+    #[test]
+    fn powershell_integration_marks_the_prompt_and_completes() {
+        for shell in ["powershell.exe", "pwsh.exe"] {
+            if find_in_path(shell).is_none() {
+                eprintln!("{shell} is not installed: skipped");
+                continue;
+            }
+            let manager = TerminalManager::new();
+            let (info, rx) = spawn(&manager, shell, true);
+            let ready = "\x1b]133;OpenIDEA;History;powershell;";
+            let out = pump(&manager, info.id, &rx, ready, Duration::from_secs(30));
+            assert!(out.contains("\x1b]133;B\x07") && out.contains(ready), "{shell}: {out:?}");
+
+            manager.write(info.id, "Get-ChildItem -Rec\x1b[21;8~").unwrap();
+            // The typed line, the word's place and the match: "Get-ChildItem -Rec\n14\n4\nParameterName\t-Recurs…".
+            let reply = "Completion;R2V0LUNoaWxkSXRlbSAtUmVjCjE0CjQKUGFyYW1ldGVyTmFtZQktUmVjdXJz";
+            let out = pump(&manager, info.id, &rx, reply, Duration::from_secs(20));
+            assert!(out.contains(reply), "{shell}: {out:?}");
+            let _ = manager.kill(info.id);
+        }
+    }
+
     /// Git for Windows' `bin\bash.exe` runs the real bash as its child: an idle Git Bash
     /// must not count as running a command (closing its tab asked every time).
     #[test]
@@ -2681,8 +2848,11 @@ mod windows_busy {
         pump(&manager, info.id, &rx, "", Duration::from_millis(500));
         assert!(!manager.is_busy(info.id).unwrap());
         manager.write(info.id, "ping -n 20 127.0.0.1\r").unwrap();
-        pump(&manager, info.id, &rx, "", Duration::from_millis(500));
-        assert!(manager.is_busy(info.id).unwrap());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !manager.is_busy(info.id).unwrap() {
+            assert!(Instant::now() < deadline, "cmd never reported the running ping");
+            pump(&manager, info.id, &rx, "", Duration::from_millis(50));
+        }
         let _ = manager.kill(info.id);
     }
 }

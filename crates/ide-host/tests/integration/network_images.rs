@@ -18,7 +18,7 @@ fn over_smb(server: &str, path: &Path) -> PathBuf {
 #[test]
 fn images_on_a_share_are_read_only_where_a_project_is_open() {
     let tmp = tempfile::tempdir().unwrap();
-    let local = dunce::canonicalize(tmp.path()).unwrap();
+    let local = ide_core::canonicalize(tmp.path()).unwrap();
     let root = local.join("project");
     std::fs::create_dir_all(root.join("docs")).unwrap();
     for image in [root.join("docs/a.png"), local.join("outside.png")] {

@@ -226,7 +226,9 @@ export async function refreshAll(targetLike: RemoteHostLike) {
   const t = tree(target.id);
   if (!t.root || t.source !== sourceKey(target) || t.cached) return ensureRoot(target, true);
   // Read again in place: the rows stay while each folder's new listing replaces its old one.
-  patchTree(target.id, { error: null, folderErrors: {} });
+  // A collapsed folder is read when it is expanded, so its old listing goes.
+  const shown = Object.entries(t.listings).filter(([path]) => path === t.root || t.expanded.has(path));
+  patchTree(target.id, { listings: Object.fromEntries(shown), error: null, folderErrors: {} });
   await loadFolder(target, t.root);
   await Promise.all([...t.expanded].map((p) => loadFolder(target, p)));
 }

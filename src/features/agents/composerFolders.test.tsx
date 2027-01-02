@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { clearClipboardHistory, clipboardHistory, recordClipboard } from "@/editor/core/clipboardHistory";
+import { PasteHistoryDialogHost, registerPasteHistoryActions } from "@/editor/core/view/PasteHistoryDialog";
 import { copySourceOf, noteCopySource } from "@/platform/clipboardSource";
 import { EditorView } from "@codemirror/view";
 import { trackEditorCopies } from "./references";
@@ -7,6 +9,7 @@ import userEvent from "@testing-library/user-event";
 import { caretOf, setCaret, textOf, typeChars, typeIn } from "./composerTesting";
 import chipStyles from "./ReferenceChip.module.css";
 import { CHANGES_DRAG, FILES_DRAG, dragSession, useContextMenuStore } from "@/ui";
+import { LanguagePopupHost } from "@/workbench/LanguagePopup";
 import { EDITOR_TAB_MIME, provideEditorService, type EditorService } from "@/workbench/contributions";
 import { useProject } from "@/platform/project";
 import { installImeKeyGuard } from "@/platform/ime";
@@ -46,7 +49,8 @@ vi.mock("@/platform/openUrl", async (importOriginal) => ({
 
 import { Composer } from "./Composer";
 import { ReferencedText } from "./ReferenceChip";
-import { provideNotificationService, registerAgentContextSource } from "@/workbench/contributions";
+import { notifications, provideNotificationService, registerAgentContextSource } from "@/workbench/contributions";
+import type { AgentContext } from "@/workbench/contributions";
 import { useEditorRegistry, type TextEditorHandle } from "@/editor/api";
 import { composerDraft, flushComposerDrafts, loadSavedComposerDrafts, sendMessage, updateComposer } from "./store";
 import { emptyDraft, toPrompt } from "./composerModel";
@@ -212,11 +216,17 @@ describe("Composer dropped paths", () => {
     expect(toPrompt(composerDraft(ID)).files).toEqual(["/p/src/dir", "/p/src/a.ts"]);
   });
 
-  it("maps project files and folders into the task worktree, rejecting external paths", () => {
+  it("maps project files and folders into the task worktree and attaches external files", () => {
     const box = renderComposer("/worktree");
     drop(box, "/p/src/a.ts\n/p/src/dir/\n/external/a.ts\n/p-other/a.ts\n/p/../external/b.ts\nrelative.ts");
     expect(textOf(box)).toBe("@src/a.ts @src/dir/ ");
-    expect(toPrompt(composerDraft(ID)).files).toEqual(["/worktree/src/a.ts", "/worktree/src/dir"]);
+    expect(toPrompt(composerDraft(ID)).files).toEqual([
+      "/worktree/src/a.ts",
+      "/worktree/src/dir",
+      "/external/a.ts",
+      "/p-other/a.ts",
+      "/p/../external/b.ts",
+    ]);
   });
 
   describe("in a workspace", () => {
@@ -236,11 +246,11 @@ describe("Composer dropped paths", () => {
       ]);
     });
 
-    it("says why a path outside the projects is not added", () => {
+    it("says why a folder outside the projects is not added", () => {
       const notify = vi.fn();
       provideNotificationService({ notify } as never);
       const box = renderComposer();
-      drop(box, "/external/a.ts\n/front/b.ts");
+      drop(box, "/external/lib/\n/front/b.ts");
       expect(textOf(box)).toBe("@front/b.ts ");
       expect(notify).toHaveBeenCalledWith(
         expect.objectContaining({ title: "Only files of this window's projects can be referenced" }),
@@ -358,7 +368,7 @@ describe("Composer reference chips", () => {
   it("selects whole reference and link chips and clears the selected state when the caret collapses", () => {
     const box = renderComposer();
     act(() => updateComposer(ID, { files: [{ path: "/p/src/a.ts", rel: "src/a.ts" }] }));
-    const text = "@src/a.ts https://example.com text";
+    const text = "@src/a.ts https://github.com/o/r/pull/7 text";
     typeIn(box, text);
     const link = box.querySelector("[data-link-url]")!;
     expect(chips()[0]).not.toHaveClass(chipStyles.selected!);
@@ -530,14 +540,21 @@ describe("Composer links", () => {
     expect(textOf(box)).toBe("fix and see [the spec](https://a.dev/spec) ");
   });
 
+  it("keeps the URL of any other page as written", () => {
+    const box = renderComposer();
+    typeIn(box, "see https://example.com/a?b=1 ");
+    expect(links()).toHaveLength(0);
+    expect(screen.getByText("https://example.com/a?b=1")).toHaveClass(chipStyles.pending!);
+  });
+
   it("edits a link as text while the caret is at its end", () => {
     const box = renderComposer();
-    typeIn(box, "see https://a.dev/x ");
+    typeIn(box, "see https://github.com/o/r/pull/12 ");
     expect(links()).toHaveLength(1);
     fireEvent.keyDown(box, { key: "Backspace" });
     expect(links()).toHaveLength(0);
     fireEvent.keyDown(box, { key: "Backspace" });
-    expect(textOf(box)).toBe("see https://a.dev/");
+    expect(textOf(box)).toBe("see https://github.com/o/r/pull/1");
     setCaret(box, 0);
     expect(links()).toHaveLength(1);
   });
@@ -590,6 +607,27 @@ describe("Composer links", () => {
     fireEvent.click(chip);
     expect(openExternalUrl).toHaveBeenCalledWith("https://github.com/o/r/pull/12");
   });
+
+  it("formats simple Markdown around the chips of a sent message", () => {
+    const { container } = render(
+      <ReferencedText text={"## Goal\n- **see @src/a.ts now** and `pnpm test`\n- keep __init__"} cwd="/w" />,
+    );
+    // What a selection copies: the text as typed, but for the chip.
+    expect(container.textContent).toBe("## Goal\n- **see a.ts now** and `pnpm test`\n- keep __init__");
+    expect(container.querySelector("strong")).toHaveTextContent("Goal");
+    expect(container.querySelector("strong [data-ref-rel='src/a.ts']")).not.toBeNull();
+    expect(container.querySelector("code")?.textContent).toBe("pnpm test");
+  });
+
+  it("renders plain triple-backtick blocks as formatted markdown and labeled blocks as cards", () => {
+    const { container } = render(
+      <ReferencedText text={"```\n**bold** item\n```\n```ts\nconst x = 1;\n```"} cwd="/p" />,
+    );
+    const md = container.querySelector(`.${chipStyles.markdownBlock}`);
+    expect(md).not.toBeNull();
+    expect(md?.querySelector("strong")).toHaveTextContent("bold");
+    expect(screen.getByRole("group", { name: "TypeScript" })).toBeInTheDocument();
+  });
 });
 
 describe("Composer current file", () => {
@@ -632,6 +670,62 @@ describe("Composer current file", () => {
       typeIn(box, "again");
       await act(() => sendMessage(ID, false));
       expect(agentPrompt.mock.lastCall?.[1]).toEqual({ text: "again", files: [], images: [] });
+    } finally {
+      file.dispose();
+    }
+  });
+
+  it("sends the selected lines once and keeps explicit attachments (#13738)", async () => {
+    const file = editor("/p/src/main.ts");
+    try {
+      const box = renderComposer("/worktree");
+      const text = "explain @src/main.ts:6-8 and @src/main.ts:12";
+      act(() =>
+        updateComposer(ID, {
+          text,
+          files: [
+            { path: "/worktree/src/main.ts", rel: "src/main.ts" },
+            { path: "/outside/main.ts", rel: "main.ts", attached: true },
+          ],
+        }),
+      );
+      expect(box).toHaveTextContent("6–8");
+      expect(screen.getByTitle("/outside/main.ts")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Remove Open File" })).toBeNull();
+      await act(() => sendMessage(ID, false));
+      expect(agentPrompt.mock.lastCall?.[1]).toEqual({
+        text,
+        files: ["/worktree/src/main.ts", "/outside/main.ts"],
+        images: [],
+      });
+      expect(screen.getByTitle("src/main.ts")).toBeInTheDocument();
+    } finally {
+      file.dispose();
+    }
+  });
+
+  it("restores the open file when switching files or clearing the selection reference", async () => {
+    const file = editor("/p/src/main.ts");
+    try {
+      const box = renderComposer();
+      act(() => updateComposer(ID, { files: [{ path: "/p/src/main.ts", rel: "src/main.ts" }] }));
+      typeIn(box, "@src/main.ts:66 explain");
+      const openFile = () => screen.queryByRole("button", { name: "Remove Open File" });
+      expect(openFile()).toBeNull();
+      file.select("/p/test/main.ts");
+      expect(screen.getByTitle("test/main.ts")).toBeInTheDocument();
+      file.select("/p/src/main.ts");
+      expect(openFile()).toBeNull();
+      typeIn(box, "@src/main.ts explain");
+      expect(openFile()).toBeInTheDocument();
+      typeIn(box, "explain");
+      await act(() => sendMessage(ID, false));
+      expect(agentPrompt.mock.lastCall?.[1]).toEqual({
+        text: "explain",
+        files: [],
+        images: [],
+        editor: { path: "/p/src/main.ts", visible: true, dirty: false },
+      });
     } finally {
       file.dispose();
     }
@@ -734,7 +828,34 @@ describe("Composer pasted code and terminal output", () => {
     expect(card.querySelector("pre")).toHaveTextContent("$ pnpm test");
     fireEvent.click(card);
     expect(screen.queryByRole("group")).toBeNull();
-    expect(box.querySelectorAll(`.${chipStyles.codeLine}`)).toHaveLength(5);
+    expect(box.querySelectorAll(`.${chipStyles.codeBlock}`)).toHaveLength(3);
+    expect(box.querySelectorAll(`.${chipStyles.codeBlockFirst}`)).toHaveLength(1);
+    expect(box.querySelectorAll(`.${chipStyles.codeBlockLast}`)).toHaveLength(1);
+  });
+
+  it.each(["a click", "Alt+Enter"])("changes the language of the code block being edited with %s", async (how) => {
+    const box = renderComposer();
+    render(<LanguagePopupHost />);
+    typeIn(box, "```\nval x = 1\n```");
+    act(() => {
+      const view = EditorView.findFromDOM(box)!;
+      view.dispatch({ selection: { anchor: view.state.doc.line(2).to } });
+    });
+    if (how === "a click") fireEvent.click(within(box).getByRole("button", { name: "Markdown" }));
+    else fireEvent.keyDown(box, { key: "Enter", code: "Enter", altKey: true });
+    const popup = await screen.findByRole("dialog", { name: "Code language" });
+    expect(within(popup).getByRole("option", { name: "Markdown" })).toHaveAttribute("aria-selected", "true");
+    // By name, or by what people write on a fence.
+    const filter = within(popup).getByLabelText("Filter languages");
+    fireEvent.change(filter, { target: { value: "ts" } });
+    expect(within(popup).getByRole("option", { name: "TypeScript" })).toBeInTheDocument();
+    fireEvent.change(filter, { target: { value: "kotl" } });
+    fireEvent.keyDown(filter, { key: "Enter", code: "Enter" });
+    expect(screen.queryByRole("dialog", { name: "Code language" })).toBeNull();
+    expect(textOf(box)).toBe("```kotlin\nval x = 1\n```");
+    expect(within(box).getByRole("button", { name: "Kotlin" })).toBeInTheDocument();
+    act(() => EditorView.findFromDOM(box)!.dispatch({ selection: { anchor: 0 } }));
+    expect(screen.getByRole("group", { name: "Kotlin" })).toHaveTextContent("1 line");
   });
 
   it("pastes a single line copied from a terminal as plain text", () => {
@@ -879,4 +1000,117 @@ describe("Composer @ context and symbols", () => {
     expect(textOf(box)).toBe("@src/api/client.ts:12 ");
     expect(toPrompt(composerDraft(ID)).files).toEqual(["/p/src/api/client.ts"]);
   });
+
+  describe("stale async @context guards", () => {
+    const base = { placeholder: "Ask", root: "/p", projectRoot: "/p", commands: [], history: [], config: [] };
+    const el = (readOnly = false) => <Composer {...base} id={ID} readOnly={readOnly} onSubmit={() => {}} />;
+    const msg = () => screen.getByRole("textbox", { name: "Message" });
+    let notify: ReturnType<typeof vi.fn>;
+    let resolve: ReturnType<typeof vi.fn<() => Promise<AgentContext | null>>>;
+    let next: { resolve: (v: AgentContext | null) => void; reject: (e: unknown) => void };
+    const settle = (fn: () => void) => act(() => Promise.resolve(fn()));
+    const trigger = async (accept = true) => {
+      typeIn(msg(), "fix @chan");
+      await screen.findAllByRole("option");
+      if (accept) fireEvent.keyDown(msg(), { key: "Enter" });
+    };
+    beforeEach(() => {
+      const prev = notifications();
+      notify = vi.fn();
+      provideNotificationService({ notify } as never);
+      resolve = vi.fn(
+        () => new Promise<AgentContext | null>((res, rej) => void (next = { resolve: res, reject: rej })),
+      );
+      const src = { id: "changes", title: "Changes", description: "", icon: "diff", resolve };
+      const off = registerAgentContextSource(src);
+      return () => {
+        off();
+        provideNotificationService(prev);
+      };
+    });
+    it("drops stale resolution and notifications after unmounting", async () => {
+      const run = async (finish: () => void) => {
+        const { unmount } = render(el());
+        await trigger();
+        unmount();
+        await settle(finish);
+      };
+      await run(() => next.resolve({ kind: "files", paths: ["/p/src/a.ts"] }));
+      expect(composerDraft(ID).files).toEqual([]);
+      await run(() => next.resolve(null));
+      await run(() => next.reject(new Error("vcs failed")));
+      expect(notify).not.toHaveBeenCalled();
+    });
+    it("guards edited or read-only tokens while keeping valid resolutions", async () => {
+      const { rerender } = render(el());
+      const checkEdit = async (edited: string, result: AgentContext | null) => {
+        await trigger();
+        typeIn(msg(), edited);
+        await settle(() => next.resolve(result));
+        expect(textOf(msg())).toBe(edited);
+      };
+      await checkEdit("", { kind: "files", paths: ["/p/src/a.ts"] });
+      await checkEdit("unrelated text", { kind: "files", paths: ["/p/src/a.ts"] });
+      await checkEdit("keep this text", null);
+      await checkEdit("", { kind: "block", info: "problems", text: "src/a.ts:3:1: err" });
+      expect(composerDraft(ID).files).toEqual([]);
+      expect(notify).not.toHaveBeenCalled();
+      await trigger();
+      rerender(el(true));
+      await settle(() => next.resolve({ kind: "files", paths: ["/p/src/b.ts"] }));
+      expect(textOf(msg())).toBe("fix @chan");
+      expect(composerDraft(ID).files).toEqual([]);
+      rerender(el());
+      await trigger();
+      await settle(() => next.resolve(null));
+      expect(textOf(msg())).toBe("fix ");
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({ level: "info", body: "Nothing to add right now" }));
+      await trigger();
+      typeChars(msg(), " please");
+      await settle(() => next.resolve({ kind: "files", paths: ["/p/src/a.ts"] }));
+      expect(textOf(msg())).toBe("fix @src/a.ts  please");
+      expect(toPrompt(composerDraft(ID)).files).toEqual(["/p/src/a.ts"]);
+      await trigger(false);
+      resolve.mockClear();
+      rerender(el(true));
+      fireEvent.keyDown(msg(), { key: "Enter" });
+      expect(resolve).not.toHaveBeenCalled();
+    });
+  });
+});
+
+it("copies composer text and inserts a chosen history entry at the caret without submitting", async () => {
+  const dispose = registerPasteHistoryActions();
+  clearClipboardHistory();
+  const box = renderComposer();
+  render(<PasteHistoryDialogHost />);
+  const view = EditorView.findFromDOM(box)!;
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  try {
+    act(() => {
+      view.focus();
+      view.dispatch({ changes: { from: 0, insert: "copied text" }, selection: { anchor: 0, head: 11 } });
+    });
+    fireEvent.copy(box, { clipboardData: { clearData() {}, setData() {} } });
+    expect(clipboardHistory()[0]?.text).toBe("copied text");
+    recordClipboard("other");
+    fireEvent.contextMenu(box);
+    const item = useContextMenuStore
+      .getState()
+      .menu?.items.find((entry) => "label" in entry && entry.label === "Paste from History…");
+    expect(item && "run" in item && item.run).toBeTruthy();
+    act(() => {
+      if (item && "run" in item) item.run?.();
+    });
+    fireEvent.click(screen.getByRole("option", { name: /other/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Paste as Plain Text" }));
+    expect(textOf(box)).toBe("other");
+    expect(composerDraft(ID).text).toBe("other");
+    expect(writeText).toHaveBeenCalledWith("other");
+  } finally {
+    dispose();
+    clearClipboardHistory();
+    useContextMenuStore.setState({ menu: null });
+  }
 });

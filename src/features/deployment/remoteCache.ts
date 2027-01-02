@@ -12,7 +12,7 @@ import {
 } from "@/bindings";
 import { call, commands, isTauri, type RemoteEntry } from "@/platform/ipc";
 import { workflowSettings } from "@/platform/workflowSettings";
-import { deploymentCachePrefix } from "@/platform/remoteSettings";
+import { deploymentCachePrefix } from "@/platform/remoteHostCache";
 import { SSH_TARGET_PREFIX } from "./model";
 import { useDeployment, type RemoteTreeState } from "./store";
 

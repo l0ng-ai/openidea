@@ -62,6 +62,8 @@ test("signs in to an agent in an IDE terminal dialog and refreshes its model cat
         retryAtMs: null,
         error: null,
       }),
+      agent_claude_auth_status: () =>
+        signedIn ? { signedIn: true, email: "alice@example.com", organization: "Example" } : null,
       agent_login_spawn: ({ onEvent }: { onEvent: unknown }) => {
         setTimeout(() => {
           window.__ipc.send(onEvent, { type: "output", data: "Opening Claude in browser...\r\n" });
@@ -84,7 +86,13 @@ test("signs in to an agent in an IDE terminal dialog and refreshes its model cat
   await signIn.getByRole("button", { name: "Sign In…" }).click();
   await expect(page.getByRole("dialog", { name: "Sign In to Claude Code" })).toHaveCount(0);
   await expect(newTasks.getByRole("button", { name: "Model" })).toContainText("Agent's default (Claude Sonnet 4.5)");
-  expect((await ipcCalls(page, "agent_login_spawn")).map((c) => c.id)).toEqual(["claude"]);
+  await expect(signIn.getByText("Signed in as alice@example.com (Example)")).toBeVisible();
+
+  await signIn.getByRole("button", { name: "Switch account…" }).click();
+  await expect(page.getByRole("dialog", { name: "Sign In to Claude Code" })).toHaveCount(0);
+  await expect
+    .poll(async () => (await ipcCalls(page, "agent_login_spawn")).map((c) => c.id))
+    .toEqual(["claude", "claude"]);
 });
 
 test("surfaces a device-code banner during sign-in with one-click copy and browser launch", async ({
@@ -177,6 +185,7 @@ test("surfaces a device-code banner during sign-in with one-click copy and brows
   await dialog.getByRole("region", { name: "Sign In" }).getByRole("button", { name: "Sign In…" }).click();
 
   const signInDialog = page.getByRole("dialog", { name: "Sign In to GitHub Copilot" });
+  await signInDialog.getByRole("button", { name: "Continue" }).click();
   const banner = signInDialog.getByRole("region", { name: "Device verification code" });
   await expect(banner).toBeVisible();
   await expect(banner.getByText("WDJB-MJHT")).toBeVisible();

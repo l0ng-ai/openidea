@@ -126,7 +126,7 @@ fn pair(input: &[Event], root: &Path, warm: bool, reverse: bool) -> (usize, usiz
 #[test]
 fn pipeline_comparison_preserves_batches_and_rule_changes() {
     let tmp = fixture(32);
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     for (name, input) in cases(&root, 32) {
         for warm in [false, true] {
             for reverse in [false, true] {
@@ -169,7 +169,7 @@ fn pipeline_comparison_preserves_batches_and_rule_changes() {
     assert_eq!(new, queued.paths.values().map(Vec::len).sum::<usize>());
     for rule in [".gitignore", ".ignore", ".git/info/exclude"] {
         let tmp = fixture(1);
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::write(root.join(".gitignore"), "").unwrap();
         std::fs::write(root.join(rule), "").unwrap();
         let a = EventFilter::new(root.clone(), &[]);
@@ -194,7 +194,7 @@ fn pipeline_comparison_preserves_batches_and_rule_changes() {
 #[test]
 fn ignored_files_carry_their_change_for_language_servers() {
     let tmp = fixture(1);
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     let filter = EventFilter::new(root.clone(), &[]);
     let path = root.join("new.ignored");
     std::fs::write(&path, "x").unwrap();
@@ -224,7 +224,7 @@ fn a_batch_of_created_files_does_not_walk_the_cached_rules_once_per_file() {
     const FILES: usize = 5_000;
     const LIMIT: Duration = Duration::from_secs(2);
     let tmp = tempfile::tempdir().unwrap();
-    let root = dunce::canonicalize(tmp.path()).unwrap();
+    let root = ide_core::canonicalize(tmp.path()).unwrap();
     std::fs::create_dir_all(root.join(".git/info")).unwrap();
     std::fs::create_dir_all(root.join("excluded/node_modules")).unwrap();
     let source = |n: usize| format!("src/group{}/dir{n}/a.rs", n / 100);

@@ -23,6 +23,8 @@ export interface LogOptions {
   showAuthor: boolean;
   showDate: boolean;
   showHash: boolean;
+  /** A Subversion commit's revision (`r12`), IDEA's Revision column of its SVN history. */
+  showRevision: boolean;
   showSignature: boolean;
   showGitHubChecks: boolean;
   /** The row naming the columns, where they are resized and reordered. */
@@ -70,6 +72,7 @@ export const DEFAULT_LOG_OPTIONS: LogOptions = {
   showAuthor: true,
   showDate: true,
   showHash: false,
+  showRevision: true,
   showSignature: false,
   showGitHubChecks: false,
   showColumnHeaders: false,
@@ -105,6 +108,7 @@ const APPLICATION_LOG_OPTION_KEYS = [
   "showAuthor",
   "showDate",
   "showHash",
+  "showRevision",
   "showSignature",
   "showGitHubChecks",
   "branchClickFilters",

@@ -2,17 +2,14 @@
  * Settings › Appearance › App icon. The chosen SVG is rendered at every size the OS uses, so a small
  * icon is drawn from the vector instead of being scaled down from a large one.
  */
-import defaultAppIcon from "@/assets/openidea-logo.svg";
 import { tx } from "@/platform/i18n";
-
-export { defaultAppIcon };
 
 /** The sizes `app_icon.rs` expects, in order. */
 export const APP_ICON_SIZES = [16, 20, 24, 32, 40, 48, 64, 128, 256, 512, 1024] as const;
 const PREVIEW_SIZE = 128;
 const MAX_BYTES = 256 * 1024;
 
-export const pngDataUrl = (base64: string) => `data:image/png;base64,${base64}`;
+const pngDataUrl = (base64: string) => `data:image/png;base64,${base64}`;
 
 /** `svg` as a document drawn at `size` px; throws a message for the user when it can't be an icon. */
 export function sizedSvg(svg: string, size: number): string {

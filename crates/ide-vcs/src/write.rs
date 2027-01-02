@@ -158,7 +158,7 @@ pub(crate) fn blame_inputs_changed(r: &Repo, changed: &[PathBuf]) -> bool {
         .chain(configured_ignore_revs(r))
         .chain(mailmap)
         .chain([r.root().join(BLAME_IGNORE_REVS_FILE)])
-        .map(|p| dunce::canonicalize(&p).unwrap_or(p))
+        .map(|p| ide_core::canonicalize(&p).unwrap_or(p))
         .collect::<Vec<_>>();
     changed.iter().any(|p| inputs.iter().any(|input| p.starts_with(input)))
 }
@@ -518,6 +518,12 @@ pub(crate) fn stage(r: &Repo, paths: &[PathBuf]) -> IdeResult<()> {
     run_paths(r, &["add", "-A"], &rel)
 }
 
+/// `git add -A -f`, for a path `.gitignore` hides: without `-f` git refuses it and names the rule.
+pub(crate) fn stage_forced(r: &Repo, paths: &[PathBuf]) -> IdeResult<()> {
+    let rel = r.rel_paths(paths)?;
+    run_paths(r, &["add", "-A", "-f"], &rel)
+}
+
 pub(crate) fn stage_without_content(r: &Repo, paths: &[PathBuf]) -> IdeResult<()> {
     run_paths(r, &["add", "--intent-to-add"], &r.rel_paths(paths)?)
 }
@@ -539,6 +545,38 @@ pub(crate) fn restore_unstaged(r: &Repo, paths: &[PathBuf]) -> IdeResult<()> {
     run_paths(r, &["restore", "--worktree"], &rel)
 }
 
+pub(crate) fn restore_revision(r: &Repo, paths: &[PathBuf], rev: &str) -> IdeResult<()> {
+    let repo = r.gix()?;
+    let tree =
+        crate::repo::tree_of(&repo, rev)?.ok_or_else(|| IdeError::not_found(format!("unknown revision {rev}")))?;
+    let mut files = Vec::with_capacity(paths.len());
+    for path in paths {
+        let rel = r.given_rel_path(path)?;
+        // A directory pathspec would restore the whole subtree. Pin the validated tree
+        // even if a branch moves between this check and the checkout.
+        let entry = tree.lookup_entry_by_path(Path::new(&rel)).map_err(gx)?;
+        if !entry.is_some_and(|e| e.mode().is_blob_or_symlink()) {
+            return Err(IdeError::invalid(format!("No file to restore at {rev}: {rel}")));
+        }
+        // Git can remove an obstructing directory or parent file during checkout.
+        let mut dest = r.root().to_path_buf();
+        let mut parts = Path::new(&rel).components().peekable();
+        while let Some(part) = parts.next() {
+            dest.push(part);
+            match dest.symlink_metadata() {
+                Ok(m) if parts.peek().is_some() && m.is_dir() => {}
+                Ok(m) if parts.peek().is_none() && (m.is_file() || m.is_symlink()) => {}
+                Ok(_) => return Err(IdeError::invalid(format!("Cannot restore over {}", dest.display()))),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        files.push(rel);
+    }
+    let source = format!("--source={}", tree.id);
+    run_paths(r, &["restore", "--worktree", "--overlay", &source], &files)
+}
+
 pub(crate) fn unstage(r: &Repo, paths: &[PathBuf]) -> IdeResult<()> {
     let rel = case_rename::with_both_names(r, r.rel_paths(paths)?)?;
     if r.has_head()? {
@@ -548,10 +586,51 @@ pub(crate) fn unstage(r: &Repo, paths: &[PathBuf]) -> IdeResult<()> {
     }
 }
 
+/// Whether the index may hold files at or below `rel` that HEAD doesn't. Deleting files asks this
+/// for each of them, and most are untracked or committed: that is told without starting Git, which
+/// takes long on some Windows machines. Many tracked files at once are left to Git.
+fn may_be_added(r: &Repo, rel: &[String]) -> IdeResult<bool> {
+    const LOOKUPS: usize = 200;
+    let repo = r.gix()?;
+    if !repo.index_path().try_exists()? {
+        return Ok(true);
+    }
+    let index = repo.open_index().map_err(gx)?;
+    if index.is_sparse() {
+        return Ok(true);
+    }
+    let mut tracked = Vec::new();
+    for path in rel {
+        if path.is_empty() {
+            return Ok(true);
+        }
+        let below = format!("{}/", path.trim_end_matches('/'));
+        tracked.extend(index.entry_index_by_path(path.as_str().into()).ok().map(|i| &index.entries()[i]));
+        tracked.extend(index.prefixed_entries(below.as_str().into()).into_iter().flatten());
+        if tracked.len() > LOOKUPS {
+            return Ok(true);
+        }
+    }
+    if tracked.is_empty() {
+        return Ok(false);
+    }
+    let head = repo.head_tree().map_err(gx)?;
+    for entry in tracked {
+        let path = entry.path(&index).split(|b| *b == b'/');
+        if head.lookup_entry(path).map_err(gx)?.is_none() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// IDEA: a deleted file that was only added (not yet committed) also leaves the index, rather
 /// than staying staged as added while gone from disk (`AD`).
 pub(crate) fn forget_deleted_added(r: &Repo, paths: &[PathBuf]) -> IdeResult<()> {
     let rel = r.rel_paths(paths)?;
+    if !may_be_added(r, &rel).unwrap_or(true) {
+        return Ok(());
+    }
     let args =
         ["--literal-pathspecs", "diff", "--cached", "--name-only", "--no-renames", "--diff-filter=A", "-z", "--"];
     let out = cli::run_paths(r.root(), &args, &rel)?;
@@ -922,6 +1001,7 @@ pub(crate) fn commit(
     options: &CommitOptions,
     encoding: &dyn Fn(&Path) -> IdeResult<TextEncoding>,
     cancel: &CancellationToken,
+    output: &dyn Fn(String),
 ) -> IdeResult<String> {
     if matches!(r.operation()?.as_deref(), Some("cherry-pick" | "revert")) {
         return Err(IdeError::invalid("Use Continue to commit the paused cherry-pick or revert"));
@@ -945,7 +1025,7 @@ pub(crate) fn commit(
     args.extend(flags.iter().map(String::as_str));
     if let Some(target) = specific {
         args.extend(["-F", "-"]);
-        return crate::commit_rewrite::amend(r, target, message, &args, options, encoding, cancel);
+        return crate::commit_rewrite::amend(r, target, message, &args, options, encoding, cancel, output);
     }
     let encoded;
     let stdin = if options.amend && message.trim().is_empty() {
@@ -960,14 +1040,24 @@ pub(crate) fn commit(
         Some(encoded.as_slice())
     };
     if selects(options) {
-        commit_selected(r, &args, stdin, options, encoding, cancel)?;
+        commit_selected(r, &args, stdin, options, encoding, cancel, output)?;
     } else {
-        cli::run_env_cancellable(r.root(), &args, stdin, &[], cancel)?;
+        report_output(&cli::run_env_cancellable(r.root(), &args, stdin, &[], cancel)?, output);
     }
     // A commit concluding a merge brings back the local changes put aside for it.
     let _ = crate::preserve::restore(r);
     let repo = r.gix()?;
     Ok(repo.head_id().map_err(gx)?.detach().to_string())
+}
+
+/// Hands on what the hooks of a successful commit printed; `git commit -q` itself is silent.
+/// A failed one has it in its error.
+pub(crate) fn report_output(out: &cli::Output, output: &dyn Fn(String)) {
+    let text = [&out.stderr, &out.stdout].map(|bytes| String::from_utf8_lossy(bytes).trim_end().to_owned());
+    let text = text.iter().filter(|text| !text.is_empty()).map(String::as_str).collect::<Vec<_>>().join("\n");
+    if !text.is_empty() {
+        output(text);
+    }
 }
 
 /// Removes the temporary index however the partial commit ends.
@@ -996,11 +1086,12 @@ fn commit_selected(
     options: &CommitOptions,
     encoding: &dyn Fn(&Path) -> IdeResult<TextEncoding>,
     cancel: &CancellationToken,
+    output: &dyn Fn(String),
 ) -> IdeResult<()> {
     let tmp = TempIndex(r.git_dir.join("openidea-partial-index"));
     let env = [("GIT_INDEX_FILE", tmp.0.as_os_str())];
     let rels = select_into(r, &tmp, options, encoding)?;
-    cli::run_env_cancellable(r.root(), commit_args, stdin, &env, cancel)?;
+    report_output(&cli::run_env_cancellable(r.root(), commit_args, stdin, &env, cancel)?, output);
     // The user's index still holds the partial files' previous entries: align them with
     // the commit so the remaining changes show as unstaged, nothing as staged.
     run_paths(r, &["reset", "-q", "HEAD"], &rels)
@@ -1058,6 +1149,7 @@ pub(crate) fn fill_commit_index(
     cli::run_paths_env(r.root(), &["--literal-pathspecs", "add", "-A", "-f", "--"], &rels, None, env)?;
     for file in &options.partial {
         let rel = r.rel_path(&file.path.0)?;
+        require_unfiltered(r, &rel)?;
         let encoding = encoding(&file.path.0)?;
         let (text, bom) = partial_commit_text(r, &rel, file, encoding)?;
         cli::run_env(r.root(), &["--literal-pathspecs", "reset", "-q", "HEAD", "--", &rel], None, env)?;
@@ -1591,7 +1683,9 @@ pub(crate) fn checkout_with(
             let local = check_rev(&local)?;
             let remote = check_rev(&remote)?;
             crate::preserve::save(r, "Local changes saved before checkout")?;
-            let out = cli::run_raw(r.root(), &["rebase", "--end-of-options", remote, local], None)?;
+            let out = r.run_rebase(&["rebase", "--end-of-options", remote, local], |args| {
+                cli::run_raw(r.root(), args, None)
+            })?;
             if out.code == Some(0) {
                 crate::preserve::restore(r)?;
                 return Ok(CheckoutOutcome::Done);
@@ -2094,7 +2188,10 @@ pub(crate) fn merge_attempt(r: &Repo, args: &[&str], options: &MergeOptions, sma
         return result;
     }
     let restored = crate::preserve::restore(r);
-    let value = result?;
+    let value = match result {
+        Ok(value) => value,
+        Err(error) => return crate::preserve::with_restored(Err(error), restored),
+    };
     if let Err(error) = restored {
         if !unmerged_paths(r)?.is_empty() {
             return Ok(MergeOutcome::Conflicts);
@@ -2124,7 +2221,7 @@ fn merge_overwritten_files(r: &Repo, stderr: &str) -> IdeResult<Option<Vec<Strin
 pub(crate) fn rebase(r: &Repo, onto: &str) -> IdeResult<()> {
     let onto = unambiguous_branch_name(r, check_rev(onto)?);
     crate::preserve::around(r, "Local changes saved before rebase", || {
-        run(r.root(), &["rebase", onto], None).map(|_| ())
+        r.run_rebase(&["rebase", onto], |args| run(r.root(), args, None).map(|_| ()))
     })
 }
 
@@ -2154,7 +2251,9 @@ pub(crate) fn rebase_branch(
     check()?;
     crate::preserve::around(r, "Local changes saved before rebase", || {
         check()?;
-        cli::run_streaming(r.root(), &["rebase", unambiguous_branch_name(r, target)], cancel, out)?;
+        r.run_rebase(&["rebase", unambiguous_branch_name(r, target)], |args| {
+            cli::run_streaming(r.root(), args, cancel, out)
+        })?;
         completed_rebase(r, plan.head.branch.as_deref())
     })
 }
@@ -2197,16 +2296,17 @@ pub(crate) fn checkout_rebase(
     check_checkout_rebase_refs(r, plan, branch)?;
     crate::preserve::around(r, "Local changes saved before rebase", || {
         check_checkout_rebase_refs(r, plan, branch)?;
+        let mut args = vec!["rebase", &plan.base.commit];
         if let Some(remote) = &plan.remote
             && (plan.branch_tip.is_none() || remote.drop_local_commits)
         {
             let start = format!("refs/remotes/{}", remote.name);
             let create = if plan.branch_tip.is_some() { "-C" } else { "-c" };
             cli::run_streaming(r.root(), &["switch", create, branch, &start], cancel, out)?;
-            cli::run_streaming(r.root(), &["rebase", &plan.base.commit], cancel, out)?;
         } else {
-            cli::run_streaming(r.root(), &["rebase", &plan.base.commit, branch], cancel, out)?;
+            args.push(branch);
         }
+        r.run_rebase(&args, |args| cli::run_streaming(r.root(), args, cancel, out))?;
         completed_rebase(r, Some(branch))
     })
 }
@@ -2868,11 +2968,11 @@ fn fast_forward(
     }
     let updated = if let Some(worktree) = holder {
         let path = &worktree.path.0;
-        let canonical = dunce::canonicalize(path)?;
-        if canonical != dunce::canonicalize(r.root())? {
+        let canonical = ide_core::canonicalize(path)?;
+        if canonical != ide_core::canonicalize(r.root())? {
             let tree = gix::discover(path).map_err(gx)?;
-            if tree.workdir().and_then(|root| dunce::canonicalize(root).ok()).as_deref() != Some(&canonical)
-                || dunce::canonicalize(tree.common_dir())? != dunce::canonicalize(r.gix()?.common_dir())?
+            if tree.workdir().and_then(|root| ide_core::canonicalize(root).ok()).as_deref() != Some(&canonical)
+                || ide_core::canonicalize(tree.common_dir())? != ide_core::canonicalize(r.gix()?.common_dir())?
             {
                 return Err(IdeError::invalid(format!(
                     "The worktree at '{}' no longer belongs to this repository",
@@ -2984,6 +3084,29 @@ pub(crate) fn write_index_blob(
     Ok(id.trim().to_owned())
 }
 
+/// Refuses to stage a part of a file that has a clean filter (git-crypt, Git LFS): the part goes
+/// into the index as it is, without the filter, so an encrypted file would be committed readable.
+pub(crate) fn require_unfiltered(r: &Repo, rel: &str) -> IdeResult<()> {
+    let repo = r.gix()?;
+    let index = repo.index_or_empty().map_err(gx)?;
+    let mut attributes = repo
+        .attributes_only(&index, gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping)
+        .map_err(gx)?;
+    let mut matches = attributes.selected_attribute_matches(["filter"]);
+    attributes.at_path(rel, None).map_err(gx)?.matching_attributes(&mut matches);
+    let filter = matches.iter_selected().find_map(|m| m.assignment.state.as_bstr().map(ToString::to_string));
+    let Some(filter) = filter else { return Ok(()) };
+    for command in ["clean", "process"] {
+        let out = cli::run_raw(r.root(), &["config", "--get", &format!("filter.{filter}.{command}")], None)?;
+        if out.code == Some(0) && !out.stdout_str().trim().is_empty() {
+            return Err(IdeError::invalid(format!(
+                "{rel} goes through the Git filter `{filter}`, which staging a part of it would skip. Stage or commit the whole file"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn stage_hunks(
     r: &Repo,
     path: &Path,
@@ -2995,6 +3118,7 @@ pub(crate) fn stage_hunks(
         return Ok(());
     }
     let rel = r.rel_path(path)?;
+    require_unfiltered(r, &rel)?;
     let base = r.file_bytes_at(path, Some(":0"))?.unwrap_or_default();
     if is_binary(&base, encoding) {
         return Err(IdeError::invalid("binary files cannot be staged partially"));
@@ -3031,7 +3155,36 @@ fn decode_diff(bytes: &[u8], encoding: TextEncoding) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{append_revision, branch_of_other_worktree};
+    use super::{append_revision, branch_of_other_worktree, may_be_added};
+    use std::process::Command;
+
+    #[test]
+    fn only_deletions_of_added_files_need_git() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = ide_core::canonicalize(dir.path()).unwrap();
+        let git = |args: &[&str]| {
+            let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"];
+            assert!(Command::new("git").current_dir(&root).args(identity).args(args).status().unwrap().success());
+        };
+        git(&["init", "-q"]);
+        std::fs::create_dir(root.join("dir")).unwrap();
+        std::fs::write(root.join("dir/committed.txt"), "a").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-qm", "base"]);
+        std::fs::write(root.join("dir/added.txt"), "b").unwrap();
+        git(&["add", "-A"]);
+        std::fs::write(root.join("untracked.txt"), "c").unwrap();
+        let repo = crate::Repo::discover(&root).unwrap().unwrap();
+        for (path, expected) in [
+            ("untracked.txt", false),
+            ("dir/committed.txt", false),
+            ("dir/added.txt", true),
+            ("dir", true),
+            ("di", false),
+        ] {
+            assert_eq!(may_be_added(&repo, &[path.to_owned()]).unwrap(), expected, "{path}");
+        }
+    }
 
     #[test]
     fn the_worktree_holding_a_branch_is_read_from_each_git_wording() {

@@ -9,7 +9,7 @@ export const SQL_LANGUAGE = "sql";
 export const DB_CONSOLES_ROOT = "db-consoles";
 
 /** Database Consoles live under this directory even when they are backed by a saved file. */
-export const MANAGED_CONSOLE_PATH = /(?:^|[\\/])consoles[\\/]db[\\/]([^\\/]+)[\\/](console(?:_\d+)?)\.sql$/i;
+export const MANAGED_CONSOLE_PATH = /(?:^|[\\/])consoles[\\/]db[\\/]([^\\/]+)[\\/]([^\\/]+)\.sql$/i;
 
 export function configuredSqlFileDialect(path: string): SqlFileDialect | null {
   const root = useProjectViewRoots.getState().roots.get(DB_CONSOLES_ROOT)?.path;

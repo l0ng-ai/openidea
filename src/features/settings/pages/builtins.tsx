@@ -54,7 +54,7 @@ const FILE_TYPE_TABS: { id: string; label: string; sections: SectionSpec[] }[] =
           {
             kind: "custom",
             label: "File name patterns",
-            keywords: ["Hashbang patterns", "file type", "language"],
+            keywords: ["Hashbang patterns", "file type", "language", "custom file type", "keyword highlighting"],
             component: RecognizedFileTypes,
           },
         ],

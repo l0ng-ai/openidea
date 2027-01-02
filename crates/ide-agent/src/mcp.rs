@@ -164,6 +164,24 @@ pub(crate) fn codex_external_server_names(home_dir: Option<&Path>, workspace_roo
     names
 }
 
+/// The `Authorization` headers of a session's remote MCP servers, by name; `None` for one without.
+pub(crate) type Access = BTreeMap<String, Option<String>>;
+
+pub(crate) fn access(servers: &[Value]) -> Access {
+    let authorization = |server: &Value| {
+        let mut headers = server["headers"].as_array()?.iter();
+        let header = headers.find(|h| h["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case("authorization")))?;
+        header["value"].as_str().map(str::to_owned)
+    };
+    let remote = servers.iter().filter(|server| server.get("url").is_some());
+    remote.filter_map(|server| Some((server["name"].as_str()?.to_owned(), authorization(server)))).collect()
+}
+
+/// Whether `servers` have a newer header than `given`. One that is gone is no reason to start anew.
+pub(crate) fn access_renewed(given: &Access, servers: &[Value]) -> bool {
+    access(servers).iter().any(|(name, now)| now.is_some() && given.get(name).is_some_and(|then| then != now))
+}
+
 /// Builds the ACP `mcpServers` array for `session/new`, `session/load`, and `session/fork`.
 /// Workspace entries take precedence over User entries with the same name. Per-session
 /// `overrides` (`server_name` -> `enabled`) can enable a disabled server or disable an enabled one
@@ -708,14 +726,14 @@ fn resolve_within_dir(base_dir: &Path, candidate: &Path) -> Option<PathBuf> {
     if candidate.as_os_str().is_empty() {
         return None;
     }
-    let base_canon = dunce::canonicalize(base_dir).ok()?;
+    let base_canon = ide_core::canonicalize(base_dir).ok()?;
     let clean = candidate.strip_prefix(".").unwrap_or(candidate);
     let joined = if clean.is_relative() { base_dir.join(clean) } else { clean.to_path_buf() };
     let meta = std::fs::metadata(&joined).ok()?;
     if !meta.is_file() {
         return None;
     }
-    let target_canon = dunce::canonicalize(&joined).ok()?;
+    let target_canon = ide_core::canonicalize(&joined).ok()?;
     target_canon.starts_with(&base_canon).then_some(joined)
 }
 
@@ -844,10 +862,10 @@ fn read_source_servers(spec: &SourceSpec, workspace_root: Option<&Path>) -> BTre
                 && let Some(ws) = workspace_root
                 && let Some(projects) = root.get("projects").and_then(Value::as_object)
             {
-                let ws_canon = dunce::canonicalize(ws).unwrap_or_else(|_| ws.to_path_buf());
+                let ws_canon = ide_core::canonicalize(ws).unwrap_or_else(|_| ws.to_path_buf());
                 for (proj_key, proj_val) in projects {
                     let matches =
-                        Path::new(proj_key) == ws || dunce::canonicalize(proj_key).is_ok_and(|c| c == ws_canon);
+                        Path::new(proj_key) == ws || ide_core::canonicalize(proj_key).is_ok_and(|c| c == ws_canon);
                     if matches {
                         for (name, srv) in extract_servers_from_root(proj_val, None) {
                             map.insert(name, srv);

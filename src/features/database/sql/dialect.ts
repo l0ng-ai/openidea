@@ -1,5 +1,6 @@
 /** Per-dialect SQL vocabulary: reserved words, statement starters and built-in functions. */
 import type { DataSource, DbDriver } from "@/platform/ipc";
+import type { RoutinePlace } from "./plpgsql";
 
 /** DuckDB speaks its own SQL over the generic JDBC transport. */
 export type SqlDriver = DbDriver | "duckdb";
@@ -57,6 +58,25 @@ const SQLSERVER_RESERVED = new Set(
   ).split(" "),
 );
 
+/**
+ * Words that may follow a FROM / JOIN item as its modifier clause and are never an implicit alias
+ * of it: `TABLESAMPLE`/`PARTITION` (PostgreSQL, MySQL, Oracle), MySQL's index hints (`FORCE INDEX`…),
+ * ClickHouse's `FINAL`/`PREWHERE`/`SAMPLE`/`SETTINGS`, Oracle's `PIVOT`/`AS OF`/`VERSIONS BETWEEN`.
+ * Snowflake's and SQL Server's are in their reserved lists.
+ */
+const TABLE_MODIFIERS: Partial<Record<SqlDriver, Set<string>>> = {
+  postgres: new Set(["PARTITION", "TABLESAMPLE"]),
+  mysql: new Set(["PARTITION", "FORCE", "USE", "IGNORE"]),
+  oracle: new Set(["PARTITION", "SUBPARTITION", "PIVOT", "UNPIVOT", "SAMPLE", "VERSIONS", "OF"]),
+  clickhouse: new Set(["FINAL", "PREWHERE", "SAMPLE", "SETTINGS"]),
+  duckdb: new Set(["TABLESAMPLE"]),
+};
+
+/** Whether `word` is a table modifier of `driver`: never an implicit alias of the item before it. */
+export function isTableModifier(word: string, driver: SqlDriver): boolean {
+  return TABLE_MODIFIERS[driver]?.has(sqlWordUpper(word, driver)) ?? false;
+}
+
 // Public keyword categories from DuckDB 1.5's duckdb_keywords().
 const DUCKDB_RESERVED = new Set(
   (
@@ -79,10 +99,18 @@ export function sqlWordUpper(word: string, driver?: SqlDriver): string {
   return driver === "duckdb" ? word.replace(/[a-z]/g, (letter) => letter.toUpperCase()) : word.toUpperCase();
 }
 
+const foldAscii = (name: string) => name.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+
 export function identifierKey(name: string, driver: SqlDriver): string {
   if (driver === "clickhouse") return name;
-  // DuckDB folds ASCII letters in quoted and unquoted names.
-  return driver === "duckdb" ? name.replace(/[A-Z]/g, (letter) => letter.toLowerCase()) : name.toLowerCase();
+  // DuckDB and SQLite fold only ASCII letters, in quoted and unquoted names: `Ä` and `ä` are two names there.
+  return driver === "duckdb" || driver === "sqlite" ? foldAscii(name) : name.toLowerCase();
+}
+
+/** The same for two names of one column. These databases tell quoted names that differ only in case apart. */
+export function columnKey(name: string, driver: SqlDriver): string {
+  const exact = driver === "postgres" || driver === "oracle" || driver === "sqlServer" || driver === "snowflake";
+  return exact ? name : identifierKey(name, driver);
 }
 
 export const nameMatcher = (driver: SqlDriver) => (a: string | null | undefined, b: string | null | undefined) =>
@@ -251,6 +279,26 @@ export function statementStarters(driver: SqlDriver): string[] {
   ];
 }
 
+/** What may stand at a place of a PL/pgSQL body where a statement could. */
+export const PLPGSQL_KEYWORDS: Record<RoutinePlace, string[]> = {
+  body: ["DECLARE", "BEGIN"],
+  statement: (
+    "SELECT|INSERT INTO|UPDATE|DELETE FROM|MERGE INTO|WITH|IF|ELSIF|ELSE|END IF|CASE|WHEN|END CASE|FOR|FOREACH|WHILE|" +
+    "LOOP|END LOOP|EXIT|EXIT WHEN|CONTINUE|CONTINUE WHEN|RETURN|RETURN NEXT|RETURN QUERY|RETURN QUERY EXECUTE|PERFORM|" +
+    "EXECUTE|CALL|RAISE NOTICE|RAISE WARNING|RAISE EXCEPTION|GET DIAGNOSTICS|ASSERT|OPEN|FETCH|CLOSE|DECLARE|BEGIN|" +
+    "EXCEPTION|END|NULL|COMMIT|ROLLBACK|TRUNCATE|CREATE TABLE|CREATE TEMP TABLE|CREATE INDEX|ALTER TABLE|DROP TABLE"
+  ).split("|"),
+  query: ["SELECT", "WITH", "VALUES", "EXECUTE"],
+  declare: ["BEGIN"],
+  type: ["CONSTANT", "RECORD", "CURSOR FOR", "REFCURSOR"],
+  exception: (
+    "OTHERS NO_DATA_FOUND TOO_MANY_ROWS UNIQUE_VIOLATION FOREIGN_KEY_VIOLATION NOT_NULL_VIOLATION CHECK_VIOLATION " +
+    "DIVISION_BY_ZERO RAISE_EXCEPTION"
+  ).split(" "),
+  end: ["IF", "LOOP", "CASE"],
+  target: [],
+};
+
 export function joinKeywords(driver: SqlDriver): string[] {
   const j = ["JOIN", "LEFT JOIN", "INNER JOIN", "CROSS JOIN", "RIGHT JOIN"];
   if (driver !== "mysql") j.push("FULL JOIN");
@@ -287,9 +335,11 @@ export function predicateKeywords(driver: SqlDriver): string[] {
 }
 
 export const DATA_TYPES: Record<SqlDriver, string[]> = {
+  mongodb: [],
   duckdb: [
     "TINYINT",
     "SMALLINT",
+    "INT",
     "INTEGER",
     "BIGINT",
     "HUGEINT",
@@ -302,6 +352,7 @@ export const DATA_TYPES: Record<SqlDriver, string[]> = {
     "FLOAT",
     "DOUBLE",
     "VARCHAR",
+    "BOOL",
     "BOOLEAN",
     "DATE",
     "TIME",
@@ -319,6 +370,7 @@ export const DATA_TYPES: Record<SqlDriver, string[]> = {
   jdbc: ["INTEGER", "BIGINT", "DECIMAL", "DOUBLE PRECISION", "VARCHAR", "BOOLEAN", "DATE", "TIME", "TIMESTAMP"],
   snowflake: [
     "NUMBER",
+    "INT",
     "INTEGER",
     "BIGINT",
     "FLOAT",
@@ -348,8 +400,12 @@ export const DATA_TYPES: Record<SqlDriver, string[]> = {
     "DATETIME",
     "DECFLOAT",
   ],
-  sqlite: ["INTEGER", "TEXT", "REAL", "BLOB", "NUMERIC", "BOOLEAN", "DATETIME"],
+  sqlite: ["INT", "INTEGER", "TEXT", "REAL", "BLOB", "NUMERIC", "BOOL", "BOOLEAN", "DATETIME"],
   postgres: [
+    "int",
+    "int2",
+    "int4",
+    "int8",
     "integer",
     "bigint",
     "smallint",
@@ -358,9 +414,14 @@ export const DATA_TYPES: Record<SqlDriver, string[]> = {
     "text",
     "varchar",
     "char",
+    "bool",
     "boolean",
     "numeric",
+    "decimal",
     "real",
+    "float",
+    "float4",
+    "float8",
     "double precision",
     "date",
     "timestamp",
@@ -374,6 +435,7 @@ export const DATA_TYPES: Record<SqlDriver, string[]> = {
   ],
   mysql: [
     "INT",
+    "BOOL",
     "BIGINT",
     "SMALLINT",
     "TINYINT",
@@ -447,6 +509,7 @@ export const DATA_TYPES: Record<SqlDriver, string[]> = {
     "NUMBER",
     "NUMBER(10)",
     "NUMBER(19, 4)",
+    "INT",
     "INTEGER",
     "BINARY_FLOAT",
     "BINARY_DOUBLE",
@@ -497,6 +560,7 @@ const COMMON: SqlFunction[] = [
 ];
 
 const FUNCTIONS: Record<SqlDriver, SqlFunction[]> = {
+  mongodb: [],
   jdbc: COMMON,
   duckdb: [
     ...COMMON,

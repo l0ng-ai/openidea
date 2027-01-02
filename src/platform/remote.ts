@@ -12,9 +12,11 @@ import {
   call,
   commands,
   IpcError,
+  isCancelled,
   isErrorKind,
   isTauri,
   type ChannelFrame,
+  type IrohLinkInfo,
   type RemoteProgress,
   type RemoteProject,
   type RemoteSession,
@@ -25,7 +27,6 @@ import {
 import { isClientSetting, overlayClientSettings } from "./clientSettings";
 import type { Settings } from "./ipc";
 import { usePlatform } from "./platformInfo";
-import { deploymentCachePrefix } from "./remoteSettings";
 import { basename, useProject } from "./project";
 import { useActiveWorkspace } from "./phoneWorkspace";
 
@@ -36,6 +37,8 @@ interface RemoteState {
   takenOver: boolean;
   /** A reconnection to the lost host is in progress. */
   reconnecting: boolean;
+  /** Live iroh P2P transport diagnostics for this window's active connection (null when non-iroh or unknown). */
+  irohLink: IrohLinkInfo | null;
 }
 
 export const useRemote = create<RemoteState>(() => ({
@@ -43,6 +46,7 @@ export const useRemote = create<RemoteState>(() => ({
   lost: null,
   takenOver: false,
   reconnecting: false,
+  irohLink: null,
 }));
 
 let routed = new Set<string>();
@@ -83,12 +87,47 @@ export function encodeArgs(args: unknown): { json: string; channels: Map<number,
   return { json: JSON.stringify(plain), channels };
 }
 
-export async function remoteInvoke<T = unknown>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
+/** Runs `cmd` on a server through the desktop command `via`, which takes `target` too. */
+async function invokeVia(
+  via: string,
+  target: Record<string, unknown>,
+  cmd: string,
+  args?: InvokeArgs,
+  options?: InvokeOptions,
+) {
   const { json, channels } = encodeArgs(args);
   const onChannel = new Channel<ChannelFrame>();
   onChannel.onmessage = (frame) => channels.get(frame.id)?.onmessage(JSON.parse(frame.data));
-  const result = await invokeLocal<string>("remote_invoke", { cmd, args: json, onChannel }, options);
-  const value = JSON.parse(result);
+  return JSON.parse(await invokeLocal<string>(via, { ...target, cmd, args: json, onChannel }, options));
+}
+
+/** Keep in step with `NEW_PROJECT_COMMANDS` in `remote_dev.rs`. */
+const NEW_PROJECT_COMMANDS = new Set([
+  "cancel_request",
+  "scaffold_catalog",
+  "scaffold_create",
+  "scaffold_free_name",
+  "scaffold_options",
+  "scaffold_requirements",
+  "scaffold_target_taken",
+  "sdk_detect",
+]);
+
+/**
+ * Runs the New Project window's commands on its SSH or WSL host, or on this machine again
+ * (`null`). Only for that window: it has no remote session whose route this would replace.
+ */
+export function routeNewProject(target: RemoteTarget | null) {
+  setInvokeRoute(
+    target === null
+      ? null
+      : (cmd, args, options) =>
+          NEW_PROJECT_COMMANDS.has(cmd) ? invokeVia("remote_new_project_invoke", { target }, cmd, args, options) : null,
+  );
+}
+
+export async function remoteInvoke<T = unknown>(cmd: string, args?: InvokeArgs, options?: InvokeOptions): Promise<T> {
+  const value = await invokeVia("remote_invoke", {}, cmd, args, options);
   // Released servers predating independent Gradle builds return a single build.
   if (BUILD_MODEL_COMMANDS.has(cmd) && value?.gradle && !Array.isArray(value.gradle)) {
     value.gradle = [value.gradle];
@@ -109,7 +148,14 @@ function isMcpServerSetting(key: string): boolean {
  */
 export function remoteRouting(cmd: string, args: InvokeArgs | undefined, served: ReadonlySet<string>) {
   const key = (args as { key?: string } | undefined)?.key ?? "";
-  if (cmd === "settings_set" && (key === "remoteDevelopment" || key.startsWith("remoteDevelopment."))) return "remote";
+  // Remote Development, the container engine and the host's own SSH configurations belong to the host. So do
+  // deployment servers, which refer to its paths and saved credentials: its lists cannot replace the client's.
+  if (
+    cmd === "settings_set" &&
+    (["deployment.servers", "deployment.groups", "deployment.defaultServer", "deployment.defaultScope"].includes(key) ||
+      ["remoteDevelopment", "docker", "ssh"].some((k) => key === k || key.startsWith(k + ".")))
+  )
+    return "remote";
   if (cmd === "system_font_families") return "local";
   if (cmd === "settings_set" && isClientSetting(key)) return "local";
   if (!served.has(cmd) || cmd === "open_project" || cmd === "close_project") return "local";
@@ -164,21 +210,28 @@ const route: InvokeRoute = (cmd, args, options) => {
   });
 };
 
+function routeRemote(served: string[]) {
+  routed = new Set(served);
+  setInvokeRoute(route);
+}
+
 /**
  * Routes `session.commands` to the server from now on: the commands this build's
  * server answers, as the desktop backend knows them (not as the server reports them).
  */
 export function enableRemote(session: RemoteSession) {
-  routed = new Set(session.commands);
+  routeRemote(session.commands);
   const takenOver = session.takenOver === true;
-  setInvokeRoute(route);
-  useRemote.setState({ session, lost: takenOver ? session.host : null, takenOver, reconnecting: false });
+  const prevLink = useRemote.getState().irohLink;
+  const irohLink =
+    !takenOver && session.target.kind === "iroh" && prevLink?.hostId === session.target.host ? prevLink : null;
+  useRemote.setState({ session, lost: takenOver ? session.host : null, takenOver, reconnecting: false, irohLink });
 }
 
 export function disableRemote() {
   routed = new Set();
   setInvokeRoute(null);
-  useRemote.setState({ session: null, lost: null, takenOver: false, reconnecting: false });
+  useRemote.setState({ session: null, lost: null, takenOver: false, reconnecting: false, irohLink: null });
 }
 
 export function isRemoteWindow(): boolean {
@@ -264,6 +317,8 @@ async function attachRemote(
     isCurrent: () => boolean;
     isSuperseded: () => boolean;
     previousSession: RemoteSession | null;
+    /** The session being reattached: a failure leaves the window on it, lost, to be tried again. */
+    reattaching?: RemoteSession;
   },
 ): Promise<void> {
   const checkCurrent = () => {
@@ -272,16 +327,20 @@ async function attachRemote(
   };
   checkCurrent();
   attachingRemote = true;
+  const session: RemoteSession = {
+    target: r.target,
+    root: r.root,
+    host: r.host,
+    os: r.os,
+    commands: r.commands,
+    idlePolicy: r.idlePolicy,
+    serverMismatch: r.serverMismatch,
+  };
+  // The window keeps its state (lost, with its project shown) until the project is there again.
+  const reopening = guard?.reattaching !== undefined && !switchingTransport;
   try {
-    enableRemote({
-      target: r.target,
-      root: r.root,
-      host: r.host,
-      os: r.os,
-      commands: r.commands,
-      idlePolicy: r.idlePolicy,
-      serverMismatch: r.serverMismatch,
-    });
+    if (reopening) routeRemote(session.commands);
+    else enableRemote(session);
     if (takeLegacyRemoteTrust(r.target, path, r.host)) {
       const status = await call(commands.projectTrustStatus(r.root));
       checkCurrent();
@@ -297,6 +356,10 @@ async function attachRemote(
     if (current) r.project = current;
     r.project.settings = await clientSettings(r.project.settings);
     checkCurrent();
+    if (reopening) {
+      useProject.setState({ project: null });
+      enableRemote(session);
+    }
     useProject.setState({ project: r.project, settings: r.project.settings });
     rememberRemote({
       target: r.target,
@@ -308,10 +371,13 @@ async function attachRemote(
   } catch (error) {
     // Once published, a failed trust or project snapshot request must not leave
     // the window routing commands (including close checks) to this server.
-    if (!guard?.isSuperseded()) {
+    if (guard?.reattaching && guard.isCurrent() && isRemoteWindow() && !isCancelled(error)) {
+      useRemote.setState({ session: guard.reattaching, lost: guard.reattaching.host, irohLink: null });
+      if (isErrorKind(error, "timedOut") && isTauri()) await commands.remoteDisconnect().catch(() => {});
+    } else if (!guard?.isSuperseded()) {
       disableRemote();
       if (guard?.previousSession) {
-        useRemote.setState({ session: guard.previousSession, lost: guard.previousSession.host });
+        useRemote.setState({ session: guard.previousSession, lost: guard.previousSession.host, irohLink: null });
       }
       if (guard && (!guard.isCurrent() || isErrorKind(error, "timedOut"))) {
         if (isTauri()) await commands.remoteDisconnect().catch(() => {});
@@ -347,6 +413,30 @@ export function provideBackendBusyPrompt(value: (target: RemoteTarget) => Promis
   };
 }
 
+type DevContainerTarget = Extract<RemoteTarget, { kind: "devContainer" }>;
+/** What to do right before connecting to a dev container: remove the one to rebuild, or nothing. */
+export type DevContainerOpening = () => Promise<void>;
+type DevContainerPrompt = (target: DevContainerTarget, signal?: AbortSignal) => Promise<DevContainerOpening | null>;
+
+const openAsIs: DevContainerOpening = async () => {};
+let devContainerPrompt: DevContainerPrompt | null = null;
+
+/** Asks about a dev container whose configuration changed; `signal` closes the question. */
+export function provideDevContainerPrompt(value: DevContainerPrompt): () => void {
+  devContainerPrompt = value;
+  return () => {
+    if (devContainerPrompt === value) devContainerPrompt = null;
+  };
+}
+
+/** How to open dev container `target`, once the user has answered; `null`: cancelled. */
+export async function askDevContainer(
+  target: DevContainerTarget,
+  signal?: AbortSignal,
+): Promise<DevContainerOpening | null> {
+  return devContainerPrompt ? devContainerPrompt(target, signal) : openAsIs;
+}
+
 /** Connects; when another build's backend still holds the project, stops it once the user agrees. */
 async function connectOrReplace(target: RemoteTarget, path: string, onProgress: Channel<RemoteProgress>) {
   try {
@@ -360,9 +450,14 @@ async function connectOrReplace(target: RemoteTarget, path: string, onProgress: 
 
 /**
  * Opens `path` of `target` (an SSH host or a WSL distribution) in this window. A dev container's
- * project folder is the one in the container: `path` is then only a label.
+ * project folder is the one in the container: `path` is then only a label, and `opening` the
+ * answer of `askDevContainer` when the caller has asked already.
  */
-export async function connectRemote(target: RemoteTarget, path: string): Promise<RemoteProject> {
+export async function connectRemote(
+  target: RemoteTarget,
+  path: string,
+  opening?: DevContainerOpening,
+): Promise<RemoteProject> {
   const location = remoteLocation(target, path);
   const previousSession = useRemote.getState().session;
   useProject.setState({ opening: true, openingPath: location });
@@ -379,6 +474,15 @@ export async function connectRemote(target: RemoteTarget, path: string): Promise
     location,
   });
   try {
+    if (target.kind === "devContainer") {
+      const abandoned = new AbortController();
+      const off = useRemoteProgress.subscribe(() => !current() && abandoned.abort());
+      const prepare = opening ?? (await askDevContainer(target, abandoned.signal).finally(off));
+      off();
+      if (!prepare || !current()) throw new IpcError({ kind: "cancelled", message: "Remote connection cancelled" });
+      await prepare();
+      if (!current()) throw new IpcError({ kind: "cancelled", message: "Remote connection cancelled" });
+    }
     const r = await connectOrReplace(target, path, onProgress);
     // Another connect replaced this one, or the user cancelled. Disconnecting here
     // would drop the connection that replacement published.
@@ -395,6 +499,7 @@ export async function connectRemote(target: RemoteTarget, path: string): Promise
           lost: previousSession.host,
           takenOver: false,
           reconnecting: false,
+          irohLink: null,
         });
       }
       throw new IpcError({ kind: "cancelled", message: "Remote connection cancelled" });
@@ -404,7 +509,7 @@ export async function connectRemote(target: RemoteTarget, path: string): Promise
   } catch (error) {
     if (!current()) throw new IpcError({ kind: "cancelled", message: "Remote connection cancelled" });
     if (!isErrorKind(error, "timedOut") || !retryOpenPrompt) throw error;
-    if ((await retryOpenPrompt()) && current()) return connectRemote(target, path);
+    if ((await retryOpenPrompt()) && current()) return connectRemote(target, path, openAsIs);
     throw new IpcError({ kind: "cancelled", message: "Remote connection cancelled" });
   } finally {
     if (current()) {
@@ -430,11 +535,12 @@ function sessionReconnectCurrent(attempt: number): boolean {
   return sessionReconnect?.attempt === attempt;
 }
 
-function sessionReconnectGuard(attempt: number) {
+function sessionReconnectGuard(attempt: number, session: RemoteSession) {
   return {
     isCurrent: () => sessionReconnectCurrent(attempt),
     isSuperseded: () => !sessionReconnectCurrent(attempt),
     previousSession: null,
+    reattaching: session,
   };
 }
 
@@ -482,13 +588,12 @@ export function reconnectRemote(): Promise<void> {
   return beginSessionReconnect(session, async (attempt) => {
     const r = await connectOrReplace(session.target, session.root, new Channel<RemoteProgress>());
     abandonIfStale(attempt);
-    useProject.setState({ project: null });
-    abandonIfStale(attempt);
-    await attachRemote(r, session.root, sessionReconnectGuard(attempt));
+    await attachRemote(r, session.root, sessionReconnectGuard(attempt, session));
   });
 }
 
 let transportSwitchSource: string | null = null;
+let switchingTransport = false;
 
 /** Consumes the previous project location when an SSH ↔ P2P transport switch is carrying editor layout across scopes. */
 export function takeTransportSwitchSource(): string | null {
@@ -496,6 +601,9 @@ export function takeTransportSwitchSource(): string | null {
   transportSwitchSource = null;
   return from;
 }
+
+/** Whether the project is being attached over another transport: the same host, though its location changes. */
+export const isSwitchingTransport = () => switchingTransport;
 
 /**
  * Switches this remote window live between transports (SSH ↔ P2P iroh) on the same remote host
@@ -513,9 +621,11 @@ export function switchRemoteTransport(nextTarget: RemoteTarget): Promise<void> {
       );
       abandonIfStale(attempt);
       transportSwitchSource = previousLocation;
+      switchingTransport = true;
       try {
-        await attachRemote(r, session.root, sessionReconnectGuard(attempt));
+        await attachRemote(r, session.root, sessionReconnectGuard(attempt, session));
       } finally {
+        switchingTransport = false;
         transportSwitchSource = null;
       }
     },
@@ -542,9 +652,7 @@ export async function upgradeRemoteServer(
       abandonIfStale(attempt);
       const r = await connectOrReplace(session.target, session.root, new Channel<RemoteProgress>());
       abandonIfStale(attempt);
-      useProject.setState({ project: null });
-      abandonIfStale(attempt);
-      await attachRemote(r, session.root, sessionReconnectGuard(attempt));
+      await attachRemote(r, session.root, sessionReconnectGuard(attempt, session));
     },
     false,
   );
@@ -572,15 +680,23 @@ export async function shutdownRemoteBackend() {
 
 // ---------------------------------------------------------------------------
 // Remote project locations: `ssh://<configuration id>/<absolute path>`,
-// `wsl://<distribution>/<absolute path>` or `devcontainer://<local folder>[:<config>]/<container path>`,
+// `wsl://<distribution>/<absolute path>`, `devcontainer://<local folder>[:<config>]/<container path>`,
+// or `ssh-devcontainer://<ssh>:<source folder>:<config>/<container path>`,
 // what the session and the recent projects remember for a remote window.
 
-const SCHEMES = { ssh: "ssh://", wsl: "wsl://", devContainer: "devcontainer://", iroh: "iroh://" } as const;
+const SCHEMES = {
+  ssh: "ssh://",
+  wsl: "wsl://",
+  devContainer: "devcontainer://",
+  sshDevContainer: "ssh-devcontainer://",
+  iroh: "iroh://",
+} as const;
 
 const REMOTE_KIND_LABEL: Record<RemoteTarget["kind"], string> = {
   ssh: "SSH",
   wsl: "WSL",
   devContainer: "Dev Container",
+  sshDevContainer: "Dev Container",
   iroh: "P2P",
 };
 
@@ -610,22 +726,26 @@ export function targetName(target: RemoteTarget): string {
       return target.distro;
     case "devContainer":
       return target.folder;
+    case "sshDevContainer":
+      return target.ssh;
     case "iroh":
       return target.host;
   }
 }
 
+function targetAuthority(target: RemoteTarget): string {
+  if (target.kind === "sshDevContainer")
+    return [target.ssh, target.folder, target.config].map(encodeURIComponent).join(":");
+  const config = target.kind === "devContainer" && target.config ? `:${encodeURIComponent(target.config)}` : "";
+  return encodeURIComponent(targetName(target)) + config;
+}
+
 export function sameTarget(a: RemoteTarget, b: RemoteTarget): boolean {
-  return (
-    a.kind === b.kind &&
-    targetName(a) === targetName(b) &&
-    (a.kind !== "devContainer" || b.kind !== "devContainer" || a.config === b.config)
-  );
+  return a.kind === b.kind && targetAuthority(a) === targetAuthority(b);
 }
 
 export function remoteLocation(target: RemoteTarget, path: string): string {
-  const config = target.kind === "devContainer" && target.config ? `:${encodeURIComponent(target.config)}` : "";
-  return `${SCHEMES[target.kind]}${encodeURIComponent(targetName(target))}${config}${path.startsWith("/") ? "" : "/"}${path}`;
+  return `${SCHEMES[target.kind]}${targetAuthority(target)}${path.startsWith("/") ? "" : "/"}${path}`;
 }
 
 export function parseRemoteLocation(location: string): { target: RemoteTarget; path: string } | null {
@@ -635,6 +755,15 @@ export function parseRemoteLocation(location: string): { target: RemoteTarget; p
   const slash = rest.indexOf("/");
   if (slash <= 0) return null;
   const authority = rest.slice(0, slash);
+  if (kind === "sshDevContainer") {
+    try {
+      const [ssh, folder, config, extra] = authority.split(":", 4).map(decodeURIComponent);
+      if (!ssh || !folder?.startsWith("/") || config === undefined || extra !== undefined) return null;
+      return { target: { kind, ssh, folder, config }, path: rest.slice(slash) };
+    } catch {
+      return null;
+    }
+  }
   const colon = kind === "devContainer" ? authority.indexOf(":") : -1;
   const name = decodeURIComponent(colon < 0 ? authority : authority.slice(0, colon));
   const config = colon < 0 ? "" : decodeURIComponent(authority.slice(colon + 1));
@@ -646,7 +775,9 @@ export function parseRemoteLocation(location: string): { target: RemoteTarget; p
         : kind === "iroh"
           ? { kind, host: name }
           : { kind, folder: name, config };
-  return { target, path: rest.slice(slash) };
+  const path = rest.slice(slash);
+  // A Windows host's folder (`C:/src/app`) has no leading slash.
+  return { target, path: (kind === "ssh" || kind === "iroh") && /^\/[A-Za-z]:\//.test(path) ? path.slice(1) : path };
 }
 
 /**
@@ -726,13 +857,26 @@ export function recentRemotes(): RecentRemote[] {
   }
 }
 
+/** Where the last seen icon of the remote project at `location` is kept while it is a recent project. */
+export const remoteIconKey = (location: string) => `openidea.projectIcon.seen:${location}`;
+
 function saveRemotes(list: RecentRemote[]) {
   try {
-    localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, RECENT_MAX)));
+    const before = recentRemotes();
+    const kept = list.slice(0, RECENT_MAX);
+    localStorage.setItem(RECENT_KEY, JSON.stringify(kept));
+    for (const r of before)
+      if (!kept.some((k) => sameRemote(k, r))) localStorage.removeItem(remoteIconKey(remoteLocation(r.target, r.path)));
   } catch {
     /* storage unavailable */
   }
   syncRemoteRecentMenu();
+}
+
+/** What tells a remote project from others: containers of different projects may share a path. */
+export function shownPath(target: RemoteTarget, path: string): string {
+  if (target.kind !== "sshDevContainer") return path;
+  return target.config ? `${target.folder} (${target.config})` : target.folder;
 }
 
 /** Hands the recent remote projects to File › Open Recent, which lists them among the local ones. */
@@ -741,7 +885,7 @@ export function syncRemoteRecentMenu() {
   const projects = recentRemotes().map((r) => ({
     location: remoteLocation(r.target, r.path),
     name: r.name,
-    detail: `${r.host || targetName(r.target)}:${r.path}`,
+    detail: `${r.host || targetName(r.target)}:${shownPath(r.target, r.path)}`,
     openedAtMs: r.openedAtMs,
   }));
   void Promise.resolve()
@@ -750,7 +894,7 @@ export function syncRemoteRecentMenu() {
 }
 
 const sameRemote = (a: Pick<RecentRemote, "target" | "path">, b: Pick<RecentRemote, "target" | "path">) =>
-  sameTarget(a.target, b.target) && a.path === b.path;
+  sameTarget(a.target, b.target) && (a.target.kind === "sshDevContainer" || a.path === b.path);
 
 export function rememberRemote(entry: RecentRemote) {
   saveRemotes([entry, ...recentRemotes().filter((r) => !sameRemote(r, entry))]);
@@ -791,9 +935,3 @@ useProject.subscribe((s, prev) => {
   if (prev.project?.root !== session.root || s.project?.root === session.root) return;
   disableRemote();
 });
-
-/** Deployment servers `ids` were deleted: drop their cached Remote Host trees (#8688). */
-export function forgetDeploymentServers(ids: readonly string[]) {
-  if (!isTauri()) return;
-  for (const id of ids) void call(commands.remoteTreeCacheDeletePrefix(deploymentCachePrefix(id))).catch(() => {});
-}

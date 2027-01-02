@@ -1,18 +1,30 @@
 /** The Maven and Gradle tool windows: toolbar, status banner and the project tree. */
+import { shortcutLabel } from "@/platform/keymap";
 import { writeClipboardText } from "@/platform/clipboard";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import clsx from "clsx";
 import type { BuildTool, GradleModel, MavenModel, RunConfig } from "@/platform/ipc";
+import { chooseGradleJvmAction, gradleJvmUnsuitable, translateGradleJvmHint } from "@/platform/buildToolRecovery";
+import { useBuildSync } from "@/platform/buildSync";
+import { useFormFactor } from "@/platform/formFactor";
 import { downloadJdkActions } from "@/platform/jdk";
 import { useProject } from "@/platform/project";
-import { editorService } from "@/workbench/contributions";
+import { ContributedToolbar } from "@/workbench/ContributedToolbar";
+import { MoreActions } from "@/workbench/MoreActions";
+import {
+  buildNodeMenuItems,
+  buildNodesArg,
+  buildNodeWhenContext,
+  editorService,
+  useMenuSlotItems,
+  type BuildNodeContext,
+} from "@/workbench/contributions";
 import {
   Button,
   Checkbox,
   EmptyState,
   Icon,
   IconButton,
-  Menu,
   Spinner,
   Tree,
   showContextMenu,
@@ -20,23 +32,32 @@ import {
   type TreeRowState,
   T,
 } from "@/ui";
+import { useCompactMode } from "@/ui/density";
 import {
+  GOAL_TRIGGER_PHASES,
+  buildNodeContext,
+  goalTriggerPhases,
   gradleChildren,
   gradleRoots,
   gradleProjectKey,
   gradleTaskConfig,
+  isMavenGoal,
   isRunnable,
   mavenChildren,
   mavenGoalConfig,
+  mavenGoalOf,
   mavenRoots,
+  missingPomLines,
   nextProfileChoice,
   nodeIcon,
   nodeLabel,
   pluginCoordinates,
   profileState,
+  withGoalTriggers,
   withGradleOptions,
   gradleHasTestTask,
   type BuildNode,
+  type GoalTriggerPhase,
 } from "./model";
 import { jumpToDependencyDeclaration } from "./dependencyDeclaration";
 import {
@@ -47,11 +68,13 @@ import {
   setExpanded,
   setProfile,
   syncTool,
+  updateSettings,
   useBuild,
 } from "./store";
 import { SyncOutput } from "./SyncOutput";
 import styles from "./BuildTools.module.css";
 import { tx } from "@/platform/i18n";
+import { executeAction } from "@/platform/actions";
 
 export function MavenView() {
   return <BuildToolView tool="maven" />;
@@ -61,7 +84,28 @@ export function GradleView() {
   return <BuildToolView tool="gradle" />;
 }
 
-const isMavenGoal = (node: BuildNode | undefined) => node?.kind === "phase" || node?.kind === "goal";
+const TRIGGER_LABELS: Record<GoalTriggerPhase, { menu: string; mark: string }> = {
+  beforeBuild: { menu: "Execute Before Build", mark: "Before Build" },
+  afterBuild: { menu: "Execute After Build", mark: "After Build" },
+  beforeRebuild: { menu: "Execute Before Rebuild", mark: "Before Rebuild" },
+  afterRebuild: { menu: "Execute After Rebuild", mark: "After Rebuild" },
+};
+
+/** Execute Before Build and the like; checked when every selected goal has it. */
+function triggerItems(nodes: readonly BuildNode[]): MenuItem[] {
+  const goals = nodes.filter(isMavenGoal);
+  if (!goals.length || goals.length !== nodes.length) return [];
+  const { goalTriggers } = useBuild.getState().settings;
+  return GOAL_TRIGGER_PHASES.map((phase) => {
+    const checked = goals.every((n) => goalTriggerPhases(n, goalTriggers).includes(phase));
+    return {
+      label: TRIGGER_LABELS[phase].menu,
+      checked,
+      run: () =>
+        updateSettings((s) => ({ ...s, goalTriggers: withGoalTriggers(s.goalTriggers, goals, phase, !checked) })),
+    };
+  });
+}
 
 /** The run configuration a runnable node (or several of one project) starts. */
 export function nodeConfig(
@@ -76,11 +120,10 @@ export function nodeConfig(
       ? withGradleOptions(first.config, settings.gradle, gradleHasTestTask(model.gradle ?? []))
       : first.config;
   if ((first.kind === "phase" || first.kind === "goal") && model.maven) {
-    const same = nodes.filter(
-      (n): n is Extract<BuildNode, { kind: "phase" | "goal" }> =>
-        (n.kind === "phase" || n.kind === "goal") && n.project.pom === first.project.pom,
-    );
-    const goals = same.map((n) => (n.kind === "phase" ? n.phase : `${n.plugin.prefix}:${n.goal}`));
+    const goals = nodes
+      .filter(isMavenGoal)
+      .filter((n) => n.project.pom === first.project.pom)
+      .map(mavenGoalOf);
     return mavenGoalConfig(first.project, goals, model.maven, settings.maven);
   }
   if (first.kind === "task") {
@@ -139,35 +182,30 @@ function toolbarButton({ action, icon, checked, label }: ToolbarItem) {
   return <IconButton key={action} action={action} icon={icon} title={label} size="small" pressed={checked} />;
 }
 
-function MoreActions({ items }: { items: MenuItem[] }) {
-  const anchor = useRef<HTMLButtonElement>(null);
-  const [open, setOpen] = useState(false);
-  return (
-    <>
-      <IconButton
-        ref={anchor}
-        className={styles.toolbarMore}
-        icon="more"
-        title="More Actions"
-        size="small"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
-      />
-      <Menu
-        anchor={anchor}
-        open={open}
-        onClose={() => setOpen(false)}
-        placement="bottom-end"
-        aria-label={tx("More Actions")}
-        items={items}
-      />
-    </>
-  );
-}
-
 // Small buttons, separators, gaps and padding in the full toolbar.
 const FULL_TOOLBAR_WIDTH: Record<BuildTool, number> = { maven: 274, gradle: 230 };
+const CONTRIBUTED_BUTTON_WIDTH = 26;
+// The same outside compact mode and phones, where the buttons are 24px and the spacing is tighter.
+const REGULAR_TOOLBAR_WIDTH: Record<BuildTool, number> = { maven: 298, gradle: 246 };
+
+/** The project nodes among `nodes`, as plugins see them. */
+function nodeContexts(nodes: readonly BuildNode[]): BuildNodeContext[] {
+  const root = useProject.getState().project?.root ?? "";
+  const projects = useBuild.getState().model?.maven?.projects ?? [];
+  return nodes.flatMap((n) => buildNodeContext(n, root, projects) ?? []);
+}
+
+/** Toolbar entries see what the selected nodes have in common. */
+function toolbarWhenContext(nodes: readonly BuildNodeContext[]) {
+  const [first, ...rest] = nodes.map((n) => buildNodeWhenContext(n, nodes.length));
+  if (!first) return buildNodeWhenContext(undefined, 0);
+  return {
+    ...first,
+    buildNodeKind: rest.every((r) => r.buildNodeKind === first.buildNodeKind) ? first.buildNodeKind : "",
+    buildNodeName: rest.length ? "" : first.buildNodeName,
+    buildProjectPath: rest.every((r) => r.buildProjectPath === first.buildProjectPath) ? first.buildProjectPath : "",
+  };
+}
 
 function Toolbar({ tool, selection }: { tool: BuildTool; selection: BuildNode[] }) {
   const toolbar = useRef<HTMLDivElement>(null);
@@ -175,18 +213,24 @@ function Toolbar({ tool, selection }: { tool: BuildTool; selection: BuildNode[] 
   const syncing = useBuild((s) => !!s.syncing[tool]);
   const settings = useBuild((s) => s.settings[tool]);
   const model = useBuild((s) => s.model);
+  const contributed = useMenuSlotItems((s) => s.slots[`${tool}.toolbar`]?.length ?? 0);
+  const contexts = useMemo(() => nodeContexts(selection), [selection]);
+  const compactMode = useCompactMode();
+  const phone = useFormFactor((s) => s.formFactor === "phone");
+  const fullWidth = (compactMode || phone ? FULL_TOOLBAR_WIDTH : REGULAR_TOOLBAR_WIDTH)[tool];
   useLayoutEffect(() => {
     const node = toolbar.current;
     if (!node) return;
     const measure = () => {
-      if (node.clientWidth > 0) setCompact(node.clientWidth < FULL_TOOLBAR_WIDTH[tool]);
+      const full = fullWidth + contributed * CONTRIBUTED_BUTTON_WIDTH;
+      if (node.clientWidth > 0) setCompact(node.clientWidth < full);
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
     observer.observe(node);
     return () => observer.disconnect();
-  }, [tool]);
+  }, [fullWidth, contributed]);
   const runnable = selection.filter(isRunnable);
   const config = model && nodeConfig(runnable, model);
   const runSelected = () => {
@@ -241,8 +285,14 @@ function Toolbar({ tool, selection }: { tool: BuildTool; selection: BuildNode[] 
         iconSize={16}
         action={maven ? "maven.executeGoal" : "gradle.executeTask"}
       />
+      <ContributedToolbar
+        slot={`${tool}.toolbar`}
+        whenContext={toolbarWhenContext(contexts)}
+        defaultArg={buildNodesArg(contexts)}
+      />
       {compact ? (
         <MoreActions
+          className={styles.toolbarMore}
           items={[...projectActions, { kind: "separator" }, ...buildActions, { kind: "separator" }, ...treeActions]}
         />
       ) : (
@@ -272,6 +322,8 @@ function Banner({ tool }: { tool: BuildTool }) {
 }
 
 function BuildBanner({ info, tool }: { info: MavenModel | GradleModel; tool: BuildTool }) {
+  const dir = "dir" in info ? info.dir : null;
+  const hasSync = useBuildSync((s) => s.run?.builds.some((b) => b.dir === dir));
   if (info.stale)
     return (
       <div className={styles.banner}>
@@ -279,22 +331,33 @@ function BuildBanner({ info, tool }: { info: MavenModel | GradleModel; tool: Bui
         <span className={styles.bannerText}>
           <T>Build files changed since the last reload</T>
         </span>
-        <Button size="small" variant="ghost" onClick={() => void syncTool(tool, "dir" in info ? info.dir : null)}>
+        <Button size="small" variant="ghost" onClick={() => void syncTool(tool, dir)}>
           {tool === "maven" ? "Load Maven Changes" : "Load Gradle Changes"}
         </Button>
       </div>
     );
-  if (info.syncError) {
-    const [jdkFix] = downloadJdkActions(info.syncError);
+  const problem = [info.syncError, ...("dir" in info ? [] : missingPomLines(info))].filter(Boolean).join("\n");
+  if (problem) {
+    const [jdkFix] = downloadJdkActions(problem);
+    const fixes = [
+      ...(tool === "gradle" && gradleJvmUnsuitable(problem) ? [chooseGradleJvmAction()] : []),
+      ...(jdkFix ? [jdkFix] : []),
+      ...(tool === "gradle" && hasSync
+        ? [{ label: tx("Show in Build"), run: () => void executeAction("build.showSync", dir) }]
+        : []),
+    ];
     return (
-      <div className={clsx(styles.banner, styles.bannerWarning)} title={info.syncError}>
+      <div
+        className={clsx(styles.banner, styles.bannerWarning, fixes.length > 0 && styles.bannerFixes)}
+        title={translateGradleJvmHint(problem)}
+      >
         <Icon name="warning" size={16} />
-        <span className={styles.bannerText}>{info.syncError.split("\n")[0]}</span>
-        {jdkFix && (
-          <Button size="small" variant="ghost" onClick={jdkFix.run}>
-            {jdkFix.label}
+        <span className={styles.bannerText}>{translateGradleJvmHint(problem).split("\n")[0]}</span>
+        {fixes.map((fix) => (
+          <Button key={fix.label} size="small" variant="ghost" onClick={fix.run}>
+            {fix.label}
           </Button>
-        )}
+        ))}
       </div>
     );
   }
@@ -306,6 +369,7 @@ function NodeRow({ node, state }: { node: BuildNode; state: TreeRowState }) {
   // Each toggle strikes through only its own tool's tree: the Maven `test` phase, or the Gradle `test` task.
   const mavenSkipTests = useBuild((s) => s.settings.maven.skipTests);
   const gradleSkipTests = useBuild((s) => s.settings.gradle.skipTests);
+  const triggers = useBuild((s) => s.settings.goalTriggers);
   if (node.kind === "profile") {
     const state = profileState(node.profile, choices);
     return (
@@ -328,7 +392,11 @@ function NodeRow({ node, state }: { node: BuildNode; state: TreeRowState }) {
         ? `(${node.dependency.scope}${node.dependency.optional ? ", optional" : ""})`
         : node.kind === "dependency" && node.dependency.optional
           ? "(optional)"
-          : null;
+          : isMavenGoal(node)
+            ? goalTriggerPhases(node, triggers)
+                .map((phase) => tx(TRIGGER_LABELS[phase].mark))
+                .join(", ")
+            : null;
   const skipped =
     (mavenSkipTests && node.kind === "phase" && node.phase === "test") ||
     (gradleSkipTests && node.kind === "task" && node.task.name === "test");
@@ -427,6 +495,8 @@ function BuildToolView({ tool }: { tool: BuildTool }) {
       if (node.kind === "runConfig")
         items.push({ kind: "action", action: "run.editConfigs", arg: node.config.id, label: "Edit Configuration…" });
       else items.push({ label: "Create Run Configuration…", icon: "edit", run: () => void createRunConfig(config) });
+      const triggers = triggerItems(nodes);
+      if (triggers.length) items.push({ kind: "separator" }, ...triggers);
     }
     if (node.kind === "mavenProject") {
       items.push({ kind: "action", action: "maven.unlinkProjects", arg: { pom: node.project.pom } });
@@ -444,8 +514,15 @@ function BuildToolView({ tool }: { tool: BuildTool }) {
           arg: { pom: node.project.pom },
           label: "Generate Sources and Update Folders",
         },
+        {
+          kind: "action",
+          action: "maven.generateWrapper",
+          arg: { pom: node.project.pom },
+          label: "Generate Maven Wrapper",
+        },
         { kind: "action", action: "maven.executeGoal" },
         { kind: "action", action: "maven.analyzeDependencies", arg: { pom: node.project.pom } },
+        { kind: "action", action: "maven.showEffectivePom", arg: { pom: node.project.pom } },
       );
     }
     if (node.kind === "dependencies")
@@ -477,17 +554,31 @@ function BuildToolView({ tool }: { tool: BuildTool }) {
     if (node.kind === "dependency") {
       const d = node.dependency;
       const coords = [d.groupId, d.artifactId, d.version].filter(Boolean).join(":");
+      const download = (classifier: "sources" | "javadoc") =>
+        d.version
+          ? {
+              kind: "action" as const,
+              action: "maven.downloadArtifact",
+              arg: { pom: node.pom, groupId: d.groupId, artifactId: d.artifactId, version: d.version, classifier },
+              label: classifier === "sources" ? tx("Download Sources") : tx("Download Documentation"),
+            }
+          : null;
       items.push(
         {
           id: "jumpToSource",
           label: "Jump to Source",
           icon: "edit-source",
-          shortcut: "F4",
+          shortcut: shortcutLabel("view.jumpToSource", "F4"),
           run: () => void jumpToDependencyDeclaration(node.pom, node.direct),
         },
         { label: "Copy Coordinates", icon: "copy", run: () => void writeClipboardText(coords) },
+        ...[download("sources"), download("javadoc")].filter((item): item is NonNullable<typeof item> => item !== null),
       );
     }
+    const contexts = nodeContexts(nodes);
+    // Not for a selection with nodes a plugin can't be told about.
+    const contributed = contexts.length === nodes.length ? buildNodeMenuItems(tool, contexts) : [];
+    if (contributed.length) items.push(...(items.length ? [{ kind: "separator" as const }] : []), ...contributed);
     if (items.length) showContextMenu({ x: e.clientX, y: e.clientY }, items);
   };
 

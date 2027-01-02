@@ -99,9 +99,11 @@ describe("server list", () => {
     expect(copy.mappings).not.toBe(local.mappings);
   });
 
-  it("keeps the default server valid", () => {
+  it("keeps an existing default server or group, and never picks another one", () => {
     expect(fixDefaultServer([a], "a")).toBe("a");
-    expect(fixDefaultServer([a], "gone")).toBe("a");
+    expect(fixDefaultServer([a], "g", [{ id: "g" }])).toBe("g");
+    expect(fixDefaultServer([a], "gone")).toBe("");
+    expect(fixDefaultServer([a], "")).toBe("");
     expect(fixDefaultServer([], "a")).toBe("");
   });
 

@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { RunConfig } from "@/platform/ipc";
+import type { RunConfig, SymbolMatch, WorkspaceSymbol } from "@/platform/ipc";
 
 const scripts: string[][] = [];
 const started: RunConfig[] = [];
+const ipc = vi.hoisted(() => ({
+  lspWorkspaceSymbols: vi.fn(),
+  findSymbols: vi.fn(),
+  fsReadText: vi.fn(),
+}));
 // Only the launch that `debugWithAgent` hands to the run store matters here.
 vi.mock("./store", async (orig) => {
   const real = await orig<typeof import("./store")>();
@@ -20,6 +25,9 @@ vi.mock("@/platform/ipc", async (orig) => {
     ...real,
     commands: {
       ...real.commands,
+      lspWorkspaceSymbols: ipc.lspWorkspaceSymbols,
+      findSymbols: ipc.findSymbols,
+      fsReadText: ipc.fsReadText,
       runGradleJvmArgsScript: (jvmArgs: string[]) => {
         scripts.push(jvmArgs);
         return Promise.resolve({ status: "ok", data: "/tmp/openidea-gradle/jvm-args-1.init.gradle" });
@@ -193,6 +201,113 @@ describe("Application / Spring Boot command line", () => {
       "${testClasspath}",
       "a.T",
     ]);
+  });
+});
+
+describe("Application / Spring Boot main class suggestions", () => {
+  const field = applicationType.fields.find((f) => f.key === "mainClass")!;
+  const ok = <T>(data: T) => Promise.resolve({ status: "ok" as const, data });
+  const workspaceSymbol = (name: string, kind: WorkspaceSymbol["kind"], container: string | null): WorkspaceSymbol => ({
+    name,
+    kind,
+    container,
+    location: {
+      path: `/p/src/main/java/com/example/${name || "Empty"}.java`,
+      range: { start: { line: 0, col: 0 }, end: { line: 0, col: 1 } },
+    },
+  });
+  const indexedSymbol = (
+    name: string,
+    path: string,
+    kind: SymbolMatch["kind"] = "class",
+    container: string | null = null,
+  ): SymbolMatch => ({
+    name,
+    kind,
+    container,
+    path,
+    relPath: path,
+    range: { start: { line: 0, col: 0 }, end: { line: 0, col: 1 } },
+    definition: true,
+    score: 1,
+    indices: [0],
+  });
+
+  beforeEach(() => {
+    ipc.lspWorkspaceSymbols.mockReset();
+    ipc.findSymbols.mockReset();
+    ipc.fsReadText.mockReset();
+  });
+
+  it("keeps the existing synchronous suggestions unchanged", () => {
+    const configs = [
+      cfg({ kind: "application", params: { mainClass: "com.old.App" } }),
+      cfg({ kind: "spring-boot", args: ["-cp", "${classpath}", "com.old.Boot"] }),
+      cfg({ kind: "maven", params: { mainClass: "com.ignored.App" } }),
+    ];
+    expect(field.suggestions!(configs, {})).toEqual(["com.old.App", "com.old.Boot"]);
+  });
+
+  it("queries workspace symbols first and merges, filters and dedupes classes", async () => {
+    ipc.lspWorkspaceSymbols.mockImplementation(() =>
+      ok([
+        workspaceSymbol("DemoApplication", "class", "com.example"),
+        workspaceSymbol("DemoHelper", "method", "com.example"),
+        workspaceSymbol("", "class", "com.example"),
+        workspaceSymbol("DemoApplication", "class", "app.jar com.example"),
+        workspaceSymbol("DemoUtil", "class", "com.example"),
+        workspaceSymbol("Bad Name", "class", "com.example"),
+      ]),
+    );
+    const configs = [cfg({ kind: "application", params: { mainClass: "com.old.App" } })];
+    const names = await field.loadSuggestions!("Demo", configs, {}, undefined);
+    expect(names).toEqual(["com.old.App", "com.example.DemoApplication", "com.example.DemoUtil"]);
+    expect(ipc.lspWorkspaceSymbols).toHaveBeenCalledWith(expect.any(Number), "Demo");
+    expect(ipc.findSymbols).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the project index and reads package lines when the LSP fails", async () => {
+    ipc.lspWorkspaceSymbols.mockRejectedValue(new Error("no Java server"));
+    ipc.findSymbols.mockImplementation(() =>
+      ok([
+        indexedSymbol("Demand", "/p/src/main/java/com/example/Demand.java"),
+        indexedSymbol("DemandService", "/p/src/main/java/com/example/DemandService.java"),
+        indexedSymbol("demand()", "/p/src/main/java/com/example/Other.java", "method"),
+        indexedSymbol("", "/p/src/main/java/com/example/Empty.java"),
+      ]),
+    );
+    ipc.fsReadText.mockImplementation((path: string) =>
+      ok(`// package wrong;\npackage com.example;\npublic class ${path.split("/").pop()!.replace(".java", "")} {}`),
+    );
+    const names = await field.loadSuggestions!(
+      "Dem",
+      [cfg({ kind: "application", params: { mainClass: "com.old.App" } })],
+      {},
+      undefined,
+    );
+    expect(ipc.findSymbols).toHaveBeenCalledWith("Dem", "types", 50);
+    expect(names).toEqual(["com.old.App", "com.example.Demand", "com.example.DemandService"]);
+    expect(ipc.fsReadText).toHaveBeenCalledWith("/p/src/main/java/com/example/Demand.java");
+  });
+
+  it("returns the existing main classes when every lookup fails and honours cancellation", async () => {
+    ipc.lspWorkspaceSymbols.mockRejectedValue(new Error("no Java server"));
+    ipc.findSymbols.mockRejectedValue(new Error("index unavailable"));
+    const configs = [cfg({ kind: "application", params: { mainClass: "com.old.App" } })];
+    await expect(field.loadSuggestions!("Demo", configs, {}, undefined)).resolves.toEqual(["com.old.App"]);
+    const controller = new AbortController();
+    controller.abort();
+    await expect(field.loadSuggestions!("Demo", configs, {}, controller.signal)).resolves.toEqual(["com.old.App"]);
+    expect(ipc.lspWorkspaceSymbols).toHaveBeenCalledTimes(1);
+  });
+
+  it("limits the merged suggestions", async () => {
+    const many = Array.from({ length: 80 }, (_, i) => workspaceSymbol(`Demo${i}`, "class", "com.example"));
+    ipc.lspWorkspaceSymbols.mockImplementation(() => ok(many));
+    const names = await field.loadSuggestions!("Demo", [], {}, undefined);
+    expect(names).toHaveLength(50);
+    expect(names[0]).toBe("com.example.Demo0");
+    expect(names[49]).toBe("com.example.Demo49");
   });
 });
 

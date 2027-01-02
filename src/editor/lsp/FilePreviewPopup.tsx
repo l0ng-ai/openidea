@@ -5,14 +5,16 @@ import { EditorView, highlightSpecialChars, lineNumbers } from "@codemirror/view
 import { syntaxHighlighting } from "@codemirror/language";
 import clsx from "clsx";
 import { editorsFor } from "@/editor/api";
+import { previewColours } from "@/editor/core/cm/backendHighlights";
 import { fontExtension } from "@/editor/core/cm/setup";
 import { openideaHighlightStyle } from "@/editor/core/cm/highlight";
-import { languageDescriptionFor, loadSupport } from "@/editor/core/cm/languages";
-import { openideaTheme } from "@/editor/core/cm/theme";
+import { languageAndModeFor } from "@/editor/core/cm/languages";
+import { openideaTheme, textCursorFor } from "@/editor/core/cm/theme";
 import { fileTabSizeExtension } from "@/editor/core/fileTabSize";
 import { readFileText } from "@/editor/lineTokens";
 import { useTx } from "@/platform/i18n";
 import { basename, relativePath, useProject } from "@/platform/project";
+import { usePlatform } from "@/platform/platformInfo";
 import { Icon, Popup, Spinner, fileIconName, selectableText } from "@/ui";
 import { closeFilePreview, type LspPopup } from "./popupStore";
 import styles from "./Popups.module.css";
@@ -41,6 +43,7 @@ export function FilePreviewPopup({ popup }: { popup: FilePreview }) {
           state: EditorState.create({
             doc: text,
             extensions: [
+              textCursorFor(usePlatform.getState().os),
               openideaTheme,
               syntaxHighlighting(openideaHighlightStyle),
               lineNumbers(),
@@ -60,9 +63,9 @@ export function FilePreviewPopup({ popup }: { popup: FilePreview }) {
         });
         setLoading(false);
         const firstLine = text.split(/\r\n?|\n/, 1)[0] ?? "";
-        void languageDescriptionFor(popup.path, firstLine).then(async (desc) => {
-          const support = desc ? await loadSupport(desc) : null;
-          if (alive && support && view) view.dispatch({ effects: language.reconfigure(support) });
+        void languageAndModeFor(popup.path, firstLine).then(async (mode) => {
+          const colours = await previewColours(popup.path, mode.language, mode.desc);
+          if (alive && colours && view) view.dispatch({ effects: language.reconfigure(colours) });
         });
       } catch (e) {
         if (alive) {

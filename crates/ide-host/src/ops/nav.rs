@@ -3,18 +3,20 @@ use super::pytest_fixtures::{
     fixture_usages, rename_fixture,
 };
 use super::python_stubs::{
-    PythonStubLinks, counterpart_candidates, interpreter_site_packages, match_declarations, module_name, site_packages,
-    stub_path,
+    FileMeta, PythonStubLinks, counterpart_candidates, file_targets_cached, match_targets, module_name,
+    open_targets_cached, stub_path,
 };
+use super::string_keys::{StringKeys, string_keys};
 use super::{blocking, library_files};
 use crate::Host;
 use crate::Project;
 use ide_command::command;
-use ide_core::{DocId, IdeResult, IpcPath, LanguageId, Location, Pos, RequestId};
+use ide_core::{DocId, IdeResult, IpcPath, LanguageId, Location, Pos, Range, RequestId};
 use ide_index::python_library::{PythonImportCandidate, PythonLibraries};
 use ide_index::{ExtensionCount, FileMatch, IndexStatus, SymbolFilter, SymbolMatch};
 use ide_language::{CSS_VARIABLE, FileReference, WebReference};
 use ide_workspace::file_refs::{self, PathCompletion};
+use ide_workspace::sass_members::{self, SassMemberKind};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::path::{Path, PathBuf};
@@ -42,6 +44,20 @@ pub struct CssVariable {
 }
 
 const MAX_CSS_VARIABLES: usize = 5000;
+
+/// A function, mixin or variable a Sass stylesheet gets from another file.
+#[derive(Clone, Debug, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SassMember {
+    pub kind: SassMemberKind,
+    /// A variable's name has no `$`.
+    pub name: String,
+    /// What it is reached through (`utils` in `utils.calcSize()`); `None` when it is named directly.
+    pub namespace: Option<String>,
+    /// The parameters of a function or mixin, or a variable's value.
+    pub detail: String,
+    pub location: Location,
+}
 
 /// A Python class definition and the base names written in its source. The UI builds a
 /// name → locations index from every class in the project (attached dependency roots
@@ -109,7 +125,21 @@ pub async fn find_files(host: &Host, window: &str, query: String, limit: u32) ->
     blocking(move || Ok(project.index.find_files(&query, limit as usize))).await
 }
 
-/// Entries of the library archives among `roots` (`<archive>!`, or a folder inside one such as the
+/// The file a pasted absolute or `~/` path names, in the project or not; `None` when there is none.
+#[command(trust = always)]
+pub async fn find_file_at(host: &Host, path: String) -> IdeResult<Option<IpcPath>> {
+    host.blocking(move || Ok(file_at(&path, dirs::home_dir().as_deref()).map(Into::into))).await
+}
+
+fn file_at(path: &str, home: Option<&Path>) -> Option<PathBuf> {
+    let path = match path.strip_prefix("~/") {
+        Some(rest) => home?.join(rest),
+        None => PathBuf::from(path),
+    };
+    (path.is_absolute() && path.is_file()).then_some(path)
+}
+
+/// Files of the libraries `roots` (a folder, `<archive>!`, or a folder inside an archive such as the
 /// JDK's `src.zip!/java.base`) matching a Files query, scored like project files: up to `limit` other
 /// files, then up to `limit` `.class` entries.
 #[command(trust = always)]
@@ -248,6 +278,32 @@ pub async fn web_goto(host: &Host, window: &str, doc: DocId, pos: Pos) -> IdeRes
     .await
 }
 
+/// The properties the JavaScript / TypeScript string literal at `pos` may name, matched by name
+/// only; `None` when there is no such string there. Cancellable.
+#[command(trust = always)]
+pub async fn nav_string_keys(
+    host: &Host,
+    window: &str,
+    doc: DocId,
+    pos: Pos,
+    request: RequestId,
+) -> IdeResult<Option<StringKeys>> {
+    let project = host.project(window)?;
+    let syntax = host.syntax();
+    let token = host.begin_request(request);
+    let result = blocking(move || {
+        let snap = project.documents.snapshot(doc)?;
+        if snap.large {
+            return Ok(None);
+        }
+        let Some(name) = syntax.property_name_at(&snap.language, &snap.text, pos) else { return Ok(None) };
+        string_keys(&project, &syntax, (&snap.path, &snap.language, &snap.text), name, &token).map(Some)
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
 /// Custom properties declared in `doc` (from its current text, first) and in the project's
 /// other stylesheets (from the index, so kept up to date as files change).
 #[command(trust = always)]
@@ -283,6 +339,47 @@ pub async fn web_css_variables(host: &Host, window: &str, doc: DocId) -> IdeResu
     .await
 }
 
+/// The Sass members `doc` gets through `@use`, `@forward`, `@import` and the bundler's
+/// `additionalData`; those it declares itself are the language server's.
+#[command(trust = always)]
+pub async fn web_sass_members(host: &Host, window: &str, doc: DocId) -> IdeResult<Vec<SassMember>> {
+    let project = host.project(window)?;
+    blocking(move || {
+        let snap = project.documents.snapshot(doc)?;
+        if snap.large {
+            return Ok(Vec::new());
+        }
+        let (text, indented) = match snap.language.0.as_str() {
+            "scss" => (snap.text, false),
+            "sass" => (snap.text, true),
+            _ => sass_members::style_blocks(&snap.text),
+        };
+        if text.is_empty() {
+            return Ok(Vec::new());
+        }
+        let read = |path: &Path| project.documents.text_of(path).or_else(|| std::fs::read_to_string(path).ok());
+        let found = sass_members::visible(&text, &snap.path, indented, Some(&project.root), &read);
+        // Members of one file come in a row, and its text turns each byte range into a position.
+        let mut current: Option<(PathBuf, ide_text::Document)> = None;
+        let members = found.into_iter().filter_map(|m| {
+            if current.as_ref().is_none_or(|(path, _)| *path != m.path) {
+                current = Some((m.path.clone(), ide_text::Document::new(&read(&m.path)?)));
+            }
+            let (_, file) = current.as_ref()?;
+            let range = Range { start: file.byte_to_pos(m.range.start), end: file.byte_to_pos(m.range.end) };
+            Some(SassMember {
+                kind: m.kind,
+                name: m.name,
+                namespace: m.namespace,
+                detail: m.detail,
+                location: Location::file(m.path, range),
+            })
+        });
+        Ok(members.collect())
+    })
+    .await
+}
+
 /// The file a Python import path (`a.b.c`, or `.x` relative to `from`) names; `None` when
 /// no project or content root has it.
 #[command(trust = always)]
@@ -292,34 +389,156 @@ pub async fn nav_resolve_module(host: &Host, window: &str, name: String, from: I
     // root) nor the definition index resolves a package segment, so ⌘B on the `a.b` of
     // `from a.b import x` needs this.
     let project = host.project(window)?;
+    blocking(move || Ok(python_module_file(&name, &from, || crate::project::navigation_roots(&project, &from)))).await
+}
+
+/// The file module `name` (`a.b`, or `.x` relative to `from`) is in below the first of `bases` having it.
+fn python_module_file(name: &str, from: &Path, bases: impl FnOnce() -> Vec<PathBuf>) -> Option<IpcPath> {
+    let dots = name.len() - name.trim_start_matches('.').len();
+    let parts: Vec<&str> = name.split('.').filter(|s| !s.is_empty()).collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let rel = parts.iter().collect::<PathBuf>();
+    let bases = if dots > 0 { vec![from.ancestors().nth(dots).unwrap_or(from).to_path_buf()] } else { bases() };
+    bases.iter().find_map(|base| {
+        let dir = base.join(&rel);
+        [dir.with_extension("py"), dir.with_extension("pyi"), dir.join("__init__.py"), dir.join("__init__.pyi")]
+            .into_iter()
+            .find(|candidate| candidate.is_file())
+            .map(IpcPath::from)
+    })
+}
+
+/// The `site-packages` folders the Python file `path` sees: the one holding it, else its interpreter's.
+fn python_libraries_of(config_dir: &Path, project: &Project, path: &Path) -> Vec<PathBuf> {
+    let holding = path
+        .ancestors()
+        .find(|dir| dir.file_name().is_some_and(|name| name == "site-packages" || name == "dist-packages"));
+    if let Some(dir) = holding {
+        return vec![dir.to_path_buf()];
+    }
+    super::python::recent_effective_python(config_dir, project, path)
+        .map(|environment| environment.site_packages)
+        .unwrap_or_default()
+}
+
+/// Like [`nav_resolve_module`], also in the installed packages and the standard library.
+#[command(trust = always)]
+pub async fn nav_python_library_module(
+    host: &Host,
+    window: &str,
+    name: String,
+    from: IpcPath,
+) -> IdeResult<Option<IpcPath>> {
+    let project = host.project(window)?;
+    let config_dir = host.config_dir.clone();
     blocking(move || {
-        let dots = name.len() - name.trim_start_matches('.').len();
-        let parts: Vec<&str> = name.split('.').filter(|s| !s.is_empty()).collect();
-        if parts.is_empty() {
-            return Ok(None);
-        }
-        let rel = parts.iter().collect::<PathBuf>();
-        let bases: Vec<PathBuf> = if dots > 0 {
-            let dir = PathBuf::from(from);
-            let dir = dir.parent().map(Path::to_path_buf).unwrap_or(dir);
-            let base = (0..dots.saturating_sub(1)).fold(dir, |p, _| p.parent().map(Path::to_path_buf).unwrap_or(p));
-            vec![base]
-        } else {
-            crate::project::navigation_roots(&project, &from)
-        };
-        for base in bases {
-            let dir = base.join(&rel);
-            for candidate in
-                [dir.with_extension("py"), dir.with_extension("pyi"), dir.join("__init__.py"), dir.join("__init__.pyi")]
-            {
-                if candidate.is_file() {
-                    return Ok(Some(IpcPath::from(candidate)));
-                }
-            }
-        }
-        Ok(None)
+        Ok(python_module_file(&name, &from, || {
+            let mut bases = crate::project::navigation_roots(&project, &from);
+            let libraries = python_libraries_of(&config_dir, &project, &from);
+            // `lib/python3.13/site-packages` sits in the standard library's folder.
+            let standard: Vec<PathBuf> =
+                libraries.iter().filter_map(|dir| dir.parent()).map(Path::to_path_buf).collect();
+            bases.extend(libraries);
+            bases.extend(standard);
+            bases
+        }))
     })
     .await
+}
+
+/// For the subclasses of the Python class at `pos` in `path`, a file outside the project (an
+/// installed package, the standard library): the classes of that file, and the classes of the
+/// installed packages that have the same name or write it as a base. [`nav_inheritance`] knows
+/// the project's own classes only. Cancellable.
+#[command(trust = always)]
+pub async fn nav_python_library_classes(
+    host: &Host,
+    window: &str,
+    path: IpcPath,
+    pos: Pos,
+    request: RequestId,
+) -> IdeResult<Vec<ClassInheritance>> {
+    let project = host.project(window)?;
+    let syntax = host.syntax();
+    let config_dir = host.config_dir.clone();
+    let token = host.begin_request(request);
+    let result = blocking(move || {
+        let path = PathBuf::from(path);
+        let mut out = file_classes(&project, &syntax, &path);
+        let Some(name) = out.iter().find(|c| c.line == pos.line).map(|c| c.name.clone()) else {
+            return Ok(Vec::new());
+        };
+        let libraries = python_libraries_of(&config_dir, &project, &path);
+        let related = PYTHON_LIBRARIES.classes_related_to(&libraries, &name, &syntax, &token);
+        if token.is_cancelled() {
+            return Err(ide_core::IdeError::cancelled());
+        }
+        out.extend(
+            related.into_iter().filter(|(file, _)| *file != path).map(|(file, class)| inheritance(&file, class)),
+        );
+        Ok(out)
+    })
+    .await;
+    host.end_request(request);
+    result
+}
+
+/// The classes of one Python file, which need not be indexed (an installed package's).
+#[command(trust = always)]
+pub async fn nav_python_file_classes(host: &Host, window: &str, path: IpcPath) -> IdeResult<Vec<ClassInheritance>> {
+    let project = host.project(window)?;
+    let syntax = host.syntax();
+    blocking(move || Ok(file_classes(&project, &syntax, &path))).await
+}
+
+/// The classes of a Python file: an open buffer's by its text, else the ones on disk.
+fn file_classes(project: &Project, syntax: &ide_language::Syntax, path: &Path) -> Vec<ClassInheritance> {
+    if let Some(classes) = live_classes(project, syntax, path) {
+        return classes;
+    }
+    let text = ide_vfs::load_text(path).map(|t| t.text).unwrap_or_default();
+    syntax.class_bases(&LanguageId::new("python"), &text).into_iter().map(|c| inheritance(path, c)).collect()
+}
+
+fn inheritance(path: &Path, class: ide_language::ClassBases) -> ClassInheritance {
+    ClassInheritance {
+        path: IpcPath::from(path.to_path_buf()),
+        line: class.line,
+        col: class.col,
+        name: class.name,
+        bases: class.bases,
+    }
+}
+
+/// The dotted name the project imports the Python file `path` by; None for a file outside the
+/// project, or one with a folder on its path that can't be imported from.
+#[command(trust = always)]
+pub async fn nav_python_module(host: &Host, window: &str, path: IpcPath) -> IdeResult<Option<String>> {
+    let project = host.project(window)?;
+    blocking(move || Ok(importable_python_module(&project.root, &project.roots(), &PathBuf::from(path)))).await
+}
+
+const PYTHON_KEYWORDS: [&str; 35] = [
+    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del",
+    "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal",
+    "not", "or", "pass", "raise", "return", "try", "while", "with", "yield",
+];
+
+fn importable_python_module(root: &Path, roots: &ide_workspace::ProjectRoots, path: &Path) -> Option<String> {
+    let (module, base) = super::refactor::python_module(root, roots, path, false)?;
+    let mut parts: Vec<&str> = module.split('.').filter(|part| *part != "__init__").collect();
+    // A root that is itself a package (`tests/__init__.py`) is imported by its own name too.
+    let mut base = Path::new(&base);
+    while root.join(base).join("__init__.py").is_file()
+        && let Some(name) = base.file_name()
+    {
+        parts.insert(0, name.to_str()?);
+        base = base.parent()?;
+    }
+    let valid = |part: &&str| !PYTHON_KEYWORDS.contains(part) && !part.contains(['-', ' ', '.']);
+    (!parts.is_empty() && parts.iter().all(valid)).then(|| parts.join("."))
 }
 
 /// Index definitions named `name` within the roots `from` may navigate into (its own root
@@ -364,13 +583,25 @@ pub async fn nav_inheritance(host: &Host, window: &str) -> IdeResult<Vec<ClassIn
             matches!(path.extension().and_then(std::ffi::OsStr::to_str), Some("py" | "pyi"))
         });
         // Open buffers may be unsaved, so their classes are parsed live (and cached per
-        // text/stamp) and replace the index's view of that file. This keeps #3359's
+        // document version) and replace the index's view of that file. This keeps #3359's
         // "open buffer by its text" behaviour while the disk path is index-backed.
+        // Index paths are canonical, so match them against the open documents' spellings
+        // instead of resolving every indexed path through the document registry.
+        let mut open: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+        for doc in project.documents.open_documents() {
+            let Ok((path, _)) = project.documents.identity(doc) else { continue };
+            if !path.to_str().is_some_and(ide_core::text::is_virtual_uri)
+                && let Ok(canonical) = ide_core::canonicalize(&path)
+            {
+                open.insert(canonical);
+            }
+            open.insert(path);
+        }
         let open_files: Vec<PathBuf> = project
             .index
             .files_with_extensions(&["py".into(), "pyi".into()], 20_000)
             .into_iter()
-            .filter(|path| project.documents.text_of(path).is_some())
+            .filter(|path| open.contains(path))
             .collect();
         for path in open_files {
             if let Some(classes) = live_classes(&project, &syntax, &path) {
@@ -431,44 +662,43 @@ fn indexed_classes(project: &Project, keep: impl Fn(&Path) -> bool) -> Vec<Class
         .collect()
 }
 
-/// The classes of an open Python buffer, parsed from its live text (cached per text); `None` when
-/// no editor holds `path`.
+/// The classes of an open Python buffer, parsed from its live text and cached by document
+/// version; `None` when no editor holds `path`.
 fn live_classes(project: &Project, syntax: &ide_language::Syntax, path: &Path) -> Option<Vec<ClassInheritance>> {
-    let text = project.documents.text_of(path)?;
+    let doc = project.documents.by_path(path)?;
     let python = LanguageId::new("python");
-    let stamp = Stamp(text_hash(&text));
-    let mut cache = CLASS_BASES.lock();
-    let classes = match cache.get(path) {
-        Some((cached, classes)) if *cached == stamp => classes,
-        _ => &cache.entry(path.to_path_buf()).insert_entry((stamp, syntax.class_bases(&python, &text))).into_mut().1,
+    let current = project.documents.version(doc).ok()?;
+    let lookup = |key: (DocId, u32)| CLASS_BASES.lock().get(&key).cloned();
+    if let Some(classes) = lookup((doc, current)) {
+        return Some(classes.iter().map(|class| inheritance(path, class.clone())).collect());
+    }
+    // One lock gives the version that matches the text; never key by an earlier version.
+    let snap = project.documents.text_snapshot(doc).ok()?;
+    let parsed = project.syntax.with_parsed(doc, &python, snap.version, &snap.text, &|| false, |p| {
+        // Match the old full parse exactly on broken text (`spelling_regions` does the same).
+        (!p.tree.root_node().has_error()).then(|| p.python_class_bases())
+    });
+    let classes = match parsed {
+        Ok(Some(classes)) => classes,
+        Ok(None) => syntax.class_bases(&python, &snap.text),
+        // Preserve `class_bases`'s `unwrap_or_default`: an open-but-unparseable buffer still
+        // answers `Some(vec![])` so it keeps overriding the index/disk.
+        Err(_) => Vec::new(),
     };
-    Some(
-        classes
-            .iter()
-            .map(|class| ClassInheritance {
-                path: IpcPath::from(path.to_path_buf()),
-                line: class.line,
-                col: class.col,
-                name: class.name.clone(),
-                bases: class.bases.clone(),
-            })
-            .collect(),
-    )
+    let classes = std::sync::Arc::new(classes);
+    let mut cache = CLASS_BASES.lock();
+    if cache.len() >= MAX_CACHED_CLASS_BASES && !cache.contains_key(&(doc, snap.version)) {
+        cache.clear();
+    }
+    cache.insert((doc, snap.version), std::sync::Arc::clone(&classes));
+    drop(cache);
+    Some(classes.iter().map(|class| inheritance(path, class.clone())).collect())
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct Stamp(u64);
+const MAX_CACHED_CLASS_BASES: usize = 32;
+type ClassBasesCache = std::collections::HashMap<(DocId, u32), std::sync::Arc<Vec<ide_language::ClassBases>>>;
 
-fn text_hash(text: &str) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut h);
-    h.finish()
-}
-
-type ClassBasesCache = std::collections::HashMap<PathBuf, (Stamp, Vec<ide_language::ClassBases>)>;
-
-/// Class bases per Python file, reused while the file is unchanged.
+/// Class bases per open Python document and version, reused while the document is unchanged.
 static CLASS_BASES: std::sync::LazyLock<parking_lot::Mutex<ClassBasesCache>> =
     std::sync::LazyLock::new(Default::default);
 
@@ -513,7 +743,7 @@ fn real_project_path(path: &Path, root: &Path) -> Option<PathBuf> {
     if !path.starts_with(root) || ide_core::network_path::is_network_path(path) {
         return None;
     }
-    let real = dunce::canonicalize(path).ok()?;
+    let real = ide_core::canonicalize(path).ok()?;
     (real != path && real.starts_with(root)).then_some(real)
 }
 
@@ -586,33 +816,43 @@ pub async fn nav_python_stubs(host: &Host, window: &str, doc: DocId) -> IdeResul
             return Ok(PythonStubLinks::default());
         }
         let path = PathBuf::from(snap.path.clone());
-        // Modules are found in the project's Python roots and its virtualenv's site-packages.
-        let mut search = super::python::paths(&project);
-        let settings = project.settings.effective();
-        if let Some(venv) =
-            ide_sdk::apply::python_interpreter(&project.root, &settings).and_then(|p| ide_sdk::venv_of(&p))
-        {
-            search.extend(site_packages(&venv));
+        // Modules are found in the project's Python roots and the interpreter's site-packages.
+        let mut search = super::python::recent_paths(&project);
+        if let Some(environment) = super::python::recent_python(&project) {
+            search.extend(environment.site_packages);
         }
         let module = module_name(&path, &search);
         let candidates = counterpart_candidates(&path, &stub_path(&project.root), module.as_deref(), &search);
         let watched = candidates.iter().cloned().map(IpcPath::from).collect();
-        let Some(counterpart) = candidates.into_iter().find(|p| project.documents.text_of(p).is_some() || p.is_file())
+        let Some(counterpart) = candidates.into_iter().find(|p| project.documents.by_path(p).is_some() || p.is_file())
         else {
             return Ok(PythonStubLinks { candidates: watched, ..Default::default() });
         };
         // A counterpart too large to parse still opens; it just gets no markers.
         let limit = project.documents.max_code_insight_bytes();
-        let other = match project.documents.text_of(&counterpart) {
-            Some(text) => Some(text).filter(|t| t.len() as u64 <= limit),
-            None => std::fs::metadata(&counterpart)
-                .is_ok_and(|m| m.len() <= limit)
-                .then(|| project.text_of(&counterpart))
-                .transpose()?,
+        let parse = |text: &str| syntax.outline(&snap.language, text);
+        let targets = match project.documents.by_path(&counterpart) {
+            Some(id) => open_targets_cached(
+                &snap.language,
+                id,
+                limit,
+                || project.documents.version(id).ok(),
+                || project.documents.text_snapshot(id).ok().map(|s| (s.version, s.text)),
+                parse,
+            ),
+            None => file_targets_cached(
+                &snap.language,
+                &counterpart,
+                limit,
+                || std::fs::metadata(&counterpart).ok().map(|m| FileMeta { len: m.len(), modified: m.modified().ok() }),
+                || project.text_of(&counterpart).ok(),
+                parse,
+            ),
         };
-        let links = other
-            .map(|other| {
-                match_declarations(&syntax.outline(&snap.language, &snap.text), &syntax.outline(&snap.language, &other))
+        let links = targets
+            .map(|targets| {
+                let doc_outline = project.syntax.outline(doc, &snap.language, snap.version, &snap.text);
+                match_targets(&doc_outline, &targets)
             })
             .unwrap_or_default();
         Ok(PythonStubLinks { counterpart: Some(IpcPath::from(counterpart)), links, candidates: watched })
@@ -632,7 +872,7 @@ pub async fn nav_pytest_fixtures(host: &Host, window: &str, doc: DocId, pos: Pos
         if snap.large || snap.language.as_str() != "python" {
             return Ok(Default::default());
         }
-        Ok(fixture_at(&project, &syntax, &snap.path, &snap.text, pos))
+        Ok(fixture_at(&project, &syntax, doc, snap.version, &snap.path, &snap.text, pos))
     })
     .await
 }
@@ -643,7 +883,7 @@ static PYTHON_LIBRARIES: std::sync::LazyLock<PythonLibraries> = std::sync::LazyL
 /// `doc` (its workspace member's, else the project's): PyCharm's "Import this name" for library
 /// symbols, which basedpyright offers for the project and the standard library only. The first
 /// request indexes the interpreter's `site-packages` in the background, and a change there
-/// re-indexes it; a request waits for the index until cancelled.
+/// re-indexes it; until the index is ready, a request reads the files containing `name`.
 #[command(trust = always)]
 pub async fn nav_python_library_imports(
     host: &Host,
@@ -659,8 +899,12 @@ pub async fn nav_python_library_imports(
     let result = blocking(move || {
         // A notebook cell is a document of the language servers only: `documents` holds what the
         // editor opened, so ⌥↵ on a cell's unresolved name used to answer nothing.
-        let (language, path) = match project.documents.snapshot(doc) {
-            Ok(snap) => (snap.language, snap.path.0),
+        let current = project
+            .documents
+            .identity(doc)
+            .and_then(|(path, _)| project.documents.language(doc).map(|language| (language, path)));
+        let (language, path) = match current {
+            Ok((language, path)) => (language, path),
             Err(e) => match project.lsp.cell_text(doc) {
                 Some(cell) => (cell.language, cell.path),
                 None => return Err(e),
@@ -669,11 +913,11 @@ pub async fn nav_python_library_imports(
         if language.as_str() != "python" {
             return Ok(Vec::new());
         }
-        let Some(python) = super::sdk::effective_python(&config_dir, &project, Some(&path)) else {
+        let Some(environment) = super::python::recent_effective_python(&config_dir, &project, &path) else {
             return Ok(Vec::new());
         };
-        let roots = interpreter_site_packages(&python);
-        Ok(PYTHON_LIBRARIES.index(&roots, &syntax, &token).map(|index| index.candidates(&name)).unwrap_or_default())
+        let roots = environment.site_packages;
+        Ok(PYTHON_LIBRARIES.candidates(&roots, &syntax, &name, &token).unwrap_or_default())
     })
     .await;
     host.end_request(request);
@@ -762,6 +1006,7 @@ ide_command::domain!(
     find_dirs,
     find_files,
     find_files_named,
+    find_file_at,
     find_library_files,
     find_symbols,
     find_symbols_named,
@@ -779,17 +1024,72 @@ ide_command::domain!(
     nav_pytest_fixture_target,
     nav_pytest_fixture_usages,
     nav_pytest_fixtures,
+    nav_python_file_classes,
+    nav_python_library_classes,
     nav_python_library_imports,
+    nav_python_library_module,
+    nav_python_module,
     nav_python_stubs,
     nav_resolve_module,
+    nav_string_keys,
     path_completions,
     recent_files,
     remove_recent,
     scope_files,
     web_css_variables,
     web_goto,
+    web_sass_members,
     web_unresolved_references,
 );
+
+#[cfg(test)]
+mod file_at_tests {
+    use super::file_at;
+
+    #[test]
+    fn a_pasted_path_names_an_existing_file_only() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("notes/plan.md");
+        std::fs::create_dir(home.path().join("notes")).unwrap();
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(file_at(&file.to_string_lossy(), None), Some(file.clone()));
+        assert_eq!(file_at("~/notes/plan.md", Some(home.path())), Some(file));
+        for none in ["~/notes", "~/notes/gone.md", "notes/plan.md", ""] {
+            assert_eq!(file_at(none, Some(home.path())), None, "{none}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod python_module_tests {
+    use super::*;
+    use ide_workspace::{ProjectRoots, RootKind, SourceFolder};
+
+    #[test]
+    fn modules_are_named_as_an_import_statement_needs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for package in ["src/shop", "tests"] {
+            std::fs::create_dir_all(root.join(package)).unwrap();
+            std::fs::write(root.join(package).join("__init__.py"), "").unwrap();
+        }
+        let folder = |path: &str, kind| SourceFolder { path: path.into(), kind, detected_from: None };
+        let roots = ProjectRoots::compute(
+            vec![folder("src", RootKind::Source), folder("tests", RootKind::Test)],
+            &Default::default(),
+        );
+        let name = |p: &str| importable_python_module(root, &roots, &root.join(p));
+        assert_eq!(name("src/shop/pricing.py").as_deref(), Some("shop.pricing"));
+        assert_eq!(name("src/shop/__init__.py").as_deref(), Some("shop"));
+        assert_eq!(name("src/app.py").as_deref(), Some("app"));
+        assert_eq!(name("tests/helpers.py").as_deref(), Some("tests.helpers"), "the root is a package");
+        assert_eq!(name("tests/__init__.py").as_deref(), Some("tests"));
+        assert_eq!(name("src/__init__.py").as_deref(), None);
+        assert_eq!(name("lambda/handler.py"), None, "a keyword");
+        assert_eq!(name("venv/lib/python3.15/site-packages/requests/api.py"), None);
+        assert_eq!(importable_python_module(root, &roots, Path::new("/usr/lib/python3/json/__init__.py")), None);
+    }
+}
 
 #[cfg(all(test, unix))]
 mod real_project_path_tests {
@@ -798,7 +1098,7 @@ mod real_project_path_tests {
     #[test]
     fn links_through_symlinks_resolve_to_the_file_in_the_project() {
         let dir = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(dir.path()).unwrap().join("repo");
+        let root = ide_core::canonicalize(dir.path()).unwrap().join("repo");
         let core = root.join("packages/core");
         std::fs::create_dir_all(&core).unwrap();
         std::fs::write(core.join("_colors.scss"), "").unwrap();

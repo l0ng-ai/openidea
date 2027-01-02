@@ -2,6 +2,7 @@
 //! user exclude globs plus layered `.gitignore` / `.ignore` files.
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
+use ide_core::Subtrees;
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use parking_lot::{Mutex, RwLock};
@@ -93,7 +94,7 @@ struct NestedRepos {
 /// Layered gitignore matching: per-directory `.gitignore` / `.ignore` from the
 /// path's directory up to the repository root (or the file system root when
 /// not in a repository), then `.git/info/exclude` and the global excludes file.
-pub(crate) struct GitignoreStack {
+pub struct GitignoreStack {
     repo_root: Option<PathBuf>,
     /// `.git/info/exclude` and the global excludes file, rooted at the repo root.
     repo_level: RwLock<Vec<Gitignore>>,
@@ -104,32 +105,6 @@ pub(crate) struct GitignoreStack {
     /// older rules must not land in the cache after that.
     generation: AtomicU64,
     nested: Mutex<NestedRepos>,
-}
-
-/// The directories whose trees one invalidation drops: sorted, and none below another. Paths
-/// order by their components, so everything below a directory sorts right after it and before
-/// any other path that follows it. The only member that can be a path or one of its ancestors
-/// is therefore the last member that does not sort after that path.
-struct Subtrees<'a>(Vec<&'a Path>);
-
-impl<'a> Subtrees<'a> {
-    fn new(dirs: impl IntoIterator<Item = &'a Path>) -> Self {
-        let mut sorted: Vec<&Path> = dirs.into_iter().collect();
-        sorted.sort_unstable();
-        let mut roots: Vec<&Path> = Vec::with_capacity(sorted.len());
-        for dir in sorted {
-            if !roots.last().is_some_and(|root| dir.starts_with(root)) {
-                roots.push(dir);
-            }
-        }
-        Self(roots)
-    }
-
-    /// Whether `path` is one of the directories or below one.
-    fn contains(&self, path: &Path) -> bool {
-        let after = self.0.partition_point(|root| *root <= path);
-        after > 0 && path.starts_with(self.0[after - 1])
-    }
 }
 
 /// How long [`GitignoreStack::cached`] reuses the repository lookup of a directory.
@@ -544,7 +519,7 @@ mod tests {
         // invalidates; whatever it read before the rewrite must not outlive the invalidation.
         // A long file keeps the reader busy building its matcher, widening the window.
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir(root.join(".git")).unwrap();
         let filler: String = (0..20_000).map(|n| format!("generated-{n}/\n")).collect();
         let stack = Arc::new(GitignoreStack::new(&root));
@@ -593,7 +568,7 @@ mod tests {
     #[test]
     fn one_invalidation_forgets_several_trees_and_keeps_the_others() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir(root.join(".git")).unwrap();
         let stack = GitignoreStack::new(&root);
         for dir in ["a/x", "a/y", "a.b", "ab", "b/z", "c"] {
@@ -618,7 +593,7 @@ mod tests {
     #[test]
     fn batched_invalidation_matches_per_path_invalidation_including_nested_repos() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir(root.join(".git")).unwrap();
         std::fs::write(root.join(".gitignore"), "*.tmp\n").unwrap();
         for dir in ["a/x", "a/y", "a.b", "ab", "nested/deep", "keep/sub"] {
@@ -703,7 +678,7 @@ mod tests {
         // keys stop at the new `.git` and never include the filesystem root. Reloading
         // from that root must still drop those stale "no rules" entries.
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let root = ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::write(root.join("shared.ignore-me"), "x").unwrap();
         std::fs::write(root.join("private.ignore-me"), "x").unwrap();
         let stack = GitignoreStack::new(&root);

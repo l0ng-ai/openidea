@@ -97,7 +97,7 @@ mod tests {
     #[test]
     fn used_matches_svelte_manifests_configs_and_components_only() {
         let tmp = tempfile::tempdir().unwrap();
-        let root = &dunce::canonicalize(tmp.path()).unwrap();
+        let root = &ide_core::canonicalize(tmp.path()).unwrap();
         std::fs::create_dir_all(root.join("apps/web/node_modules/dep")).unwrap();
         std::fs::write(root.join("package.json"), r#"{"dependencies":{"react":"^19.0.0"}}"#).unwrap();
         std::fs::write(root.join("apps/web/node_modules/dep/package.json"), r#"{"dependencies":{"svelte":"^5"}}"#)

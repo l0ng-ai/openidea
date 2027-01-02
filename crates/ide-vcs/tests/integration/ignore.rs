@@ -24,10 +24,13 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let tmp = tempfile::tempdir().unwrap();
-        let root = dunce::canonicalize(tmp.path()).unwrap().join("repo");
+        let root = ide_core::canonicalize(tmp.path()).unwrap().join("repo");
         std::fs::create_dir(&root).unwrap();
         git(&root, &["init", "-q"]);
-        git(&root, &["config", "core.excludesFile", if cfg!(windows) { "NUL" } else { "/dev/null" }]);
+        // An empty file: newer Git for Windows refuses `NUL` here.
+        let excludes = tmp.path().join("no-excludes");
+        std::fs::write(&excludes, "").unwrap();
+        git(&root, &["config", "core.excludesFile", excludes.to_str().unwrap()]);
         Self { _tmp: tmp, root }
     }
     fn file(&self, name: &str) -> PathBuf {
@@ -367,6 +370,132 @@ fn later_negations_allow_reignoring_shared_and_local_paths_without_batch_duplica
         add_to_ignore(&[path], destination).unwrap();
         assert_eq!(std::fs::read(file).unwrap(), once);
     }
+}
+
+#[test]
+fn ignored_additions_leave_existing_files_renames_and_partial_changes_alone() {
+    let fx = Fixture::new();
+    let rules = fx.root.join(".gitignore");
+    std::fs::write(&rules, "# IDE\n").unwrap();
+    let tracked = fx.file(".openidea/settings.toml");
+    std::fs::write(fx.file("old"), "rename me\n").unwrap();
+    git(&fx.root, &["add", "-A"]);
+    git(
+        &fx.root,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "base",
+        ],
+    );
+    git(&fx.root, &["config", "status.renames", "false"]);
+    git(&fx.root, &["mv", "old", ".openidea/renamed"]);
+    std::fs::write(&tracked, "modified\n").unwrap();
+    let target = fx.file(".openidea/.gitignore");
+    let edited = fx.file(".openidea/edited");
+    let deleted = fx.file(".openidea/deleted");
+    git(&fx.root, &["add", "-A"]);
+    std::fs::write(&edited, "unstaged changes\n").unwrap();
+    std::fs::remove_file(&deleted).unwrap();
+    fx.file(".openidea/untracked");
+    std::fs::write(&rules, "# IDE\n.openidea/\n").unwrap();
+
+    let repo = ide_vcs::Repo::discover(&fx.root).unwrap().unwrap();
+    repo.set_execution_allowed(true);
+    let index = fx.root.join(".git/index");
+    let before = std::fs::read(&index).unwrap();
+    assert_eq!(repo.ignored_additions(&rules).unwrap(), std::slice::from_ref(&target));
+    assert_eq!(std::fs::read(&index).unwrap(), before);
+    repo.unstage_ignored_additions(&rules, &[target.clone(), tracked, edited, deleted, fx.root.clone()]).unwrap();
+    fx.ignored(".openidea/.gitignore");
+    assert_eq!(std::fs::read_to_string(target).unwrap(), "data\n");
+    assert_eq!(
+        git(&fx.root, &["ls-files", "--", ".openidea"]),
+        ".openidea/deleted\n.openidea/edited\n.openidea/renamed\n.openidea/settings.toml\n"
+    );
+}
+
+#[test]
+fn ignored_additions_use_the_winning_rule_and_recheck_confirmation_before_the_first_commit() {
+    let fx = Fixture::new();
+    let selected = fx.file("selected.txt");
+    let other = fx.file("other file.txt");
+    let nested = fx.file("pkg/other.txt");
+    fx.file("pkg/keep.txt");
+    fx.file("local");
+    git(&fx.root, &["add", "-A"]);
+    let rules = fx.root.join(".gitignore");
+    let subrules = fx.root.join("pkg/.gitignore");
+    std::fs::write(&rules, "*.txt\n").unwrap();
+    std::fs::write(&subrules, "*.txt\n!keep.txt\n").unwrap();
+    std::fs::write(fx.root.join(".git/info/exclude"), "local\n").unwrap();
+    let repo = ide_vcs::Repo::discover(&fx.root).unwrap().unwrap();
+    repo.set_execution_allowed(true);
+    assert_eq!(repo.ignored_additions(&subrules).unwrap(), [nested]);
+    let offered = repo.ignored_additions(&rules).unwrap();
+    assert_eq!(offered, [other.clone(), selected.clone()]);
+
+    std::fs::write(&selected, "edited after the prompt\n").unwrap();
+    std::fs::write(&rules, "*.txt\n!other file.txt\n").unwrap();
+    repo.unstage_ignored_additions(&rules, &offered).unwrap();
+    assert_eq!(git(&fx.root, &["ls-files", "--", "*.txt"]).lines().count(), 4);
+    std::fs::write(&rules, "*.txt\n").unwrap();
+    std::fs::write(&selected, "data\n").unwrap();
+    repo.unstage_ignored_additions(&rules, std::slice::from_ref(&other)).unwrap();
+    fx.ignored("other file.txt");
+    assert!(other.is_file());
+    assert_eq!(repo.ignored_additions(&rules).unwrap(), [selected]);
+}
+
+#[test]
+fn ignored_additions_reject_other_repositories_and_skip_in_progress_operations() {
+    let fx = Fixture::new();
+    fx.file("staged");
+    git(&fx.root, &["add", "-A"]);
+    let rules = fx.root.join(".gitignore");
+    std::fs::write(&rules, "staged\n").unwrap();
+    let repo = ide_vcs::Repo::discover(&fx.root).unwrap().unwrap();
+    repo.set_execution_allowed(true);
+    let nested = fx.file("sub/.gitignore");
+    git(nested.parent().unwrap(), &["init", "-q"]);
+    assert!(repo.ignored_additions(&nested).is_err());
+    assert!(repo.ignored_additions(&fx.root.join("../.gitignore")).is_err());
+    assert!(repo.ignored_additions(&fx.root.join(".git/info/exclude")).is_err());
+    let offered = repo.ignored_additions(&rules).unwrap();
+    assert_eq!(offered.len(), 1);
+    let lock = fx.root.join(".git/index.lock");
+    std::fs::write(&lock, "another writer").unwrap();
+    assert!(repo.unstage_ignored_additions(&rules, &offered).is_err());
+    assert_eq!(std::fs::read_to_string(&lock).unwrap(), "another writer");
+    std::fs::remove_file(lock).unwrap();
+    assert_eq!(repo.ignored_additions(&rules).unwrap(), offered);
+    std::fs::write(fx.root.join(".git/MERGE_HEAD"), "0000000000000000000000000000000000000000\n").unwrap();
+    assert!(repo.ignored_additions(&rules).unwrap().is_empty());
+    repo.unstage_ignored_additions(&rules, &offered).unwrap();
+    assert_eq!(git(&fx.root, &["ls-files"]), "staged\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn ignored_additions_skip_links_and_treat_pathspec_magic_literally() {
+    let fx = Fixture::new();
+    let magic = fx.file(":(top)literal");
+    let plain = fx.file("literal");
+    std::os::unix::fs::symlink("literal", fx.root.join("link")).unwrap();
+    git(&fx.root, &["add", "-A"]);
+    let rules = fx.root.join(".gitignore");
+    std::fs::write(&rules, "*literal\nlink\n").unwrap();
+    let repo = ide_vcs::Repo::discover(&fx.root).unwrap().unwrap();
+    repo.set_execution_allowed(true);
+    assert_eq!(repo.ignored_additions(&rules).unwrap(), [magic.clone(), plain]);
+    repo.unstage_ignored_additions(&rules, &[magic]).unwrap();
+    assert_eq!(git(&fx.root, &["ls-files"]), "link\nliteral\n");
 }
 
 /// #9330: a tracked file stays tracked after its folder is added to `.gitignore`, so its edits

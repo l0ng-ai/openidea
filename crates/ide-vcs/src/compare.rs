@@ -45,7 +45,7 @@ pub struct CompareResult {
 }
 
 fn normalized(path: &Path) -> PathBuf {
-    dunce::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    ide_core::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn comparison_children(path: &Path) -> Vec<PathBuf> {

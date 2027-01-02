@@ -181,6 +181,32 @@ fn invalid_file_is_reported() {
 }
 
 #[test]
+fn invalid_run_file_blocks_config_and_template_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let shared = user_configs_path(root);
+    let local = root.join(".openidea/run.local.toml");
+    fs::create_dir_all(shared.parent().unwrap()).unwrap();
+    let original = "[[configurations]]\nname = 'Local'\n";
+    fs::write(&local, original).unwrap();
+    for broken in ["<<<<<<< HEAD\n", "[[configurations]]\nargs = 42\n", "[[templates]]\ncommand = false\n"] {
+        fs::write(&shared, broken).unwrap();
+        let result = save_user_configs(root, &sample());
+        assert_eq!(fs::read_to_string(&shared).unwrap(), broken);
+        assert_eq!(fs::read_to_string(&local).unwrap(), original);
+        assert!(result.unwrap_err().message.contains("run.toml"));
+        let result = ide_run::save_templates(root, &sample());
+        assert_eq!(fs::read_to_string(&shared).unwrap(), broken);
+        assert!(result.unwrap_err().message.contains("run.toml"));
+    }
+
+    fs::write(&shared, original).unwrap();
+    fs::write(&local, "suppressed-ids = false\n").unwrap();
+    assert!(save_user_configs(root, &sample()).is_err());
+    assert_eq!(fs::read_to_string(&shared).unwrap(), original);
+}
+
+#[test]
 fn extras_round_trip_and_local_file() {
     use ide_run::{BeforeLaunchTask, load_templates, save_templates};
     let dir = tempfile::tempdir().unwrap();

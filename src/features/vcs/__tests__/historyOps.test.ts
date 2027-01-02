@@ -1,9 +1,11 @@
 import type { Commit } from "@/bindings";
 import { getAction, isActionEnabled } from "@/platform/actions";
-import { describe, expect, it } from "vitest";
-import { operationActions } from "../BranchWidget";
+import { useFormFactor } from "@/platform/formFactor";
+import { commands } from "@/platform/ipc";
+import { describe, expect, it, vi } from "vitest";
+import { operationActions } from "../BranchesPopup";
 import { registerHistoryActions } from "../historyActions";
-import { commitMenu } from "../log/commitMenu";
+import { commitMenu, loadMenuBranches } from "../log/commitMenu";
 import { extendCommitSelection, selectCommit, selectedCommits, toggleCommitSelection, useGitLog } from "../logStore";
 import { commitKey } from "../multiRoot";
 import { controlLabel, inProgress, operationControls, operationTitle, validateTagName } from "../operations";
@@ -62,6 +64,30 @@ describe("operations in progress", () => {
 });
 
 describe("Git Log commit actions", () => {
+  it("reads the branches at a commit before its menu opens on a phone, and only there", async () => {
+    const c = { ...commit("Tip"), refs: ["feature"], repo: "/phone-menu" };
+    const branch = { name: "feature", remote: false, current: false, upstream: null, ahead: 0, behind: 0 };
+    const read = vi
+      .spyOn(commands, "vcsBranches")
+      .mockResolvedValue({ status: "ok", data: [{ ...branch, lastCommitMs: 0, commit: c.id }] });
+    const before = useVcs.getState();
+    useVcs.setState({ roots: ["/phone-menu"], repo: "/phone-menu", kinds: { "/phone-menu": "git" } });
+    try {
+      expect(loadMenuBranches(c)).toBeNull();
+      useFormFactor.setState({ formFactor: "phone", touch: true });
+      expect(loadMenuBranches({ ...c, refs: [] } as Commit)).toBeNull();
+      expect(menuOrder(commitMenu(c))).not.toContain("Branch 'feature'");
+      await loadMenuBranches(c);
+      expect(menuOrder(commitMenu(c))).toContain("Branch 'feature'");
+      expect(loadMenuBranches(c)).toBeNull();
+      expect(read).toHaveBeenCalledOnce();
+    } finally {
+      useFormFactor.setState({ formFactor: "desktop", touch: false });
+      useVcs.setState(before, true);
+      read.mockRestore();
+    }
+  });
+
   it("lists single-commit actions in the IDE's Git Log menu order, all bound to the commit", () => {
     const c = commit("Fix it");
     const items = commitMenu(c);
@@ -70,6 +96,7 @@ describe("Git Log commit actions", () => {
       "vcs.log.maximizeCommitMessage",
       "vcs.log.copyCommitMessage",
       "vcs.log.createPatch",
+      "deployment.deployCommit",
       "vcs.log.cherryPick",
       "-",
       "vcs.log.checkoutRevision",
@@ -96,13 +123,16 @@ describe("Git Log commit actions", () => {
       "-",
       "vcs.log.openInBrowser",
     ]);
-    expect(items.every((i) => !("arg" in i) || i.arg === c)).toBe(true);
+    const deploy = items.find((i) => "action" in i && i.action === "deployment.deployCommit");
+    expect(deploy).toMatchObject({ arg: { id: c.id } });
+    expect(items.every((i) => !("arg" in i) || i === deploy || i.arg === c)).toBe(true);
     // Only these rows carry an icon; the others are explicitly drawn without one.
     const icons = Object.fromEntries(
       items.flatMap((i) => (i.kind === "action" && i.icon !== undefined ? [[i.action, i.icon]] : [])),
     );
     expect(icons).toMatchObject({
       "vcs.log.createPatch": "patch",
+      "deployment.deployCommit": "export",
       "vcs.log.cherryPick": "cherry-pick",
       "vcs.log.resetToHere": "revert",
       "vcs.log.revert": null,
@@ -126,6 +156,20 @@ describe("Git Log commit actions", () => {
       "vcs.log.goToChild",
       "vcs.log.goToParent",
     ]);
+  });
+
+  it("offers Deploy Commit to only for a single Git commit", () => {
+    const c = commit("Fix it");
+    expect(menuOrder(commitMenu(c))).toContain("deployment.deployCommit");
+    expect(menuOrder(commitMenu(c, [c, commit("Other", "f".repeat(40))]))).not.toContain("deployment.deployCommit");
+    const { kinds } = useVcs.getState();
+    const svn = { ...c, repo: "/svn" };
+    useVcs.setState({ kinds: { ...kinds, "/svn": "subversion" } });
+    try {
+      expect(menuOrder(commitMenu(svn))).not.toContain("deployment.deployCommit");
+    } finally {
+      useVcs.setState({ kinds });
+    }
   });
 
   it("adds file-scoped revision actions only to a File History commit menu", () => {
@@ -299,12 +343,21 @@ describe("Git Log commit actions", () => {
   it("validates tag names like git check-ref-format", () => {
     expect(validateTagName("v1.0")).toBeNull();
     expect(validateTagName("release/2024.1")).toBeNull();
+    expect(validateTagName("release.locked/v2")).toBeNull();
+    expect(validateTagName("release/v.1")).toBeNull();
     expect(validateTagName("")).toMatch(/empty/);
     expect(validateTagName("bad name")).toMatch(/Invalid/);
     expect(validateTagName("a..b")).toMatch(/Invalid/);
     expect(validateTagName("-x")).toMatch(/Invalid/);
     expect(validateTagName("v1", ["v1"])).toMatch(/already exists/);
   });
+
+  it.each(["/release", "release/", "a//b", ".hidden", "release/.hidden", "release.lock/v1", "v1.lock"])(
+    "rejects invalid tag path components in %s",
+    (name) => {
+      expect(validateTagName(name)).toBe("Invalid tag name");
+    },
+  );
 
   it("suggests patch file names from the change list or commit", () => {
     expect(suggestedPatchName({ kind: "changes", files: [] }, "Changes")).toBe("Changes.patch");

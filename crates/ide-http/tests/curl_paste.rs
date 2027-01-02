@@ -38,7 +38,10 @@ async fn receive(listener: &TcpListener) -> Received {
         if body.len() < header("content-length").map_or(0, |l| l.parse().unwrap()) {
             continue;
         }
-        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+        // The answer to HEAD has the length of the body it leaves out.
+        let length = if request_line.starts_with("HEAD ") { 5 } else { 0 };
+        let response = format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n");
+        socket.write_all(response.as_bytes()).await.unwrap();
         // The boundary is up to the sender, and so is the line break after the last one.
         let boundary = header("content-type").and_then(|v| Some(v.split_once("boundary=")?.1.to_owned()));
         let unify = |s: &str| boundary.as_ref().map_or(s.to_owned(), |b| s.replace(b, "B").trim_end().to_owned());
@@ -114,6 +117,9 @@ const COMMANDS: &[&str] = &[
     "curl -d a=1 --data-urlencode 'b=x y&é/~' --data-urlencode '=p=q' --data-urlencode 'x y' {url}/a",
     "curl -G -d a=1 --data-urlencode 'b=c d' '{url}/a?z'",
     "curl -G -d a=1 '{url}/a?'",
+    // Only near to what a request file reads as its own syntax.
+    "curl -d $'# a ### b\\n<p>\\n>q\\n</p>' {url}/a",
+    "curl -d a -d '### b' {url}/a",
     "curl --json '{\"a\":' --json '1}' -H 'Content-Type: x/y' {url}/a",
     "curl --url-query 'q=a b' --url-query '+r=1' -d body '{url}/a?z=1'",
     // Forms.
@@ -129,6 +135,13 @@ const COMMANDS: &[&str] = &[
     "curl -u 'bob:se cret:x' {url}/a",
     "curl -u bob:secret -H 'Authorization: mine' {url}/a",
     "curl --oauth2-bearer abc {url}/a",
+    "curl --digest -u bob:secret -H 'Authorization: mine' {url}/a",
+    "curl --digest {url}/a?u=bob@h",
+    "curl -r 0-99 {url}/a",
+    "curl -r 100 {url}/a",
+    "curl --range 5- -I {url}/a",
+    "curl -sr 0-1,5-6 -X DELETE {url}/a",
+    "curl -r 0-99 -H 'range: bytes=1-2' {url}/a",
     // Quoting, as Chrome copies it, and the rest of a command line.
     r#"curl --url '{url}/a' -X $'PUT' -H $'x-title: it\'s!' --data-raw $'{"a":"b\\né"}'"#,
     "curl '{url}/\\[a\\]'",
@@ -165,6 +178,57 @@ async fn a_converted_command_sends_what_curl_sends() {
     assert!(failures.is_empty(), "{} of {} differ\n{}", failures.len(), COMMANDS.len(), failures.join("\n"));
 }
 
+/// The other way round, for URLs with the brackets cURL takes as patterns.
+#[tokio::test]
+async fn a_copied_command_sends_the_url_the_client_sends() {
+    if missing("curl") || missing("bash") {
+        eprintln!("skipped: no curl or bash on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for query in ["x=1,2", "filter[id]=1&page[size]=10", "id={1,2}", "x=[", "x=]", "x={", "x=}"] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let text = format!("GET http://{}/a?{query}\n", listener.local_addr().unwrap());
+        let command = ide_http::curl(&RunInput::new(&text, 0, None, None, None), &Default::default()).unwrap();
+        let expected = sent_by_the_client(dir.path(), &text, &listener).await.unwrap();
+        assert_eq!(sent_by_curl(dir.path(), &command, &listener).await, Some(expected), "{command}");
+    }
+}
+
+#[tokio::test]
+async fn a_copied_command_sends_what_the_client_sends() {
+    if missing("curl") || missing("bash") {
+        eprintln!("skipped: no curl or bash on PATH");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.png"), b"\0png").unwrap();
+    for request in [
+        "GET {url}/a\n",
+        "HEAD {url}/a\n",
+        "HEAD {url}/a\nX-Id: 7\n",
+        // Headers without a value.
+        "GET {url}/a\nX-Empty:\nX-Id: 7\n",
+        "POST {url}/a\nContent-Type:\n\ntext\n",
+        // No Content-Type.
+        "POST {url}/a\n\ntext\n",
+        "POST {url}/a\n\n< ./a.png\n",
+        "POST {url}/a\n\ntext\n< ./a.png\n",
+        "POST {url}/a\n",
+        // Content-Type written, in another case, or added by the client.
+        "POST {url}/a\nContent-Type: text/plain\n\ntext\n",
+        "POST {url}/a\ncontent-type: text/plain\n\ntext\n",
+        "POST {url}/a\n\n{\"a\": 1}\n",
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let text = request.replace("{url}", &format!("http://{}", listener.local_addr().unwrap()));
+        let expected = sent_by_the_client(dir.path(), &text, &listener).await.expect(&text);
+        let command =
+            ide_http::curl(&RunInput::new(&text, 0, None, Some(dir.path()), None), &Default::default()).unwrap();
+        assert_eq!(sent_by_curl(dir.path(), &command, &listener).await, Some(expected), "{command}");
+    }
+}
+
 /// What a request file can't express stays as pasted.
 #[test]
 fn commands_that_cannot_be_expressed_are_not_converted() {
@@ -177,6 +241,24 @@ fn commands_that_cannot_be_expressed_are_not_converted() {
         "curl -F 'f=@a,b' http://h",
         "curl -F '=(;type=multipart/mixed' http://h",
         "curl 'http://h/1' ;\ncurl 'http://h/2'",
+        // Lines of the body a request file reads as its own syntax.
+        "curl -d $'# Notes\\n\\n### Fixed\\n- a' http://h",
+        "curl -d $'a\\r\\n  #### b' http://h",
+        "curl --data-raw '< f.json' http://h",
+        "curl --data-raw '<@ f.json' http://h",
+        "curl --data-raw $'a\\n> quoted' http://h",
+        "curl --data-raw $'a\\n>> b' http://h",
+        "curl --json $'<>\\n</>' http://h",
+        "curl --data-raw $'<\\t{% x %}' http://h",
+        "curl --form-string 'n=< f.json' http://h",
+        "curl -F $'n=a\\n### b' http://h",
+        // Credentials that are not sent as `Authorization: Basic`.
+        "curl --digest -u bob:secret http://h",
+        "curl -u bob:secret --ntlm http://h",
+        "curl --negotiate -u : http://h",
+        "curl --digest http://bob:secret@h/a",
+        "curl --anyauth -u bob:secret http://h",
+        "curl --aws-sigv4 aws:amz:us-east-1:s3 -u key:secret http://h",
         "curl -X",
     ] {
         assert_eq!(from_curl(command), None, "{command}");

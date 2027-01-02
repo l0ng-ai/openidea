@@ -48,6 +48,7 @@ fn config(adapter: &str, program: Option<PathBuf>, cwd: &Path, extra: Value) -> 
         cwd: Some(cwd.into()),
         env: BTreeMap::new(),
         extra_json: Some(extra.to_string()),
+        elevated: false,
     }
 }
 
@@ -238,7 +239,7 @@ impl Run {
 }
 
 fn bp(line: u32) -> Breakpoint {
-    Breakpoint { line, condition: None, hit_condition: None, log_message: None, enabled: true }
+    Breakpoint { line, condition: None, hit_condition: None, log_message: None, suspend_thread: false, enabled: true }
 }
 
 fn expect_line(f: &StackFrame, line: u32, what: &str) -> Result<(), String> {

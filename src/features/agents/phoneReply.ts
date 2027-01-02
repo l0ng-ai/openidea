@@ -1,9 +1,9 @@
 import { usePhoneRecovery } from "@/phone/session";
 import { useActiveWorkspace } from "@/platform/phoneWorkspace";
-import { call, commands, isErrorKind } from "@/platform/ipc";
+import { isErrorKind } from "@/platform/ipc";
 import { firstEntry, withHistoryTimeout } from "./historyPage";
 import { sameRequest, type Decision, type Request } from "./phoneTasks";
-import { answerQuestion, respond, useAgents } from "./store";
+import { answerQuestion, readEntriesPage, respond, useAgents, type EntriesPage } from "./store";
 
 export type Review =
   | { state: "ready"; entry: Decision; index: number }
@@ -44,7 +44,7 @@ export function awaitingConfirmation(target: ReviewTarget) {
 const receiptKey = ({ workspace, task, request, index }: ReviewTarget) =>
   `openidea.agents.awaiting.v1:${JSON.stringify([workspace, task, request.type, request.id, index])}`;
 
-/** Recheck the exact entry in the full conversation, never the first pending request in a paged tail. */
+/** Recheck the exact host entry by index, never the first pending request in a paged tail. */
 export async function reviewRequest(
   target: ReviewTarget,
   active: () => boolean,
@@ -63,11 +63,44 @@ export async function reviewRequest(
   const unavailable = (): Review => ({ state: unconfirmed(key) ? "waiting" : "offline" });
   const read = async (): Promise<Review> => {
     if (!current()) return unavailable();
-    const list = await withHistoryTimeout(call(commands.agentEntries(task, null)));
+    let at = index;
+    if (at === undefined) {
+      // Prefer the loaded page's absolute index; otherwise pages are read back from the end.
+      const loaded = useAgents.getState().entries.get(task);
+      if (loaded) {
+        const relative = loaded.findLastIndex(
+          (e) => (e.type === "permission" || e.type === "question") && sameRequest(e, request),
+        );
+        if (relative >= 0) at = firstEntry(loaded) + relative;
+      }
+    }
+    let page: EntriesPage;
+    try {
+      page = await readEntriesPage(task, null, at === undefined ? null : at + 1, at ?? null);
+    } catch (error) {
+      if (current() && isErrorKind(error, "invalidInput")) {
+        mark(key, false);
+        return { state: "expired" };
+      }
+      throw error;
+    }
     if (!current()) return unavailable();
-    const at =
-      index ?? list.findLastIndex((e) => (e.type === "permission" || e.type === "question") && sameRequest(e, request));
-    const entry = list[at];
+    if (at === undefined) {
+      const find = () =>
+        page.entries.findLastIndex(
+          (e) => (e.type === "permission" || e.type === "question") && sameRequest(e, request),
+        );
+      let relative = find();
+      while (relative < 0 && page.start > 0) {
+        // oxlint-disable-next-line no-await-in-loop -- each page ends where the one after it starts
+        page = await readEntriesPage(task, null, page.start, null);
+        if (!current()) return unavailable();
+        relative = find();
+      }
+      if (relative < 0) return { state: "expired" };
+      at = page.start + relative;
+    }
+    const entry = page.entries[at - page.start];
     if (!entry || (entry.type !== "permission" && entry.type !== "question") || !sameRequest(entry, request)) {
       return { state: "expired" };
     }

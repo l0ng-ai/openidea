@@ -18,7 +18,9 @@ import type {
   McpServer,
   McpServerInput,
   McpServerStatus,
+  McpSignIn,
 } from "@/bindings";
+import { signInInBrowser } from "@/platform/browserSignIn";
 import { call, commands, isTauri, nextRequestId, onIdeEvent } from "@/platform/ipc";
 import { useProject } from "@/platform/project";
 
@@ -48,11 +50,23 @@ export interface McpBackend {
   discoverSources?(): Promise<McpExternalSource[]>;
   importSelected?(scope: McpScope, selections: McpImportSelection[], overwrite: boolean): Promise<McpServer[]>;
   testServer?(id: string): Promise<McpProbeResult>;
+  /** The remote servers the user signed in to. */
+  signIns?(): Promise<McpSignIn[]>;
+  /** Signs in to a remote server in the web browser; `onPage` gets the page that opened there. */
+  signIn?(id: string, onPage: (url: string) => void, signal: AbortSignal): Promise<McpSignIn[]>;
+  signOut?(id: string): Promise<McpSignIn[]>;
   listBuiltinTools?(): Promise<McpProbeResult>;
   builtinStatus?(): Promise<McpServerStatus | null>;
   searchRegistry?(params: McpRegistrySearchParams): Promise<McpRegistryPage>;
   cancelRequest?(requestId: number): Promise<void>;
   saveRegistryUrl?(url: string): Promise<void>;
+}
+
+/** The project's host talks to the authorization server and keeps the tokens. */
+async function signIn(id: string, onPage: (url: string) => void, signal: AbortSignal): Promise<McpSignIn[]> {
+  const page = (redirectUri: string) => call(commands.agentMcpSignInStart(id, redirectUri));
+  const { query } = await signInInBrowser({ page, onPage, signal });
+  return call(commands.agentMcpSignInFinish(id, query));
 }
 
 export const defaultMcpBackend: McpBackend = {
@@ -69,6 +83,9 @@ export const defaultMcpBackend: McpBackend = {
       : Promise.resolve([]),
   importSelected: (scope, selections, overwrite) => call(commands.agentMcpImportSelected(scope, selections, overwrite)),
   testServer: (id) => call(commands.agentMcpTest(id)),
+  signIns: () => call(commands.agentMcpSignIns()),
+  signIn,
+  signOut: (id) => call(commands.agentMcpSignOut(id)),
   listBuiltinTools: () =>
     typeof commands.mcpServerTools === "function"
       ? call(commands.mcpServerTools())
@@ -441,13 +458,21 @@ export const useMcpCatalog = create<McpCatalogState>(() => ({
 }));
 
 let listenerAttached = false;
+let catalogSeq = 0;
+
+export function resetMcpCatalog(): void {
+  catalogSeq++;
+  useMcpCatalog.setState({ servers: [], sources: [], loaded: false, probes: {}, probing: {} });
+}
 
 export async function refreshMcpCatalog(): Promise<void> {
   if (!isTauri()) return;
+  const seq = ++catalogSeq;
   const [servers, sources] = await Promise.all([
     defaultMcpBackend.list().catch(() => null),
     defaultMcpBackend.discoverSources?.().catch(() => null) ?? Promise.resolve(null),
   ]);
+  if (seq !== catalogSeq || (servers === null && sources === null)) return;
   useMcpCatalog.setState((prev) => ({
     servers: servers ?? prev.servers,
     sources: sources ?? prev.sources,
@@ -457,6 +482,7 @@ export async function refreshMcpCatalog(): Promise<void> {
 
 export function useMcpCatalogSync(eager: boolean): void {
   const root = useProject((s) => s.project?.root);
+  const trusted = useProject((s) => s.project?.trusted);
   useEffect(() => {
     if (!isTauri()) return;
     const onFocus = () => void refreshMcpCatalog();
@@ -473,5 +499,5 @@ export function useMcpCatalogSync(eager: boolean): void {
       });
     }
     return () => window.removeEventListener("focus", onFocus);
-  }, [eager, root]);
+  }, [eager, root, trusted]);
 }

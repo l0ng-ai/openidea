@@ -22,6 +22,7 @@ pub mod env;
 pub mod flutter;
 pub mod fs;
 pub mod github;
+pub mod go_playground;
 pub mod heap;
 pub mod history;
 pub mod host_metrics;
@@ -29,6 +30,7 @@ pub mod http;
 pub mod ios;
 pub mod java;
 pub mod jvm_icons;
+pub(crate) mod library_classes;
 pub(crate) mod library_files;
 pub mod lsp;
 pub mod maven_placeholder;
@@ -50,6 +52,7 @@ pub mod settings_sync;
 pub mod spell;
 pub mod ssh;
 pub mod stream_trace;
+pub mod string_keys;
 pub mod svn;
 pub mod syntax;
 pub mod term;
@@ -112,6 +115,7 @@ ide_command::domains!(
     flutter: crate::ops::flutter,
     fs: crate::ops::fs,
     github: crate::ops::github,
+    go_playground: crate::ops::go_playground,
     heap: crate::ops::heap,
     history: crate::ops::history,
     host_metrics: crate::ops::host_metrics,
@@ -170,18 +174,18 @@ pub(crate) fn join_error(e: tokio::task::JoinError) -> IdeError {
 /// Runs blocking work (disk I/O, parsing, large copies) on the ambient runtime's blocking
 /// pool, keeping it off the main thread and the async runtime's workers.
 pub async fn blocking<T: Send + 'static>(f: impl FnOnce() -> IdeResult<T> + Send + 'static) -> IdeResult<T> {
-    tokio::task::spawn_blocking(f).await.map_err(join_error)?
+    tokio::task::spawn_blocking(ide_ssh::secrets::for_caller(f)).await.map_err(join_error)?
 }
 
 /// [`blocking`] for work that cannot fail: only a panic or cancellation is an error.
 pub(crate) async fn blocking_value<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> IdeResult<T> {
-    tokio::task::spawn_blocking(f).await.map_err(join_error)
+    tokio::task::spawn_blocking(ide_ssh::secrets::for_caller(f)).await.map_err(join_error)
 }
 
 impl Host {
     /// [`blocking`] on this host's runtime instead of the ambient one.
     pub async fn blocking<T: Send + 'static>(&self, f: impl FnOnce() -> IdeResult<T> + Send + 'static) -> IdeResult<T> {
-        self.runtime.spawn_blocking(f).await.map_err(join_error)?
+        self.runtime.spawn_blocking(ide_ssh::secrets::for_caller(f)).await.map_err(join_error)?
     }
 }
 

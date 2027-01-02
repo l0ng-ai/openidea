@@ -108,7 +108,7 @@ calls every function from commands.
 ## Table menus and schema inspection (API 1.20)
 
 A code generator can contribute commands to `database.table.context`. The menu is
-available on table, view and materialized-view nodes. An optional `when` expression
+available on table, foreign table, view and materialized-view nodes. An optional `when` expression
 must match every selected table. Mixed selections containing folders or columns do
 not show these commands. Right-clicking outside the selection targets that table alone.
 
@@ -148,9 +148,11 @@ The command argument is a JSON string with `tables`, in selection order:
 
 `sourceId` is an opaque host identifier; pass it back unchanged. `catalog` is
 present for catalog-aware tables (for example, attached DuckDB databases).
-The menu provides `databaseDriver`, `databaseObjectKind` (`table`, `view`,
-`materializedView`), `databaseSchema`, `databaseTable`, and
-`databaseSelectionCount` to `when`. These keys are local to this menu.
+The menu provides `databaseDriver`, `databaseObjectKind` (`table`,
+`foreignTable`, `view`, `materializedView`), `databaseSchema`, `databaseTable`, and
+`databaseSelectionCount` to `when`. These keys are local to this menu. A PostgreSQL
+foreign table is a `foreignTable`, which `databaseObjectKind == table` does not match; for
+both, write `databaseObjectKind == table || databaseObjectKind == foreignTable`.
 
 Read each selected table with the Rust SDK:
 
@@ -185,6 +187,42 @@ connect it or request credentials. No SQL execution, connection settings, passwo
 or row data are exposed. Requests respect cancellation and the host I/O deadline;
 missing or invisible tables fail, and each metadata collection is limited to 4096
 entries. Remote projects use the project's existing Database subsystem.
+
+## Database toolbar (API 1.28)
+
+`database.toolbar` adds a button to the toolbar of the Database tool window, before
+**View Options**, with the icon and title of its command. In a narrow tool window the
+buttons that do not fit are in a **More Actions** menu.
+
+```toml
+engines.openidea = "^1.28"
+
+[[contributes.commands]]
+id = "migrate"
+title = "Run Migrations…"
+icon = "database"
+
+[[contributes.menus]]
+menu = "database.toolbar"
+command = "migrate"
+```
+
+The command argument is a JSON string with the selected nodes, in the format of the
+context menus. All four lists are always present:
+
+```json
+{
+  "sources": [{ "sourceId": "pg:inventory", "name": "Inventory", "driver": "postgres", "readOnly": false }],
+  "schemas": [],
+  "tables": [],
+  "columns": []
+}
+```
+
+The `when` keys are those of `database.source.context`, `database.schema.context`,
+`database.table.context` and `database.column.context`, and `when` must hold for every
+selected node. With nothing selected, or with a folder or another object in the selection,
+the lists are empty, `databaseSelectionCount` is `0` and the other keys are `""` or unset.
 
 ## Connected discovery & SQL execution (API 1.21)
 

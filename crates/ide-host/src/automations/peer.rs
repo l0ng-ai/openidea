@@ -3,7 +3,7 @@
 //! stream `AgentEvent`s to open windows and accept permission approvals (`agent_respond`,
 //! `agent_answer_question`, `agent_cancel`, `agent_entries`, etc.).
 
-use ide_agent::{AgentEntry, AgentEvent, AgentManager, AgentPrompt, AgentTask};
+use ide_agent::{AgentBackgroundOutput, AgentEntry, AgentEvent, AgentManager, AgentPrompt, AgentTask};
 use ide_core::{CancellationToken, IdeError, IdeResult};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -40,6 +40,7 @@ enum PeerRequest {
     AnswerQuestion { token: String, task: String, question: String, answer: Option<String> },
     Cancel { token: String, task: String, subagent: Option<String> },
     StopBackground { token: String, task: String, background: String },
+    BackgroundOutput { token: String, task: String, background: String, from: Option<u64> },
     Prompt { token: String, task: String, prompt: AgentPrompt, now: bool },
     StopIdleWorker { token: String },
 }
@@ -286,6 +287,7 @@ async fn handle_peer_conn(
         | PeerRequest::AnswerQuestion { token, .. }
         | PeerRequest::Cancel { token, .. }
         | PeerRequest::StopBackground { token, .. }
+        | PeerRequest::BackgroundOutput { token, .. }
         | PeerRequest::Prompt { token, .. }
         | PeerRequest::StopIdleWorker { token } => token,
     };
@@ -298,7 +300,7 @@ async fn handle_peer_conn(
         PeerRequest::Subscribe { allowed_roots, include_chat_only, .. } => {
             let mut rx = node.events_tx.subscribe();
             let canon_allowed: Vec<PathBuf> =
-                allowed_roots.into_iter().map(|p| dunce::canonicalize(&p).unwrap_or(p)).collect();
+                allowed_roots.into_iter().map(|p| ide_core::canonicalize(&p).unwrap_or(p)).collect();
             let initial = list_live_tasks(&canon_allowed, include_chat_only);
             if write_json_line(&mut writer, &PeerStreamItem::Snapshot { tasks: initial }).await.is_err() {
                 return;
@@ -312,7 +314,7 @@ async fn handle_peer_conn(
                                 let matches = match &routed.project_root {
                                     None => include_chat_only,
                                     Some(actual) => {
-                                        let cand = dunce::canonicalize(actual).unwrap_or_else(|_| actual.clone());
+                                        let cand = ide_core::canonicalize(actual).unwrap_or_else(|_| actual.clone());
                                         canon_allowed.iter().any(|w| w == &cand)
                                     }
                                 };
@@ -368,6 +370,13 @@ async fn handle_peer_conn(
         PeerRequest::StopBackground { task, background, .. } => {
             let res = match resolve_mgr(&task) {
                 Some(mgr) => mgr.stop_background(&task, &background).await,
+                None => Err(IdeError::not_found(format!("unknown task {task}"))),
+            };
+            let _ = write_json_line(&mut writer, &PeerReply::from_res(res)).await;
+        }
+        PeerRequest::BackgroundOutput { task, background, from, .. } => {
+            let res = match resolve_mgr(&task) {
+                Some(mgr) => mgr.background_output(&task, &background, from).await,
                 None => Err(IdeError::not_found(format!("unknown task {task}"))),
             };
             let _ = write_json_line(&mut writer, &PeerReply::from_res(res)).await;
@@ -491,6 +500,15 @@ pub fn peer_cancel(
 
 pub async fn peer_stop_background(ep: &OwnerEndpoint, task: String, background: String) -> IdeResult<()> {
     call_peer(ep, &PeerRequest::StopBackground { token: ep.token.clone(), task, background }).await
+}
+
+pub async fn peer_background_output(
+    ep: &OwnerEndpoint,
+    task: String,
+    background: String,
+    from: Option<u64>,
+) -> IdeResult<AgentBackgroundOutput> {
+    call_peer(ep, &PeerRequest::BackgroundOutput { token: ep.token.clone(), task, background, from }).await
 }
 
 pub async fn peer_prompt(ep: &OwnerEndpoint, task: String, prompt: AgentPrompt, now: bool) -> IdeResult<()> {

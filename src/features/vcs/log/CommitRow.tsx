@@ -1,7 +1,14 @@
 import type { Commit } from "@/bindings";
 import { Icon, Popup, TOOLTIP_DELAY, showContextMenu } from "@/ui";
 import clsx from "clsx";
-import { memo, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import {
+  memo,
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 import styles from "../GitLog.module.css";
 import { type GraphRow } from "../graph";
 import { IssueText } from "../issueLinks";
@@ -11,19 +18,53 @@ import { commitKey, commitRepo } from "../multiRoot";
 import { CommitHoverCardContext } from "../logContext";
 import { useVcs } from "../store";
 import { CommitMessage, RefLabels } from "./CommitMessage";
-import { GraphCell } from "./GraphCell";
+import { GraphCell, type GraphContinuation } from "./GraphCell";
 import { RootCell, type RootSegment } from "./RootCell";
 import { RowResizeHandle } from "./RowResizeHandle";
 import { authorLabel } from "../model";
-import { commitMenu } from "./commitMenu";
+import { commitMenu, loadMenuBranches } from "./commitMenu";
 import { SUBJECT_COLUMN, columnSequence, type LogColumn } from "./shared";
 import { columnPrev, useRepositoryWidth } from "./useColumnResize";
+
+/** Extra room for pointer events that round away from the exact edge of a subject or its card. */
+const HOVER_CARD_PATH_PAD = 2;
+/** How long the card waits after the pointer leaves before closing. */
+const HOVER_CARD_HIDE_DELAY = 120;
+
+/**
+ * Whether `point` is on the way between a row's subject and its hover card: the card hangs a few
+ * pixels off the subject, and a pointer crossing that gap is still heading for the card.
+ */
+function inHoverCardPath(
+  subject: HTMLElement | null,
+  body: HTMLElement | null,
+  point: { x: number; y: number } | null,
+): boolean {
+  if (!subject || !point) return false;
+  const anchor = subject.getBoundingClientRect();
+  const card = (body?.closest<HTMLElement>("[data-popup]") ?? body)?.getBoundingClientRect();
+  const withinWidth = (rect: DOMRect) =>
+    point.x >= rect.left - HOVER_CARD_PATH_PAD && point.x <= rect.right + HOVER_CARD_PATH_PAD;
+  const contains = (rect: DOMRect) =>
+    withinWidth(rect) && point.y >= rect.top - HOVER_CARD_PATH_PAD && point.y <= rect.bottom + HOVER_CARD_PATH_PAD;
+  if (contains(anchor)) return true;
+  if (!card || !card.width || !card.height) return false;
+  if (contains(card)) return true;
+  // The popup can flip above the subject. Only bridge the gap where their widths overlap.
+  return (
+    withinWidth(anchor) &&
+    withinWidth(card) &&
+    point.y >= Math.min(anchor.bottom, card.bottom) &&
+    point.y <= Math.max(anchor.top, card.top)
+  );
+}
 
 function CommitRowView({
   id,
   commit: c,
   fileHistoryTarget,
   graph,
+  rowIndex,
   top,
   height,
   selected,
@@ -38,6 +79,7 @@ function CommitRowView({
   hoverColor,
   highlighted,
   highlightedNodes,
+  continuation,
   onHover,
   onFragment,
   onNavigate,
@@ -52,6 +94,7 @@ function CommitRowView({
   commit: Commit;
   fileHistoryTarget: string | null;
   graph: GraphRow | undefined;
+  rowIndex?: number;
   top: number;
   height: number;
   selected: boolean;
@@ -67,6 +110,7 @@ function CommitRowView({
   hoverColor: string | null;
   highlighted: ReadonlySet<string>;
   highlightedNodes: ReadonlySet<string>;
+  continuation?: GraphContinuation | null;
   onHover: (color: string | null) => void;
   onFragment: (from: string, target: string, expand: boolean) => void;
   onNavigate: (index: number, key?: string) => void;
@@ -85,7 +129,23 @@ function CommitRowView({
   const [tooltip, setTooltip] = useState(false);
   const tooltipBody = useRef<HTMLDivElement>(null);
   const tooltipTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const pointer = useRef<{ x: number; y: number } | null>(null);
   useEffect(() => () => clearTimeout(tooltipTimer.current), []);
+  useEffect(() => {
+    if (!tooltip) return;
+    // Slow travel from the subject to the card takes longer than the leave delay: track the
+    // pointer until it leaves the stretch the subject and card cover together, then close.
+    const onMove = (e: PointerEvent) => {
+      pointer.current = { x: e.clientX, y: e.clientY };
+      clearTimeout(tooltipTimer.current);
+      if (inHoverCardPath(subjectRef.current, tooltipBody.current, pointer.current)) return;
+      tooltipTimer.current = setTimeout(() => {
+        if (!inHoverCardPath(subjectRef.current, tooltipBody.current, pointer.current)) setTooltip(false);
+      }, HOVER_CARD_HIDE_DELAY);
+    };
+    document.addEventListener("pointermove", onMove, { passive: true });
+    return () => document.removeEventListener("pointermove", onMove);
+  }, [tooltip]);
   useEffect(() => {
     if (!tooltip) return;
     // Scrolling the log moves the anchor away; scrolling a long message inside the card doesn't.
@@ -97,16 +157,21 @@ function CommitRowView({
     window.addEventListener("scroll", hide, true);
     return () => window.removeEventListener("scroll", hide, true);
   }, [tooltip]);
-  const enterTooltip = () => {
+  const enterTooltip = (e: ReactPointerEvent<HTMLElement>) => {
+    pointer.current = { x: e.clientX, y: e.clientY };
     clearTimeout(tooltipTimer.current);
     if (tooltip || subjectRef.current?.closest("[data-hover-paused]")) return;
     tooltipTimer.current = setTimeout(() => {
       if (!subjectRef.current?.closest("[data-hover-paused]")) setTooltip(true);
     }, TOOLTIP_DELAY);
   };
-  const leaveTooltip = () => {
+  const leaveTooltip = (e: ReactPointerEvent<HTMLElement>) => {
+    pointer.current = { x: e.clientX, y: e.clientY };
     clearTimeout(tooltipTimer.current);
-    tooltipTimer.current = setTimeout(() => setTooltip(false), 120);
+    if (!tooltip) return;
+    tooltipTimer.current = setTimeout(() => {
+      if (!inHoverCardPath(subjectRef.current, tooltipBody.current, pointer.current)) setTooltip(false);
+    }, HOVER_CARD_HIDE_DELAY);
   };
   const refs = c.refs.length > 0 && (
     <RefLabels
@@ -142,10 +207,12 @@ function CommitRowView({
       {graph && (
         <GraphCell
           row={graph}
+          rowIndex={rowIndex}
           head={head}
           activeColor={hoverColor}
           highlighted={highlighted}
           highlightedNodes={highlightedNodes}
+          continuation={continuation}
           onHover={onHover}
           onNavigate={onNavigate}
           targetTitle={targetTitle}
@@ -192,7 +259,8 @@ function CommitRowView({
           ref={tooltipBody}
           // Text cut off inside the card is read in the card itself; no second plain tooltip.
           data-no-tooltip
-          onPointerEnter={() => clearTimeout(tooltipTimer.current)}
+          onPointerEnter={enterTooltip}
+          onPointerMove={enterTooltip}
           onPointerLeave={leaveTooltip}
           // The card's links and buttons sit in the row: clicks would select it, keys would search the log.
           onMouseDown={(e) => {
@@ -226,7 +294,10 @@ function CommitRowView({
         }}
         onContextMenu={(e) => {
           e.preventDefault();
-          showContextMenu(e, commitMenu(c, selectedCommits(), fileHistoryTarget));
+          const show = () => showContextMenu(e, commitMenu(c, selectedCommits(), fileHistoryTarget));
+          const branches = loadMenuBranches(c);
+          if (branches) void branches.then(show);
+          else show();
         }}
       >
         {repository && (

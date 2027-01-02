@@ -43,7 +43,7 @@ beforeEach(async () => {
   page = await context.newPage();
   await page.goto(server.resolvedUrls!.local[0]!);
   await page.waitForFunction(() => "__openideaPerf" in window);
-  await page.evaluate(installInPage);
+  await page.evaluate(installInPage, { activity: false });
   const cdp = await context.newCDPSession(page);
   h = new Harness(page, cdp);
 });
@@ -218,6 +218,58 @@ describe.skipIf(!chromiumInstalled(false) && !process.env.OPENIDEA_PERF_CHANNEL)
       expect(await h.completionArrowsMeasured(3, 0)).toHaveLength(3);
       await mode("disableArrows");
       await expect(h.completionArrowsMeasured(1, 0)).rejects.toThrow("completion selection");
+    });
+
+    it("counts app timers and animation frames only when asked", async () => {
+      const counted = await browser.newContext();
+      const plain = await browser.newContext();
+      try {
+        const on = await counted.newPage();
+        await on.addInitScript(installInPage, { activity: true });
+        await on.goto("data:text/html,<body></body>");
+        await on.waitForFunction(() => "__perf" in window);
+        const activity = (p: Page) =>
+          p.evaluate(() => {
+            const w = window as never as {
+              __perf: { activity(): { activeTimers: number; activeIntervals: number; rafWakes: number } };
+            };
+            return w.__perf.activity();
+          });
+        // clearTimeout and clearInterval accept each other's ids.
+        const cleared = await on.evaluate(() => {
+          const w = window as never as {
+            __perf: { activity(): { activeTimers: number; activeIntervals: number } };
+          };
+          const interval = setInterval(() => {}, 1_000);
+          const timeout = setTimeout(() => {}, 1_000);
+          clearTimeout(interval);
+          clearInterval(timeout);
+          return w.__perf.activity();
+        });
+        expect(cleared).toMatchObject({ activeTimers: 0, activeIntervals: 0 });
+        // The harness's own frame waits and frame recorder are not app wakeups.
+        await on.evaluate(() => {
+          const w = window as never as { __perf: { startFrames(): void; afterNextPaint(): Promise<number> } };
+          w.__perf.startFrames();
+          return w.__perf.afterNextPaint();
+        });
+        await on.waitForTimeout(50);
+        await on.evaluate(() => (window as never as { __perf: { stopFrames(): void } }).__perf.stopFrames());
+        expect((await activity(on)).rafWakes).toBe(0);
+        // The app's own animation frame is counted.
+        await on.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+        expect((await activity(on)).rafWakes).toBe(1);
+
+        const off = await plain.newPage();
+        await off.addInitScript(installInPage, { activity: false });
+        await off.goto("data:text/html,<body></body>");
+        await off.waitForFunction(() => "__perf" in window);
+        await off.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+        expect(await activity(off)).toMatchObject({ rafWakes: 0, activeRafs: 0 });
+      } finally {
+        await counted.close();
+        await plain.close();
+      }
     });
   },
 );

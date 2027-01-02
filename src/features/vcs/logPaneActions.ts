@@ -8,6 +8,7 @@ import type { Branch, Commit } from "@/bindings";
 import { executeAction, registerActions, type Action } from "@/platform/actions";
 import { notifications, toolWindowService } from "@/workbench/contributions";
 import {
+  branchRef,
   deleteBranches,
   favoriteBranches,
   newBranch,
@@ -24,6 +25,7 @@ import {
   compareChangesWithLocal,
   getFromRevision,
   historyFileChanges,
+  historyUpToHere,
   openChangeSource,
   revertSelectedChanges,
   showChangesDiff,
@@ -31,14 +33,21 @@ import {
   type LogChange,
 } from "./logChanges";
 import { logOptions } from "./logOptions";
-import { goToRef, selectedCommits, toggleCherryHighlight, updateLogOptions, useGitLog } from "./logStore";
+import { goToRef, openLogTab, selectedCommits, toggleCherryHighlight, updateLogOptions, useGitLog } from "./logStore";
 import { commitKey } from "./multiRoot";
-import { dropSelectedChanges, extractSelectedChanges } from "./rebase";
-import { copyLogChangesAsPatch, showCreatePatchForLogChanges } from "./patches";
 import { openRevisionFile } from "./revisionInput";
 import { currentRepoRoot, focusRepo } from "./store";
 import { showCompareBranches, type BranchComparisonTarget, type BranchComparisonData } from "./CompareBranches";
 import { showCompareRevisions } from "./operations";
+import { lazyFunction } from "@/platform/lazyFunction";
+
+const rebaseModule = () => import("./rebase");
+const dropSelectedChanges = lazyFunction(rebaseModule, "dropSelectedChanges");
+const extractSelectedChanges = lazyFunction(rebaseModule, "extractSelectedChanges");
+
+const patchesModule = () => import("./patches");
+const copyLogChangesAsPatch = lazyFunction(patchesModule, "copyLogChangesAsPatch");
+const showCreatePatchForLogChanges = lazyFunction(patchesModule, "showCreatePatchForLogChanges");
 
 const VCS = "vcsAvailable";
 const LOG = "vcsAvailable || projectOpen || vcsLogFocus";
@@ -94,6 +103,28 @@ function branchTargets(arg: unknown): BranchTarget[] {
   return useBranchesPane.getState().selected;
 }
 
+/** The menu's own target; for a shortcut the one selected branch, which a merged row has in several repositories. */
+function comparisonTarget(arg: unknown): BranchComparisonTarget | undefined {
+  if (arg !== undefined) {
+    const target = arg as BranchComparisonTarget | null;
+    return typeof target?.rev === "string" ? target : undefined;
+  }
+
+  const { selected } = useBranchesPane.getState();
+  const branch = selected[0]?.branch;
+  if (!branch || selected.some(({ branch: other }) => other?.name !== branch.name || other.remote !== branch.remote)) {
+    return;
+  }
+  const targets = selected.filter((target) => !target.branch?.current);
+  if (!targets.length) return;
+  const repositories = targets.flatMap(({ repo }) => (repo ? [repo] : []));
+  return {
+    name: branch.name,
+    rev: branchRef(branch.name, branch.remote),
+    repositories: repositories.length ? repositories : undefined,
+  };
+}
+
 /** The first target's branch in each repository it was picked in: a favorite when it is one in any, then set in all (IDEA). */
 async function toggleFavoriteTargets(targets: readonly BranchTarget[]) {
   const picked = targets.filter((t) => t.branch && t.ref === targets[0]?.ref);
@@ -128,8 +159,13 @@ function logPaneActions(): Action[] {
       category: "Git Log",
       when: LOG,
       hidden: true,
-      enabled: ({ arg }) => typeof (arg as BranchComparisonTarget | undefined)?.rev === "string",
-      run: ({ arg }) => showCompareBranches(arg as BranchComparisonTarget),
+      keymap: true,
+      keyWhen: "vcsLogBranchesFocus",
+      enabled: ({ arg }) => !!comparisonTarget(arg),
+      run: ({ arg }) => {
+        const target = comparisonTarget(arg);
+        if (target) return showCompareBranches(target);
+      },
     },
     {
       id: "vcs.log.compareBranchTrees",
@@ -364,6 +400,23 @@ function logPaneActions(): Action[] {
       when: VCS,
       hidden: true,
       run: ({ arg }) => void revertSelectedChanges(changesArg(arg), useLogChanges.getState().commits),
+    },
+    {
+      id: "vcs.log.changes.showHistoryUpToHere",
+      title: "History Up to Here",
+      description: "Show the history of the selected file up to the selected commit",
+      category: "Git Log",
+      when: LOG,
+      hidden: true,
+      keymap: true,
+      keyWhen: "vcsLogChangesFocus",
+      enabled: ({ arg }) => !!historyUpToHere(changesArg(arg)),
+      run: ({ arg }) => {
+        const file = historyUpToHere(changesArg(arg));
+        if (!file) return;
+        openLogTab("history", file.path, "toolWindow", undefined, undefined, file.revision);
+        toolWindowService().show("git", true);
+      },
     },
     {
       id: "vcs.log.changes.groupByDirectory",

@@ -29,6 +29,12 @@ describe("joinPath / validateClone", () => {
     expect(validateClone("https://h/r", "rel/dir")).toMatch(/absolute/);
     expect(validateClone("https://h/r", "/abs/r")).toBeNull();
   });
+  it("accepts UNC directories as the Windows picker writes them", () => {
+    expect(validateClone("https://h/r", "\\\\wsl.localhost\\Ubuntu\\opt\\apps\\code")).toBeNull();
+    expect(validateClone("https://h/r", "\\\\server\\share\\dev")).toBeNull();
+    expect(validateClone("https://h/r", "//wsl.localhost/Ubuntu/opt/apps/code")).toBeNull();
+    expect(validateClone("https://h/r", "C:\\dev")).toBeNull();
+  });
 });
 
 describe("parseCloneDepth", () => {

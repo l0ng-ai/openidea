@@ -19,6 +19,7 @@ import { provideBranchWidgetExtension } from "@/features/vcs/branchWidgetExtensi
 import type { PopupAction } from "@/features/vcs/branches";
 import { useVcs } from "@/features/vcs/store";
 import { registerActions } from "@/platform/actions";
+import { backgroundRequestsBlocked, onBackgroundRequestsChange } from "@/platform/backgroundRequests";
 import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
@@ -106,6 +107,7 @@ function branchExtension(): () => void {
 /** IntelliJ connects on start (`loginIfPossible`): the current branch's pull request is looked up without the tool window. */
 function connectEagerly(): () => void {
   const tryConnect = () => {
+    if (backgroundRequestsBlocked()) return;
     const g = useGhRepository.getState();
     if (useVcs.getState().available && useProject.getState().project && !g.availability && !g.checking)
       void refreshConnection();
@@ -121,6 +123,7 @@ function connectEagerly(): () => void {
         queueMicrotask(tryConnect);
       }
     }),
+    onBackgroundRequestsChange(tryConnect),
   ];
   tryConnect();
   return () => unsubs.forEach((u) => u());

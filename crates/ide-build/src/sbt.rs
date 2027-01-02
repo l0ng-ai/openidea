@@ -106,10 +106,10 @@ fn rel(root: &Path, p: &Path) -> String {
 /// Checks linked folders have a `build.sbt` and returns the form they are saved in:
 /// project-relative with forward slashes inside the root, canonical absolute outside it.
 pub fn normalize_linked_projects(root: &Path, dirs: &[String]) -> ide_core::IdeResult<Vec<String>> {
-    let root = dunce::canonicalize(root)?;
+    let root = ide_core::canonicalize(root)?;
     let mut out = Vec::new();
     for dir in dirs {
-        let path = dunce::canonicalize(root.join(dir))?;
+        let path = ide_core::canonicalize(root.join(dir))?;
         if !path.is_dir() || !path.join("build.sbt").is_file() {
             return Err(ide_core::IdeError::invalid(format!("No sbt build in {}", path.display())));
         }
@@ -124,7 +124,7 @@ pub fn normalize_linked_projects(root: &Path, dirs: &[String]) -> ide_core::IdeR
 /// The form `normalize_linked_projects` saves `dir` in, also for a folder that no longer
 /// exists, so a path the UI sends (`C:\…` on Windows) matches the saved entry.
 pub fn linked_project_key(root: &Path, dir: &str) -> String {
-    match (dunce::canonicalize(root), dunce::canonicalize(root.join(dir))) {
+    match (ide_core::canonicalize(root), ide_core::canonicalize(root.join(dir))) {
         (Ok(root), Ok(path)) => rel(&root, &path),
         _ => dir.replace('\\', "/"),
     }
@@ -440,8 +440,7 @@ pub fn cache_dir(cache: &Path, build_dir: &str) -> PathBuf {
     if build_dir.is_empty() {
         return dir;
     }
-    let hash = build_dir.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100000001b3));
-    dir.join(format!("{hash:016x}"))
+    dir.join(crate::gradle::dir_key(build_dir))
 }
 
 /// The projects printed by the plugin file; malformed lines are skipped.
@@ -508,11 +507,12 @@ fn strip_scala_suffix(name: &str) -> &str {
 /// project)`; a folder shared by two roles keeps the first one, as for Gradle.
 pub fn reported_source_roots(reported: &[ReportedSbtProject]) -> Vec<(PathBuf, crate::gradle::ReportedRoot, PathBuf)> {
     let mut out: Vec<(PathBuf, crate::gradle::ReportedRoot, PathBuf)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for p in reported {
         let base = PathBuf::from(&p.base);
         let mut add = |dir: &str, kind: crate::gradle::ReportedRoot| {
             let dir = PathBuf::from(dir);
-            if !out.iter().any(|(d, _, _)| *d == dir) {
+            if seen.insert(dir.clone()) {
                 out.push((dir, kind, base.clone()));
             }
         };
@@ -659,7 +659,7 @@ lazy val projectSettings = Seq(scalacOptions += "-deprecation")
     #[test]
     fn a_linked_build_outside_the_root_keeps_its_absolute_dir() {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("workspace");
         let outside = base.join("elsewhere");
         for dir in [&root, &outside] {

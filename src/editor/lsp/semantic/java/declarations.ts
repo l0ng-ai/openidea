@@ -9,9 +9,10 @@ const DECLARATIONS: Record<string, readonly [string, string]> = {
     "cm-sem-property cm-sem-static cm-sem-declaration",
     "cm-sem-property cm-sem-static cm-sem-declaration",
   ],
+  // Enum constants: coloured as `static final` fields, like IntelliJ.
   EnumConstant: [
-    "cm-sem-constant cm-sem-static cm-sem-declaration",
-    "cm-sem-constant cm-sem-static cm-sem-declaration",
+    "cm-sem-property cm-sem-static cm-sem-declaration",
+    "cm-sem-property cm-sem-static cm-sem-declaration",
   ],
   MethodDeclaration: ["cm-sem-function cm-sem-declaration", "cm-sem-function cm-sem-static cm-sem-declaration"],
   ConstructorDeclaration: ["cm-sem-function cm-sem-declaration", "cm-sem-function cm-sem-declaration"],
@@ -41,9 +42,9 @@ export function javaDeclarationRanges(tree: Tree, from?: number, to?: number): S
       if (!classes) return;
       const decl = cursor.node;
       const staticDecl = isStatic(decl);
-      // Interface fields are implicitly `static final`.
+      // Interface fields and enum constants are implicitly `static final`.
       const field =
-        cursor.name === "ConstantDeclaration"
+        cursor.name === "ConstantDeclaration" || cursor.name === "EnumConstant"
           ? javaFieldClass(true, true)
           : cursor.name === "FieldDeclaration"
             ? javaFieldClass(staticDecl, isFinal(decl))

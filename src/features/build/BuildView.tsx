@@ -10,6 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, typ
 import clsx from "clsx";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
+import { isJumpToSourceKey } from "@/platform/keymap";
 import { basename, relativeDir, useProject } from "@/platform/project";
 import {
   EmptyState,
@@ -19,6 +20,7 @@ import {
   SplitHandle,
   SplitPanel,
   Spinner,
+  Tabs,
   Tree,
   fileIconName,
   type TreeHandle,
@@ -40,7 +42,9 @@ import {
 } from "./model";
 import { findOutputLinks, type OutputLink } from "@/features/run/links";
 import { openTarget, openUrl } from "@/features/run/navigate";
-import { navigateToMessage, rerunBuild, selectBuildNode, useBuildRun } from "./store";
+import { navigateToMessage, rerunBuild, selectBuildNode, useBuildRun, useBuildTab } from "./store";
+import { SyncView } from "./SyncView";
+import { useBuildSync } from "@/platform/buildSync";
 import styles from "./Build.module.css";
 import { useConsoleFont } from "@/platform/consoleFont";
 import { tx } from "@/platform/i18n";
@@ -90,7 +94,49 @@ useBuildFilters.subscribe((s) => {
   }
 });
 
+/** The tab the window shows: Sync only once a Gradle sync ran, and Build until then. */
+function useShownTab(): "build" | "sync" {
+  const tab = useBuildTab((s) => s.tab);
+  const hasSync = useBuildSync((s) => s.run !== null);
+  const hasBuild = useBuildRun((s) => s.status !== null);
+  return hasSync && (tab === "sync" || !hasBuild) ? "sync" : "build";
+}
+
+/** Build and Sync, as IDEA's Build tool window shows them, once a Gradle sync ran. */
+export function BuildTabs() {
+  const hasSync = useBuildSync((s) => s.run !== null);
+  const tab = useShownTab();
+  if (!hasSync) return null;
+  return (
+    <Tabs
+      variant="compact"
+      aria-label={tx("Build views")}
+      className={styles.tabs}
+      activeId={tab}
+      onSelect={(id) => useBuildTab.setState({ tab: id === "sync" ? "sync" : "build" })}
+      items={[
+        { id: "build", label: "Build Output" },
+        { id: "sync", label: "Sync" },
+      ]}
+    />
+  );
+}
+
+function SyncHeaderActions() {
+  const running = useBuildSync((s) => s.run?.status === "running");
+  return (
+    <>
+      <IconButton icon="rerun" size="small" action="gradle.reload" disabled={running} />
+      <IconButton icon="stop" size="small" action="gradle.cancelReload" disabled={!running} />
+    </>
+  );
+}
+
 export function BuildHeaderActions() {
+  return useShownTab() === "sync" ? <SyncHeaderActions /> : <BuildRunHeaderActions />;
+}
+
+function BuildRunHeaderActions() {
   const running = useBuildRun((s) => s.status === "running");
   const showWarnings = useBuildFilters((s) => s.showWarnings);
   return (
@@ -223,7 +269,7 @@ function BuildTree() {
     <div
       className={styles.treeHost}
       onKeyDown={(e) => {
-        if (e.key !== "F4" || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !selected) return;
+        if (!isJumpToSourceKey(e) || !selected) return;
         const n = findNode(messages, selected, showWarnings);
         if (!n) return;
         e.preventDefault();
@@ -357,6 +403,10 @@ function BuildOutput() {
 }
 
 export function BuildView() {
+  return useShownTab() === "sync" ? <SyncView /> : <BuildRunView />;
+}
+
+function BuildRunView() {
   const hasBuild = useBuildRun((s) => s.status !== null);
   const font = useConsoleFont();
   if (!hasBuild) {

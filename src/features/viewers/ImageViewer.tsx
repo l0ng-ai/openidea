@@ -26,6 +26,7 @@ import { notifications } from "@/workbench/contributions";
 import { formatSize, isSvgPath } from "./fileKinds";
 import { clampZoom, fitZoom, initialZoom, stepZoom, wheelZoomFactor, zoomAt, zoomLabel, type View } from "./imageZoom";
 import { useForwardFocus } from "./forwardFocus";
+import { loadError } from "./loadError";
 import { imagePng, pixelAt } from "./imagePixels";
 import styles from "./Viewers.module.css";
 import { tx } from "@/platform/i18n";
@@ -148,6 +149,7 @@ export const svgDataUrl = (source: string) => `data:image/svg+xml;charset=utf-8,
  */
 export function ImageViewer({ input, source }: { input: EditorInput; source?: string | null }) {
   const path = input.path!;
+  const tabKey = input.key;
   const live = source !== undefined;
   const [src, setSrc] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -181,11 +183,11 @@ export function ImageViewer({ input, source }: { input: EditorInput; source?: st
         setSrc(url);
         setSize(probe.size);
       })
-      .catch((e: unknown) => current && setError(e instanceof Error ? e.message : String(e)));
+      .catch((e: unknown) => current && setError(loadError(tabKey, e)));
     return () => {
       current = false;
     };
-  }, [path, reload, live]);
+  }, [tabKey, path, reload, live]);
 
   // The typed source: each edit is drawn again, so an invalid SVG recovers once it's valid.
   const liveSrc = useMemo(() => (source ? svgDataUrl(source) : null), [source]);

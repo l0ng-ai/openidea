@@ -8,7 +8,7 @@
 
 use crate::cli::{args, is_absent, not_committed, target, url_target};
 use crate::unversioned;
-use crate::workspace::{BATCH, Rev, WorkingCopy, decode, normalize, unescape_url};
+use crate::workspace::{BATCH, Rev, WorkingCopy, decode, normalize};
 use crate::xml::{self, LogEntry, StatusEntry};
 use ide_core::{CancellationToken, IdeError, IdeResult, error::ErrorKind};
 use ide_vcs::changelists::DEFAULT_ID;
@@ -26,7 +26,11 @@ use std::path::{Path, PathBuf};
 /// Windows allows a command line of 32767 characters.
 const MAX_TARGET_ARGUMENTS: usize = 20_000;
 
-/// Revisions read to answer a filtered log page, at most.
+/// Above this many paths, svn is asked about the whole working copy instead of each of them.
+const MANY_TARGETS: usize = 50;
+
+/// Revisions read to answer a filtered log page, at most: the newest ones, or with a date filter
+/// the newest of those dates.
 const LOG_SCAN: u32 = 5000;
 
 /// What a status entry shows in the Changes view; `None` for entries it leaves out.
@@ -83,7 +87,8 @@ pub(crate) fn outermost(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
     paths.dedup();
     let mut out: Vec<PathBuf> = Vec::new();
     for path in paths {
-        if !out.iter().any(|kept| path.starts_with(kept)) {
+        // Sorted by components, what is below a folder follows it: the last kept is enough.
+        if !out.last().is_some_and(|kept| path.starts_with(kept)) {
             out.push(path);
         }
     }
@@ -503,6 +508,7 @@ impl WorkingCopy {
                     unstaged: Some(kind),
                     renamed_from: e.moved_from.as_deref().map(|from| self.rel(Path::new(from))),
                     dir,
+                    staged_version: None,
                 })
             })
             .collect();
@@ -586,6 +592,7 @@ impl WorkingCopy {
             unstaged: Some(ChangeKind::Untracked),
             renamed_from: None,
             dir,
+            staged_version: None,
         }
     }
 
@@ -653,6 +660,42 @@ impl WorkingCopy {
             }
             (result, ..) => result,
         }
+    }
+
+    /// `svn diff` of `paths` against their base, cut into each path's part: a process per
+    /// file takes minutes for thousands of them. Keys are the paths' bytes as svn writes them.
+    fn diffs_of(&self, paths: &[PathBuf]) -> IdeResult<HashMap<Vec<u8>, Vec<u8>>> {
+        let mut parts: HashMap<Vec<u8>, Vec<u8>> = HashMap::new();
+        if paths.is_empty() {
+            return Ok(parts);
+        }
+        let mut wanted = HashSet::new();
+        for path in paths {
+            wanted.insert(crate::cli::native_bytes(&self.rel(path))?);
+        }
+        // Many targets are slow (and may not fit on a command line): the whole working copy
+        // is compared once instead.
+        let out = self.diff(if paths.len() > MANY_TARGETS { &[] } else { paths }, &Rev::Base, None)?;
+        let mut seen = HashSet::new();
+        let mut owner: Option<Vec<u8>> = None;
+        for line in out.split_inclusive(|b| *b == b'\n') {
+            if let Some(name) = line.strip_prefix(b"Index: ") {
+                let name = name.trim_ascii_end();
+                // What is in a deleted folder is listed under the folder's own row; a file
+                // named along with its folder is listed twice.
+                let mut key = name;
+                while !wanted.contains(key)
+                    && let Some(slash) = key.iter().rposition(|b| *b == b'/')
+                {
+                    key = &key[..slash];
+                }
+                owner = (wanted.contains(key) && seen.insert(name.to_vec())).then(|| key.to_vec());
+            }
+            if let Some(owner) = &owner {
+                parts.entry(owner.clone()).or_default().extend_from_slice(line);
+            }
+        }
+        Ok(parts)
     }
 
     /// The unified diff of one file's working change; an unversioned file is all new.
@@ -745,29 +788,12 @@ impl WorkingCopy {
                     },
                     old_path: source.map(|from| self.rel_of_repo_path(from)),
                     link: None,
+                    version: None,
                 }
             })
             .collect();
         out.sort_by(|a, b| a.path.cmp(&b.path));
         out
-    }
-
-    /// Last changes to the named paths as they existed immediately before a commit.
-    fn last_changed_revisions(&self, paths: &[(String, u64)]) -> HashMap<(String, u64), u64> {
-        let repository = self.current_repository();
-        let mut revisions = HashMap::new();
-        for chunk in paths.chunks(BATCH) {
-            let mut argv = args(["info", "--xml"]);
-            argv.extend(chunk.iter().map(|(path, revision)| repository.revision_target(path, *revision)));
-            // A server may hide some paths. The caller can still use the known peg revision.
-            if let Ok(entries) = self.remote(&argv, None).and_then(|out| xml::info(&out)) {
-                revisions.extend(entries.into_iter().filter_map(|info| {
-                    let path = unescape_url(info.relative_url.strip_prefix('^')?);
-                    Some(((path, info.revision?), info.last_changed_revision?))
-                }));
-            }
-        }
-        revisions
     }
 
     pub(crate) fn commit_of(entry: &LogEntry, older: Option<u64>) -> Commit {
@@ -823,6 +849,7 @@ impl WorkingCopy {
                 },
                 old_path: None,
                 link: None,
+                version: None,
             })
             .collect();
         files.sort_by(|a, b| a.path.cmp(&b.path));
@@ -841,11 +868,17 @@ impl WorkingCopy {
         }
         let excluded: Vec<&PathBuf> = options.exclude.iter().map(|p| &p.0).collect();
         // Chosen paths as `stage` sees them (a file in an unversioned folder included).
-        Ok(self
-            .entries_selected(&wanted)?
+        let named: HashSet<&Path> = wanted.iter().map(PathBuf::as_path).collect();
+        // Thousands of targets take seconds to ask about: the whole working copy is read once,
+        // and only what it does not list (a file in an unversioned folder) asked by name.
+        let mut entries = if wanted.len() > MANY_TARGETS { self.entries(&[])? } else { Vec::new() };
+        let listed: HashSet<&Path> = entries.iter().map(|e| Path::new(&e.path)).collect();
+        let unlisted: Vec<PathBuf> = wanted.iter().filter(|w| !listed.contains(w.as_path())).cloned().collect();
+        entries.extend(self.entries_selected(&unlisted)?);
+        Ok(entries
             .into_iter()
             // A chosen folder is its own change (properties, a new folder), not everything below it.
-            .filter(|e| change_kind(e).is_some() && wanted.iter().any(|w| w == Path::new(&e.path)))
+            .filter(|e| change_kind(e).is_some() && named.contains(Path::new(&e.path)))
             .filter(|e| !excluded.iter().any(|x| Path::new(&e.path).starts_with(x)))
             .collect())
     }
@@ -1849,21 +1882,28 @@ impl Backend for WorkingCopy {
         let wanted = query.skip.saturating_add(query.limit.max(1));
         // One more than shown: the last row's graph parent.
         let fetch = if filtered { LOG_SCAN } else { wanted.saturating_add(1) };
-        let mut argv = args(["log", "--xml", "-r", "HEAD:0", "--limit", &fetch.to_string()]);
-        match paths.as_slice() {
-            // The whole working copy, as the repository has it.
-            [] => argv.push(url_target(&self.current_repository().url)),
-            // One path follows its own history back through renames.
-            [one] => argv.push(target(one)),
-            // Several: `svn log URL relative-path…`.
-            // `--`: a name may start with `-` (the paths after a URL are taken as written, `@` too).
-            many => {
-                argv.push("--".into());
-                argv.push(url_target(&self.current_repository().url));
-                argv.extend(many.iter().map(|p| self.rel(p).into()).collect::<Vec<OsString>>());
+        let read = |range: &str| {
+            let mut argv = args(["log", "--xml", "-r", range, "--limit", &fetch.to_string()]);
+            match paths.as_slice() {
+                // The whole working copy, as the repository has it.
+                [] => argv.push(url_target(&self.current_repository().url)),
+                // One path follows its own history back through renames.
+                [one] => argv.push(target(one)),
+                // Several: `svn log URL relative-path…`.
+                // `--`: a name may start with `-` (the paths after a URL are taken as written, `@` too).
+                many => {
+                    argv.push("--".into());
+                    argv.push(url_target(&self.current_repository().url));
+                    argv.extend(many.iter().map(|p| self.rel(p).into()).collect::<Vec<OsString>>());
+                }
             }
-        }
-        let entries = match self.remote(&argv, Some(cancel)) {
+            self.remote(&argv, Some(cancel))
+        };
+        // A date stands for the last revision until then: the oldest one read can lie before the
+        // dates asked for, and `matches` leaves it out.
+        let newest = query.until_ms.map_or_else(|| "HEAD".to_owned(), xml::date_revision);
+        let oldest = query.since_ms.map_or_else(|| "0".to_owned(), xml::date_revision);
+        let mut entries = match read(&format!("{newest}:{oldest}")) {
             Ok(out) => xml::log(&out)?,
             // One path the server renamed or deleted since the working copy's revision: its
             // history up to the working copy's base, as `svn log path` gives it.
@@ -1885,6 +1925,17 @@ impl Backend for WorkingCopy {
             let n = n.trim();
             n.strip_prefix(['r', 'R']).unwrap_or(n).parse::<u64>().ok()
         });
+        // It may be older than all that was read.
+        if let Some(number) = revision
+            && entries.last().is_some_and(|oldest| oldest.revision > number)
+        {
+            match read(&number.to_string()) {
+                Ok(out) => entries.extend(xml::log(&out)?),
+                // From before the path was there.
+                Err(e) if is_absent(&e) => {}
+                Err(e) => return Err(e),
+            }
+        }
         let matches = |e: &LogEntry| {
             let text_ok = revision == Some(e.revision)
                 || needle.is_none_or(|n| {
@@ -1950,8 +2001,6 @@ impl Backend for WorkingCopy {
                     (file.path.clone(), target)
                 })
                 .collect();
-            let targets: Vec<_> = previous.values().cloned().collect();
-            let last_changed = self.last_changed_revisions(&targets);
             for file in files {
                 let after = (file.kind != ChangeKind::Deleted).then(|| number.to_string());
                 match spans.iter_mut().find(|s| s.path == file.path) {
@@ -1966,8 +2015,9 @@ impl Backend for WorkingCopy {
                     }
                     None => {
                         let target = previous.get(&file.path);
-                        let before =
-                            target.map(|target| last_changed.get(target).copied().unwrap_or(target.1).to_string());
+                        // The revision before is enough to read the file, and costs no request: `svn info`
+                        // for the one that last changed it takes a round trip per file.
+                        let before = target.map(|(_, revision)| revision.to_string());
                         let old_path =
                             target.map(|(path, _)| self.rel_of_repo_path(path)).filter(|path| path != &file.path);
                         spans.push(RevisionChange {
@@ -2080,7 +2130,15 @@ impl Backend for WorkingCopy {
     ) -> IdeResult<Vec<PendingChange>> {
         let mut budget = max_bytes;
         let mut changes = Vec::new();
-        for entry in self.commit_selection(options)? {
+        let selection = self.commit_selection(options)?;
+        let versioned: Vec<PathBuf> = selection
+            .iter()
+            .filter(|e| e.item != "unversioned")
+            .map(|e| PathBuf::from(&e.path))
+            .filter(|p| !p.is_dir())
+            .collect();
+        let mut parts = self.diffs_of(&versioned)?;
+        for entry in selection {
             let path = PathBuf::from(&entry.path);
             let status = match change_kind(&entry) {
                 Some(ChangeKind::Added | ChangeKind::Untracked) => "added",
@@ -2088,8 +2146,14 @@ impl Backend for WorkingCopy {
                 Some(ChangeKind::Renamed) => "renamed",
                 _ => "modified",
             };
-            let patch =
-                if path.is_dir() { String::new() } else { self.working_patch(Some(&entry), &path, encoding(&path)?)? };
+            let patch = if path.is_dir() {
+                String::new()
+            } else if entry.item == "unversioned" {
+                self.working_patch(Some(&entry), &path, encoding(&path)?)?
+            } else {
+                let part = parts.remove(&crate::cli::native_bytes(&self.rel(&path))?).unwrap_or_default();
+                git_form(&decode(&part, encoding(&path)?))
+            };
             let binary = patch.lines().any(|l| l.starts_with("Binary files "));
             let mut truncated = false;
             let diff = (!binary).then(|| {

@@ -969,6 +969,48 @@ fn changed_files_classify_symbolic_links_in_the_revision_tree() {
     }
 }
 
+#[test]
+fn diff_numstat_disambiguates_revisions_without_path_filters() {
+    let fx = Fixture::new();
+    fx.write("docs/index.md", "intro\n");
+    let base = fx.commit_all("base");
+    fx.git(&["branch", "docs"]);
+    fx.write("other.txt", "one\ntwo\n");
+    let head = fx.commit_all("change outside docs");
+    fx.write(&base, "untracked file named after the commit\n");
+
+    let repo = fx.repo();
+    // Both an empty filter and a list too long for the command line use the full diff.
+    for (from, paths) in [(base.as_str(), vec![]), ("docs", vec!["other.txt".to_owned(); 2000])] {
+        let stats = repo.diff_numstat(from, &head, &paths).unwrap();
+        assert_eq!(stats.len(), 1);
+        assert_eq!((stats[0].path.as_str(), stats[0].added), ("other.txt", 2));
+    }
+}
+
+#[test]
+fn diff_numstat_treats_selected_paths_literally() {
+    let fx = Fixture::new();
+    let path = "src/[id]/page.ts";
+    fx.write(path, "one\n");
+    let root = fx.commit_all("root");
+    fx.write(path, "one\ntwo\n");
+    fx.write("src/i/page.ts", "other\n");
+    #[cfg(unix)]
+    fx.write(":notes", "notes\n");
+    let head = fx.commit_all("routes");
+
+    let repo = fx.repo();
+    let check = |path: &str| {
+        let stats = repo.diff_numstat(&root, &head, &[path.into()]).unwrap();
+        assert_eq!(stats.len(), 1, "{path}: {stats:#?}");
+        assert_eq!((stats[0].path.as_str(), stats[0].added), (path, 1));
+    };
+    #[cfg(unix)]
+    check(":notes");
+    check(path);
+}
+
 /// Line counts follow the same first-parent diff as the commit's file list, including renames.
 #[test]
 fn diff_numstat_counts_added_deleted_and_renames() {
@@ -1075,6 +1117,77 @@ fn commits_changes_merge_selected_commits() {
     assert!(root.iter().all(|c| c.1 == ChangeKind::Added && c.3.is_none() && c.4 == s(&c0)));
     // A single commit matches its own changed files.
     assert_eq!(changes(&[&c2]).len(), repo.commit_files(&c2).unwrap().len());
+}
+
+#[test]
+fn restore_revision_binary_keeps_the_index_and_literal_path() {
+    let fx = Fixture::new();
+    let path = fx.path("image[1].bin");
+    let bytes = b"\x89PNG\0\xff\r\n";
+    std::fs::write(&path, bytes).unwrap();
+    fx.write("image1.bin", "original");
+    let rev = fx.commit_all("binary");
+    std::fs::remove_file(&path).unwrap();
+    fx.commit_all("removed");
+    fx.write("image1.bin", "local");
+    let before = fx.git(&["ls-files", "--stage"]);
+    fx.repo().restore_revision(std::slice::from_ref(&path), &rev).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(fx.read("image1.bin"), "local");
+    assert_eq!(fx.git(&["ls-files", "--stage"]), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_revision_replaces_the_link_without_modifying_its_target() {
+    use std::os::unix::fs::symlink;
+    let fx = Fixture::new();
+    let link = fx.path("link");
+    fx.write("a.txt", "a");
+    fx.write("b.txt", "b");
+    symlink("b.txt", &link).unwrap();
+    let rev = fx.commit_all("first link");
+    std::fs::remove_file(&link).unwrap();
+    symlink("a.txt", &link).unwrap();
+    fx.git(&["add", "link"]);
+    fx.write("a.txt", "local edits");
+    let before = fx.git(&["ls-files", "--stage"]);
+    fx.repo().restore_revision(std::slice::from_ref(&link), &rev).unwrap();
+    assert_eq!(fx.read("a.txt"), "local edits");
+    assert_eq!(std::fs::read_link(link).unwrap(), Path::new("b.txt"));
+    assert_eq!(fx.git(&["ls-files", "--stage"]), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_revision_recovers_executable_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new();
+    let path = fx.path("script");
+    fx.write("script", "#!/bin/sh\n");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fx.commit_all("script");
+    std::fs::remove_file(&path).unwrap();
+    fx.repo().restore_revision(std::slice::from_ref(&path), "HEAD").unwrap();
+    assert_ne!(std::fs::metadata(path).unwrap().permissions().mode() & 0o111, 0);
+}
+
+#[test]
+fn restore_revision_rejects_missing_entries_and_directory_collisions_before_checkout() {
+    let fx = Fixture::new();
+    fx.write("selected", "original");
+    fx.write("folder/file", "original");
+    fx.write("changed", "original");
+    fx.commit_all("base");
+    fx.write("selected", "local");
+    std::fs::remove_file(fx.path("changed")).unwrap();
+    fx.write("changed/nested", "keep");
+    let repo = fx.repo();
+    for path in ["absent", "folder", "changed"] {
+        assert!(repo.restore_revision(&[fx.path("selected"), fx.path(path)], "HEAD").is_err());
+        assert_eq!(fx.read("selected"), "local");
+        assert_eq!(fx.read("changed/nested"), "keep");
+    }
 }
 
 #[test]
@@ -1501,6 +1614,59 @@ fn commit_with_author_and_without_hooks() {
 }
 
 #[test]
+fn a_commit_hands_on_what_its_hooks_print() {
+    let fx = Fixture::new();
+    fx.write("a", "1\n");
+    let first = fx.commit_all("init");
+    fx.write("b", "1\n");
+    fx.commit_all("second");
+    for (name, body) in [
+        ("pre-commit", "echo checking"),
+        ("commit-msg", "echo wrong >&2"),
+        ("post-commit", "printf '\\033[32mdone\\n'"),
+    ] {
+        let hook = fx.path(".git/hooks").join(name);
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, format!("#!/bin/sh\n{body}\n")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    let repo = fx.repo();
+    let printed = |options: CommitOptions| {
+        let lines = std::cell::RefCell::new(Vec::new());
+        let cancel = CancellationToken::new();
+        let output = |text: String| lines.borrow_mut().push(text);
+        repo.commit_with_cancel("change", &options, &|_| Ok(encoding_rs::UTF_8), &cancel, &output).unwrap();
+        lines.into_inner().join("|").replace('\r', "")
+    };
+    let all = "checking\nwrong\n\u{1b}[32mdone";
+    fx.write("a", "2\n");
+    repo.stage(&[fx.path("a")]).unwrap();
+    assert_eq!(printed(CommitOptions { run_hooks: true, ..Default::default() }), all);
+    let stage = |text: &str| {
+        fx.write("a", text);
+        vec![fx.path("a").into()]
+    };
+    assert_eq!(printed(CommitOptions { run_hooks: true, stage: stage("3\n"), ..Default::default() }), all);
+    let head = HistoryTip { branch: Some("main".into()), commit: fx.git(&["rev-parse", "HEAD"]) };
+    let target = AmendTarget { commit: first, head, protected_branches: vec![] };
+    fx.write("c", "1\n");
+    let options = CommitOptions {
+        run_hooks: true,
+        amend: true,
+        amend_target: Some(target),
+        stage: vec![fx.path("c").into()],
+        ..Default::default()
+    };
+    assert_eq!(printed(options), all);
+    // Without the checks only `post-commit` runs, as `git commit --no-verify` does.
+    assert_eq!(printed(CommitOptions { stage: stage("4\n"), ..Default::default() }), "\u{1b}[32mdone");
+}
+
+#[test]
 fn checkout_create_detached_delete_rebase() {
     let fx = Fixture::new();
     fx.write("a", "1\n");
@@ -1802,7 +1968,7 @@ fn checkout_of_a_branch_held_by_another_worktree_reports_it_and_changes_nothing(
     let repo = fx.repo();
     let none = CheckoutOptions::default();
     // As git names it: no `\\?\` prefix on Windows.
-    let linked_path = dunce::canonicalize(&linked).unwrap();
+    let linked_path = ide_core::canonicalize(&linked).unwrap();
 
     // From the main worktree, the branch the linked worktree has checked out.
     let outcome = repo.checkout_with("topic", false, &none).unwrap();
@@ -1822,7 +1988,7 @@ fn checkout_of_a_branch_held_by_another_worktree_reports_it_and_changes_nothing(
     let linked_repo = Repo::discover(&linked).unwrap().unwrap();
     linked_repo.set_execution_allowed(true);
     let outcome = linked_repo.checkout_with("main", false, &none).unwrap();
-    let main_path = dunce::canonicalize(&fx.dir).unwrap();
+    let main_path = ide_core::canonicalize(&fx.dir).unwrap();
     assert_eq!(outcome, CheckoutOutcome::CheckedOutInWorktree { branch: "main".into(), path: main_path });
     assert_eq!(linked_repo.branch_info().unwrap().head.as_deref(), Some("topic"));
 
@@ -2239,6 +2405,31 @@ fn pending_changes_show_what_the_commit_would_hold_without_touching_the_index() 
     let total: usize = cut.iter().filter_map(|c| c.diff.as_ref()).map(String::len).sum();
     assert!(total <= 40 && cut.iter().any(|c| c.truncated));
     assert!(cut.iter().filter_map(|c| c.diff.as_ref()).all(|d| d.is_empty() || d.ends_with('\n')));
+}
+
+#[test]
+fn partial_staging_quotes_the_whole_prefixed_path() {
+    let fx = Fixture::new();
+    let names = [
+        "my dir/file name.txt",
+        #[cfg(unix)]
+        "quoted\t\"file\".txt",
+    ];
+    let base = "one\ntwo\nthree\n";
+    let edited = "ONE\ntwo\nTHREE\n";
+    for name in names {
+        fx.write(name, base);
+    }
+    fx.commit_all("base");
+    let repo = fx.repo();
+    for name in names {
+        fx.write(name, edited);
+        let patch = build_partial_patch(name, base, edited, &[0]);
+        repo.stage_patch(&patch, &|_| Ok(encoding_rs::UTF_8)).unwrap();
+        let staged = repo.file_at(&fx.path(name), Some(":0"), encoding_rs::UTF_8).unwrap().unwrap();
+        assert_eq!(staged, "ONE\ntwo\nthree\n");
+        assert_eq!(std::fs::read_to_string(fx.path(name)).unwrap(), edited);
+    }
 }
 
 #[test]
@@ -2674,6 +2865,53 @@ fn utf16_and_utf8_boms_survive_partial_staging() {
         repo.stage_hunks(&path, &changed, &[0], encoding).unwrap();
         assert_eq!(repo.file_bytes_at(&path, Some(":0")).unwrap().unwrap(), bytes(&changed));
     }
+}
+
+#[test]
+fn a_part_of_a_file_with_a_clean_filter_is_not_staged_unfiltered() {
+    let fx = Fixture::new();
+    fx.write(".gitattributes", "*.secret filter=mask\n*.off filter=missing\n");
+    fx.git(&["config", "filter.mask.clean", "tr a-y b-z"]);
+    let (old, new) = ("one\ntwo\n", "one\nchanged\n");
+    for name in ["a.secret", "a.off"] {
+        fx.write(name, old);
+    }
+    fx.commit_all("base");
+    let repo = fx.repo();
+    let staged = |name: &str| fx.git(&["show", &format!(":{name}")]);
+    let masked = staged("a.secret");
+    assert_ne!(masked.trim(), old.trim(), "the filter ran");
+    let utf8 = |_: &Path| Ok(encoding_rs::UTF_8);
+    for name in ["a.secret", "new.secret"] {
+        let path = fx.path(name);
+        fx.write(name, new);
+        let patch = build_partial_patch(name, "", new, &[0]);
+        let options = CommitOptions {
+            partial: vec![PartialCommitFile {
+                path: path.clone().into(),
+                hunks: vec![range(&diff_hunks(old, new)[0])],
+                line_hunks: Vec::new(),
+                prepared: None,
+            }],
+            ..Default::default()
+        };
+        for refused in [
+            repo.stage_hunks(&path, new, &[0], encoding_rs::UTF_8).unwrap_err(),
+            repo.stage_patch(&patch, &utf8).unwrap_err(),
+            repo.commit_with("partial", &options, &utf8).unwrap_err(),
+        ] {
+            assert!(refused.message.contains("Git filter `mask`"), "{name}: {}", refused.message);
+        }
+    }
+    assert_eq!(staged("a.secret"), masked);
+    assert_eq!(fx.git(&["ls-files", "new.secret"]), "");
+    assert_eq!(fx.git(&["rev-list", "--count", "HEAD"]).trim(), "1");
+    // The whole file goes through the filter, and a filter that isn't set up doesn't count.
+    repo.stage(&[fx.path("a.secret")]).unwrap();
+    assert!(!staged("a.secret").contains("changed"));
+    fx.write("a.off", new);
+    repo.stage_hunks(&fx.path("a.off"), new, &[0], encoding_rs::UTF_8).unwrap();
+    assert_eq!(staged("a.off").trim(), new.trim());
 }
 
 #[test]

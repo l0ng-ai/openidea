@@ -23,6 +23,21 @@ if (GradleVersion.current() >= GradleVersion.version('8.8')) try {
 } catch (Throwable ignored) {}
 def eachProject = { Closure action -> isolated ? gradle.lifecycle.beforeProject(action) : allprojects(action) }
 
+// Windows starts no command line over 32767 characters (`A problem occurred starting process`, with
+// error 206 as its cause), and only newer Gradle versions shorten one: a long classpath moves into
+// the manifest of a jar, which works on every JDK.
+def shortensClasspath = File.separator == '\\' && GradleVersion.current() < GradleVersion.version('7.0')
+def shortenClasspath = { JavaExec t ->
+    def line = t.commandLine.collect { it.toString() }
+    if (line.sum { it.length() + 3 } < 32000) return
+    def manifest = new java.util.jar.Manifest()
+    manifest.mainAttributes.putValue('Manifest-Version', '1.0')
+    manifest.mainAttributes.putValue('Class-Path', t.classpath.files.collect { it.toURI().toASCIIString() }.join(' '))
+    def jar = new File(t.temporaryDir, 'classpath.jar')
+    new java.util.jar.JarOutputStream(new FileOutputStream(jar), manifest).close()
+    t.classpath = t.project.files(jar)
+}
+
 // Gradle 7.0 and older give a build JVM with its own `org.gradle.jvmargs` the command line's
 // `-D` values only once the settings load, after init scripts run: read them in project actions (#4093).
 eachProject { p ->
@@ -67,6 +82,7 @@ eachProject { p ->
             def dir = System.getProperty('openidea.run.workingDir')
             if (dir) t.workingDir = dir
             t.standardInput = System.in
+            if (shortensClasspath) t.doFirst { shortenClasspath(t) }
         }
         if (lazyTasks) p.tasks.register('openideaRun', JavaExec, configure)
         else p.tasks.create('openideaRun', JavaExec, configure)

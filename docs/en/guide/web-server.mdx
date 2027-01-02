@@ -43,17 +43,18 @@ Then open `http://localhost:8080/` in a browser.
 
 ## CLI Options & Environment Variables
 
-| Flag                     | Environment Variable     | Default                    | Description                                                                 |
-| ------------------------ | ------------------------ | -------------------------- | --------------------------------------------------------------------------- |
-| `--host <addr>`          | `OPENIDEA_HOST`          | `127.0.0.1`                | Bind address (use `0.0.0.0` inside containers)                              |
-| `--port <port>`          | `OPENIDEA_PORT`          | `8080`                     | TCP port for HTTP and WebSocket traffic                                     |
-| `--base-path <prefix>`   | `OPENIDEA_BASE_PATH`     | _(auto)_                   | Optional reverse-proxy URL prefix                                           |
-| `--web-dir <dir>`        | `OPENIDEA_WEB_DIR`       | auto-detected `dist/`      | Built frontend directory                                                    |
-| `--project <path>`       | `OPENIDEA_WORKSPACE_DIR` | _(none)_                   | Workspace folder opened automatically on startup                            |
-| `--home <dir>`           | `OPENIDEA_SERVER_HOME`   | `~/.openidea`              | Persistent directory for settings, indexes, and caches                      |
-| `--token <secret\|auto>` | `OPENIDEA_WEB_TOKEN`     | `auto` (random token)      | Access token required for browser and WebSocket sessions                    |
-| `--no-auth`              | `OPENIDEA_WEB_NO_AUTH`   | _(disabled)_               | Disable built-in token auth (use only behind an authenticating proxy)       |
-| `--no-trust-project`     | —                        | _(auto-trust `--project`)_ | Prompt for trust confirmation instead of trusting `--project` automatically |
+| Flag                     | Environment Variable         | Default                    | Description                                                                                                 |
+| ------------------------ | ---------------------------- | -------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `--host <addr>`          | `OPENIDEA_HOST`              | `127.0.0.1`                | Bind address (use `0.0.0.0` inside containers)                                                              |
+| `--port <port>`          | `OPENIDEA_PORT`              | `8080`                     | TCP port for HTTP and WebSocket traffic                                                                     |
+| `--base-path <prefix>`   | `OPENIDEA_BASE_PATH`         | _(auto)_                   | Optional reverse-proxy URL prefix                                                                           |
+| `--web-dir <dir>`        | `OPENIDEA_WEB_DIR`           | auto-detected `dist/`      | Built frontend directory                                                                                    |
+| `--project <path>`       | `OPENIDEA_WORKSPACE_DIR`     | _(none)_                   | Workspace folder opened automatically on startup                                                            |
+| `--home <dir>`           | `OPENIDEA_SERVER_HOME`       | `~/.openidea`              | Persistent directory for settings, indexes, and caches                                                      |
+| `--token <secret\|auto>` | `OPENIDEA_WEB_TOKEN`         | `auto` (random token)      | Access token required for browser and WebSocket sessions                                                    |
+| `--no-auth`              | `OPENIDEA_WEB_NO_AUTH`       | _(disabled)_               | Disable built-in token auth (use only behind an authenticating proxy)                                       |
+| `--allowed-host <name>`  | `OPENIDEA_WEB_ALLOWED_HOSTS` | _(none)_                   | Host names to accept with `--no-auth`, besides `localhost` and IP addresses (repeatable or comma-separated) |
+| `--no-trust-project`     | —                            | _(auto-trust `--project`)_ | Prompt for trust confirmation instead of trusting `--project` automatically                                 |
 
 ## Reverse Proxy & Subpath Deployments
 
@@ -79,6 +80,7 @@ Web mode is **authenticated by default**:
 - Every request needs authentication, the static assets included; only `/api/health` is open.
 - WebSocket upgrades (`/api/ws`) enforce same-origin validation (`Origin` against `Host` / `X-Forwarded-Host`) to block Cross-Site WebSocket Hijacking (CSWSH).
 - When running behind a reverse proxy that already authenticates every request, disable built-in token auth explicitly with `--no-auth` or `OPENIDEA_WEB_NO_AUTH=1`. Never expose the server without authentication: anyone who reaches it can read and write files and run commands.
+- Without authentication the server answers only requests addressed to `localhost` or an IP address, so that a web page can't reach it through a domain of its own that points at your machine (DNS rebinding). If your proxy forwards the original `Host`, or you open the server by name, allow that name: `--allowed-host ide.example.com`. Other names get `403 Forbidden`; `/api/health` answers to any name.
 
 ## Session Lifecycle & Browser Tabs
 

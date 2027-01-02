@@ -55,6 +55,12 @@ describe("parseJsonText / stringifyJson", () => {
     }
   });
 
+  it("keeps every value of a repeated key when asked to", () => {
+    expect(formatJsonText('{"msg":"a","n":{"x":1,"x":2},"msg":"b"}', 2, true)).toBe(
+      '{\n  "msg": "a",\n  "n": {\n    "x": 1,\n    "x": 2\n  },\n  "msg": "b"\n}',
+    );
+  });
+
   it("keeps the last value of a repeated key at its first position", () => {
     expect(parseJsonText('{"a":1,"b":2,"a":3}')).toEqual({
       t: "obj",

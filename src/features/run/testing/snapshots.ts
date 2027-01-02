@@ -39,10 +39,14 @@ export function snapshotFailures(nodes: readonly TestNode[]): TestNode[] {
 
 /** The results that are a gutter target (a test, or a suite with its tests). */
 export function targetNodes(roots: readonly TestNode[], query: StateQuery): TestNode[] {
-  const matched: TestNode[] = [];
-  const visit = (n: TestNode) => (matchesTarget(n.path, query) ? matched.push(n) : n.children.forEach(visit));
-  roots.forEach(visit);
-  return matched;
+  const matching = (exact: boolean) => {
+    const matched: TestNode[] = [];
+    const visit = (n: TestNode) => (matchesTarget(n.path, query, exact) ? matched.push(n) : n.children.forEach(visit));
+    roots.forEach(visit);
+    return matched;
+  };
+  const exact = query.titles ? matching(true) : [];
+  return exact.length ? exact : matching(false);
 }
 
 /** Configurations running only `paths`, launched with {@link snapshotUpdateArgs}; empty when unsupported. */

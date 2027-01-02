@@ -35,7 +35,7 @@ impl Fixture {
     /// A repository on `main` whose `a.txt` reads `one\n`, tagged `v1`.
     async fn new() -> Self {
         let temp = tempfile::tempdir().unwrap();
-        let base = dunce::canonicalize(temp.path()).unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
         let root = base.join("project");
         std::fs::create_dir_all(&root).unwrap();
         git(&root, &["init", "-b", "main"]);

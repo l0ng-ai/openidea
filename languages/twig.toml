@@ -4,7 +4,7 @@ name = "Twig"
 extensions = ["twig"]
 block-comment = ["{#", "#}"]
 indent = { tab-size = 4, insert-spaces = true }
-# The frontend's own mode (`src/editor/core/cm/twig.ts`): HTML, with Twig's
+# The frontend's own mode (`src/editor/core/cm/twig`): HTML, with Twig's
 # tags, expressions and comments highlighted.
 ui-mode = "Twig"
 

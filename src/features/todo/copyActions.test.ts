@@ -4,7 +4,8 @@ import { setContext } from "@/platform/context";
 import { createElement } from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { resolveMenuItems } from "@/ui";
-import { TodoView, useTodoLead, todoContextMenuItems } from "./TodoView";
+import { TodoView, todoContextMenuItems } from "./TodoView";
+import { useTodoLead } from "./todoViewState";
 import { useTodos } from "./store";
 
 const { writeClipboardText } = vi.hoisted(() => ({ writeClipboardText: vi.fn(async (_text: string) => undefined) }));

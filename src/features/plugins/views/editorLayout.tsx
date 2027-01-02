@@ -4,22 +4,22 @@
  * editor and the Editor / Editor and Preview / Preview switch (in the tab
  * strip, or floating when tabs are hidden), as Markdown's preview. The
  * layout is kept per editor tab (split panes of one file each have their own);
- * tabs not switched yet start in the declared one.
+ * a new tab starts in the one chosen last for that custom editor, the declared one at first.
  */
 import clsx from "clsx";
-import { useRef, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { create } from "zustand";
 import { useTabs } from "@/editor/core/controller";
 import { useActions } from "@/platform/actions";
 import { evaluateWhen, useContextKeys } from "@/platform/context";
 import { tx, VerbatimTextContext } from "@/platform/i18n";
+import { ipcPath } from "@/platform/paths";
 import { FloatingToolbar, IconButton, SplitGroup, SplitHandle, SplitPanel, Tabs } from "@/ui";
-import { registerTextEditorWrapper, useMenuSlotItems } from "@/workbench/contributions";
+import { registerTextEditorWrapper, setTextEditorWrapperOverride, useMenuSlotItems } from "@/workbench/contributions";
 import { keepFocusOnPress } from "@/workbench/focus";
-import { CustomEditorPreview, type CustomEditorDecl } from "./customEditor";
+import { createLayoutModes, modeOf, type LayoutMode, type LayoutModes } from "@/workbench/layoutModes";
+import { CUSTOM_EDITOR_KIND, CustomEditorPreview, type CustomEditorDecl } from "./customEditor";
 import styles from "./PluginView.module.css";
-
-export type EditorLayout = "editor" | "split" | "preview";
 
 /** Menu slot holding `customEditor.toolbar` actions for one plugin's custom editor. */
 export const customEditorToolbarSlot = (pluginId: string, editorId: string) =>
@@ -30,29 +30,32 @@ const splitStorageKey = (pluginId: string, editorId: string) =>
   `openidea.plugins.customEditorSplit.${pluginId}/${editorId}`;
 const DEFAULT_SPLIT_LAYOUT = { editor: 50, preview: 50 };
 
-/** `<plugin>/<editor>:<tab>` → layout. */
-const useEditorLayouts = create<{ byTab: Record<string, EditorLayout> }>(() => ({ byTab: {} }));
+const layoutModes = new Map<string, LayoutModes>();
 
-const layoutKey = (pluginId: string, editorId: string, tabId: string) => `${pluginId}/${editorId}:${tabId}`;
-
-function layoutOf(pluginId: string, decl: CustomEditorDecl, tabId: string, byTab: Record<string, EditorLayout>) {
-  return byTab[layoutKey(pluginId, decl.id, tabId)] ?? (decl.layout === "preview" ? "preview" : "split");
-}
-
-function setEditorLayout(pluginId: string, editorId: string, tabId: string, layout: EditorLayout) {
-  useEditorLayouts.setState((s) => ({ byTab: { ...s.byTab, [layoutKey(pluginId, editorId, tabId)]: layout } }));
+/** The layouts of one custom editor's tabs. */
+function modesOf(pluginId: string, decl: CustomEditorDecl): LayoutModes {
+  const initial = decl.layout === "preview" ? "preview" : "split";
+  const editor = `${pluginId}/${decl.id}`;
+  const key = `${editor}:${initial}`;
+  let modes = layoutModes.get(key);
+  if (!modes) {
+    modes = createLayoutModes<LayoutMode>(`openidea.plugins.customEditorLayout.${editor}`, undefined, initial);
+    layoutModes.set(key, modes);
+  }
+  return modes;
 }
 
 function LayoutActions({ pluginId, decl, tabId }: { pluginId: string; decl: CustomEditorDecl; tabId: string }) {
-  const layout = useEditorLayouts((s) => layoutOf(pluginId, decl, tabId, s.byTab));
-  const button = (value: EditorLayout, icon: string, title: string) => (
+  const modes = modesOf(pluginId, decl);
+  const layout = modes.useModes((s) => modeOf(s, tabId));
+  const button = (value: LayoutMode, icon: string, title: string) => (
     <IconButton
       icon={icon}
       iconSize={16}
       size="small"
       title={title}
       pressed={layout === value}
-      onClick={() => setEditorLayout(pluginId, decl.id, tabId, value)}
+      onClick={() => modes.set(tabId, value)}
     />
   );
   return (
@@ -102,6 +105,7 @@ function CustomEditorToolbar({ pluginId, decl }: { pluginId: string; decl: Custo
 
 /** The text editor wrapper of a custom editor with a side-by-side layout. */
 export function layoutWrapper(pluginId: string, decl: CustomEditorDecl) {
+  const modes = modesOf(pluginId, decl);
   return function PluginEditorLayout({
     path,
     tabId,
@@ -113,7 +117,8 @@ export function layoutWrapper(pluginId: string, decl: CustomEditorDecl) {
     children: ReactNode;
     actionsInTabs?: boolean;
   }) {
-    const layout = useEditorLayouts((s) => layoutOf(pluginId, decl, tabId, s.byTab));
+    const layout = modes.useModes((s) => modeOf(s, tabId));
+    useEffect(() => modes.pin(tabId), [tabId]);
     const ref = useRef<HTMLDivElement>(null);
     const bounds = layout === "split" ? { minSize: "10%", maxSize: "90%" } : {};
     return (
@@ -163,7 +168,7 @@ interface TabsEditorEntry {
 const useTabsEditors = create<{ entries: TabsEditorEntry[] }>(() => ({ entries: [] }));
 const useBottomTabs = create<{ activeByTab: Record<string, string> }>(() => ({ activeByTab: {} }));
 
-const TABS_WRAPPER_ID = "plugin.customEditorTabs";
+export const TABS_WRAPPER_ID = "plugin.customEditorTabs";
 let disposeTabsWrapper: (() => void) | null = null;
 let unsubscribeTabsPrune: (() => void) | null = null;
 
@@ -279,10 +284,11 @@ export function registerTabsCustomEditor(
 }
 
 /** Switches an open matching editor tab to the given `layout = "tabs"` custom editor. */
-export function revealCustomEditorTab(pluginId: string, editorId: string): boolean {
+export function revealCustomEditorTab(pluginId: string, editorId: string, path?: string): boolean {
   const key = `${pluginId}/${editorId}`;
   const entry = useTabsEditors.getState().entries.find((e) => e.key === key);
   if (!entry) return false;
+  const target = path ? ipcPath(path) : null;
   const { panes, activePane } = useTabs.getState();
   const order =
     activePane && panes[activePane]
@@ -296,13 +302,29 @@ export function revealCustomEditorTab(pluginId: string, editorId: string): boole
   for (const pane of order) {
     const activeTab = pane.active ? pane.tabs.find((t) => t.id === pane.active) : undefined;
     const candidates = activeTab ? [activeTab, ...pane.tabs.filter((t) => t.id !== activeTab.id)] : pane.tabs;
-    const hit = candidates.find((t) => t.input.path && entry.matches(t.input.path));
+    const hit = candidates.find(
+      (t) => t.input.path && entry.matches(t.input.path) && (!target || ipcPath(t.input.path) === target),
+    );
     if (hit) {
+      if (hit.input.path) setTextEditorWrapperOverride(hit.input.path, TABS_WRAPPER_ID);
       setBottomTab(hit.id, key);
       return true;
     }
   }
   return false;
+}
+
+/** Reports whether `path` is currently active in a standalone plugin tab or open in a text tab. */
+export function openTabStateForPath(path: string): { activeIsCustomTab: boolean; textTabOpen: boolean } {
+  const { panes, activePane } = useTabs.getState();
+  const target = ipcPath(path);
+  const activeTab = panes[activePane]?.tabs.find((t) => t.id === panes[activePane]?.active);
+  const activeIsCustomTab =
+    activeTab?.input.kind === CUSTOM_EDITOR_KIND && !!activeTab.input.path && ipcPath(activeTab.input.path) === target;
+  const textTabOpen = Object.values(panes).some((p) =>
+    p.tabs.some((t) => t.input.kind === "file" && !!t.input.path && ipcPath(t.input.path) === target),
+  );
+  return { activeIsCustomTab, textTabOpen };
 }
 
 /** Switches any open `layout = "tabs"` editor for `path` back to its `Text` tab. */

@@ -19,6 +19,7 @@ args = ["--stdio"]
 root-markers = ["composer.json", ".phpactor.json", "index.php"]
 install-hint = "npm i -g intelephense"
 resync-on-configuration = true
+initialization-options = { completion = { propertyCase = "camel" } }
 language-id = "php"
 
 [[language-servers]]

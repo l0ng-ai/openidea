@@ -1,6 +1,5 @@
 import {
   createContext,
-  useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
@@ -16,12 +15,16 @@ import {
 import clsx from "clsx";
 import { create } from "zustand";
 import { toolWindowApplies, useToolWindowAvailability } from "./availability";
+import { executeActionFrom } from "@/platform/actions";
 import { call, commands } from "@/platform/ipc";
 import { shortcutLabel } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
 import {
+  preloadLazy,
   beginDrag,
+  Button,
   dragRequiresAlt,
+  EmptyState,
   Icon,
   IconButton,
   lockDragCursor,
@@ -34,13 +37,10 @@ import {
 import { useChromeIconSize } from "@/ui/density";
 import { FOCUSABLE } from "@/ui/popupState";
 import { TabStripRegistry } from "@/ui/Tabs";
-import {
-  ToolWindowShownProvider,
-  useContributions,
-  type ToolWindowAnchor,
-  type ToolWindowContribution,
-} from "../contributions";
+import { ToolWindowShownProvider, type ToolWindowAnchor, type ToolWindowContribution } from "../contributions";
 import { useDistractionFree } from "../distractionFree";
+import { usePresentationMode } from "../presentationMode";
+import { ErrorBoundary } from "../ErrorBoundary";
 import { ProjectWindowRail } from "../ProjectWindowRail";
 import {
   hideToolWindow,
@@ -50,19 +50,16 @@ import {
   moveToolWindow,
   openInActionId,
   openInEnabled,
-  panelSlotOf,
-  placed,
   resetToolWindowPlacements,
   hasStripeButton,
   removeFromStripe,
   setToolWindowSize,
   setToolWindowSplit,
-  showToolWindow,
   SLOTS,
   slotAnchor,
   slotOf,
+  TOGGLE_TOOL_WINDOW,
   toggleMaximizeToolWindow,
-  toggleToolWindow,
   useToolWindowLayout,
   viewModeOf,
   type SlotRecord,
@@ -73,70 +70,9 @@ import { ToolWindowSurface } from "./DetachedToolWindow";
 import { contentTabRegistry } from "./content";
 import { resetStripeNames, setStripe, STRIPE_MAX, STRIPE_MIN, useStripes, type StripeSide } from "./stripes";
 import { toolWindowTitle } from "./title";
+import { useToolWindows, usePanelSlot, useEffectiveMaximized, useEffectiveVisible } from "./visible";
 import styles from "./ToolWindows.module.css";
 import { tx, useI18n } from "@/platform/i18n";
-
-function byOrder(a: ToolWindowContribution, b: ToolWindowContribution) {
-  return (a.order ?? 100) - (b.order ?? 100) || a.title.localeCompare(b.title);
-}
-
-/** Registered tool windows available in the current state (project open or not). */
-export function useToolWindows(): ToolWindowContribution[] {
-  const map = useContributions((s) => s.toolWindows);
-  const placements = useToolWindowLayout((s) => s.placements);
-  const hasProject = useProject((s) => !!s.project);
-  return useMemo(
-    () =>
-      [...map.values()]
-        .filter((t) => hasProject || t.requiresProject === false)
-        .map((t) => placed(t, placements))
-        .sort(byOrder),
-    [map, hasProject, placements],
-  );
-}
-
-/** The area a window (placements applied) opens in: its "Open In" area while that setting is on, else its button's. */
-export function usePanelSlot(): (w: ToolWindowContribution) => ToolWindowSlot {
-  const placements = useToolWindowLayout((s) => s.placements);
-  const enabled = useProject((s) => s.settings?.appearance?.toolWindowOpenIn === true);
-  return useCallback((w) => panelSlotOf(w, placements, enabled), [placements, enabled]);
-}
-
-/** Visible window per area, ignoring ids that aren't registered (yet) or don't dock there. */
-export function useEffectiveMaximized(windows: ToolWindowContribution[]): ToolWindowAnchor | null {
-  const visible = useToolWindowLayout((s) => s.visible);
-  const maximized = useToolWindowLayout((s) => s.maximized);
-  const panelSlot = usePanelSlot();
-  return useMemo(() => {
-    if (!maximized) return null;
-    const hasVisible = ([maximized, `${maximized}-split`] as const).some((slot) => {
-      const id = visible[slot];
-      return !!id && windows.some((w) => w.id === id && panelSlot(w) === slot);
-    });
-    return hasVisible ? maximized : null;
-  }, [visible, windows, maximized, panelSlot]);
-}
-
-export function useEffectiveVisible(windows: ToolWindowContribution[]): SlotRecord {
-  const visible = useToolWindowLayout((s) => s.visible);
-  const effectiveMaximized = useEffectiveMaximized(windows);
-  const panelSlot = usePanelSlot();
-  return useMemo(() => {
-    const out = {} as SlotRecord;
-    for (const slot of SLOTS) {
-      const id = visible[slot];
-      out[slot] =
-        id &&
-        windows.some(
-          (w) =>
-            w.id === id && panelSlot(w) === slot && (!effectiveMaximized || slotAnchor(slot) === effectiveMaximized),
-        )
-          ? id
-          : null;
-    }
-    return out;
-  }, [visible, windows, effectiveMaximized, panelSlot]);
-}
 
 // ---------------------------------------------------------------------------
 // Stripes
@@ -229,6 +165,32 @@ async function setShowToolWindowNames(on: boolean) {
 }
 
 /**
+ * Coalesces a drag's DOM writes to at most one per animation frame.
+ * `cancel` drops a pending write; release then writes the committed size.
+ */
+function frameCoalescer(write: () => void) {
+  let frame = 0;
+  let pending = false;
+  const run = () => {
+    frame = 0;
+    if (!pending) return;
+    pending = false;
+    write();
+  };
+  return {
+    schedule() {
+      pending = true;
+      if (!frame) frame = requestAnimationFrame(run);
+    },
+    cancel() {
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+      pending = false;
+    },
+  };
+}
+
+/**
  * Resize handle on a stripe's inner edge. Dragging sets the stripe's button width;
  * narrower than halfway to the named minimum shows icons only.
  */
@@ -265,14 +227,21 @@ function StripeHandle({
     const start = names ? width : icons;
     const releaseCursor = lockDragCursor("col-resize");
     let next = { names, width, px: start };
+    let written = -1;
+    const frame = frameCoalescer(() => {
+      if (next.px === written) return;
+      written = next.px;
+      stripe.style.setProperty("--stripe-drag", `${next.px}px`);
+    });
     const move = (ev: globalThis.PointerEvent) => {
       if (!(ev.buttons & 1)) return end();
       const r = resolve(start + sign * (ev.clientX - origin), icons);
       if (r.names !== next.names) onPreview(r.names);
       next = r;
-      stripe.style.setProperty("--stripe-drag", `${r.px}px`);
+      frame.schedule();
     };
     const end = () => {
+      frame.cancel();
       el.removeEventListener("pointermove", move);
       el.removeEventListener("pointerup", end);
       el.removeEventListener("pointercancel", end);
@@ -301,7 +270,7 @@ function StripeHandle({
     <div
       role="separator"
       aria-orientation="vertical"
-      aria-label={side === "left" ? "Resize tool window bar" : "Resize right tool window bar"}
+      aria-label={side === "left" ? tx("Resize tool window bar") : tx("Resize right tool window bar")}
       tabIndex={0}
       className={clsx(styles.stripeHandle, side === "right" && styles.stripeHandleRight)}
       onPointerDown={onPointerDown}
@@ -470,9 +439,10 @@ function StripeButton({
       aria-pressed={active}
       aria-keyshortcuts={shortcut}
       data-stripe-button={tw.id}
+      onPointerEnter={() => preloadLazy(tw.component)}
       onPointerDown={(e) => startStripeDrag(e, tw.id)}
       onClick={() => {
-        if (!dragEnded) toggleToolWindow(tw.id);
+        if (!dragEnded) void executeActionFrom("toolbar", `toolwindow.${tw.id}`, TOGGLE_TOOL_WINDOW);
       }}
       onKeyDown={(e) => {
         if (!openInEnabled() || !(e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))) return;
@@ -511,12 +481,11 @@ function StripeMore({ side, windows }: { side: StripeSide; windows: ToolWindowCo
       [...windows]
         .sort((a, b) => a.title.localeCompare(b.title))
         .map((w) => ({
-          id: w.id,
+          kind: "action",
+          action: `toolwindow.${w.id}`,
           label: w.title,
           verbatim: w.verbatim,
           icon: w.icon,
-          shortcut: shortcutLabel(`toolwindow.${w.id}`),
-          run: () => showToolWindow(w.id, true),
         })),
     [windows],
   );
@@ -552,7 +521,7 @@ function StripeMore({ side, windows }: { side: StripeSide; windows: ToolWindowCo
         anchor={ref}
         items={items}
         placement={side === "left" ? "right-start" : "left-start"}
-        aria-label="Tool windows"
+        aria-label={tx("Tool windows")}
       />
     </>
   );
@@ -619,7 +588,7 @@ export function ToolWindowStripe({
 
   return (
     <nav
-      aria-label={side === "left" ? "Tool windows" : "Right tool windows"}
+      aria-label={side === "left" ? tx("Tool windows") : tx("Right tool windows")}
       role="toolbar"
       aria-orientation="vertical"
       data-stripe-side={side}
@@ -916,6 +885,16 @@ function HeaderRow({
 const LATE_FOCUS_MS = 5000;
 
 /** One tool window: header and content. The phone shell shows it as a page. */
+/** Takes the place of a tool window's content that failed to render; the window around it stays usable. */
+const toolWindowFailure = (error: Error, retry: () => void) => (
+  <EmptyState
+    title="This tool window could not be displayed"
+    actions={<Button onClick={retry}>{tx("Try Again")}</Button>}
+  >
+    {error.message}
+  </EmptyState>
+);
+
 export function ToolWindowView({ tw, hidden }: { tw: ToolWindowContribution; hidden: boolean }) {
   const ref = useRef<HTMLElement>(null);
   const asPage = useContext(ToolWindowAsPage);
@@ -1010,15 +989,19 @@ export function ToolWindowView({ tw, hidden }: { tw: ToolWindowContribution; hid
       {!ownHeader && (
         <HeaderRow tw={tw} title actions>
           {Tabs && (
-            <TabStripRegistry.Provider value={tabRegistry}>
-              <Tabs id={tw.id} />
-            </TabStripRegistry.Provider>
+            <ErrorBoundary name={`tool window header ${tw.id}`}>
+              <TabStripRegistry.Provider value={tabRegistry}>
+                <Tabs id={tw.id} />
+              </TabStripRegistry.Provider>
+            </ErrorBoundary>
           )}
         </HeaderRow>
       )}
       <div className={styles.body} data-toolwindow-body="">
         <ToolWindowFrame.Provider value={frame}>
-          <ToolWindowShownProvider value={!hidden}>{content}</ToolWindowShownProvider>
+          <ErrorBoundary name={`tool window ${tw.id}`} fallback={toolWindowFailure}>
+            <ToolWindowShownProvider value={!hidden}>{content}</ToolWindowShownProvider>
+          </ErrorBoundary>
         </ToolWindowFrame.Provider>
       </div>
     </section>
@@ -1069,12 +1052,19 @@ function SplitHandle({ anchor, hidden }: { anchor: ToolWindowAnchor; hidden: boo
     const origin = stacked ? e.clientY : e.clientX;
     const releaseCursor = lockDragCursor(stacked ? "row-resize" : "col-resize");
     let ratio: number | null = null;
+    let written: number | null = null;
+    const frame = frameCoalescer(() => {
+      if (ratio === null || ratio === written) return;
+      written = ratio;
+      apply(m.areas, ratio);
+    });
     const move = (ev: globalThis.PointerEvent) => {
       if (!(ev.buttons & 1)) return end();
       ratio = ratioOf(m.clamp(m.first + (stacked ? ev.clientY : ev.clientX) - origin), m.total);
-      apply(m.areas, ratio);
+      frame.schedule();
     };
     const end = () => {
+      frame.cancel();
       el.removeEventListener("pointermove", move);
       el.removeEventListener("pointerup", end);
       el.removeEventListener("pointercancel", end);
@@ -1142,12 +1132,19 @@ function UndockEdge({ anchor }: { anchor: ToolWindowAnchor }) {
     const origin = vertical ? e.clientX : e.clientY;
     const releaseCursor = lockDragCursor(vertical ? "col-resize" : "row-resize");
     let next = m.size;
+    let written = m.size;
+    const frame = frameCoalescer(() => {
+      if (next === written) return;
+      written = next;
+      m.area.style.setProperty("--undock-size", `${next}px`);
+    });
     const move = (ev: globalThis.PointerEvent) => {
       if (!(ev.buttons & 1)) return end();
       next = clamp(m.size + sign * ((vertical ? ev.clientX : ev.clientY) - origin), m.max);
-      m.area.style.setProperty("--undock-size", `${next}px`);
+      frame.schedule();
     };
     const end = () => {
+      frame.cancel();
       el.removeEventListener("pointermove", move);
       el.removeEventListener("pointerup", end);
       el.removeEventListener("pointercancel", end);
@@ -1287,96 +1284,136 @@ function syncTracks(grid: HTMLElement, visible: SlotRecord) {
 }
 
 /**
- * Resize handle in the gap next to a side's islands. Moves only a CSS variable
- * while dragging; the remembered size is stored on release.
+ * Resize one track along a gap, or two where a side meets the bottom.
+ * Only CSS variables move during the drag; sizes are stored on release.
  */
 function GapHandle({
   anchor,
-  visibleIds,
+  docked,
   maximized,
   gridRef,
   editorRef,
   sync,
 }: {
   anchor: ToolWindowAnchor;
-  /** Windows shown on this side (primary and split area). */
-  visibleIds: string[];
+  docked: SlotRecord;
   maximized: ToolWindowAnchor | null;
   gridRef: RefObject<HTMLDivElement | null>;
   editorRef: RefObject<HTMLDivElement | null>;
   sync: () => void;
 }) {
   const vertical = anchor !== "bottom";
-  const sign = anchor === "left" ? 1 : -1;
-  const measure = () => {
-    const island = gridRef.current?.querySelector<HTMLElement>(`[data-anchor="${anchor}"]`);
+  const hidden = !!maximized || !sideVisible(docked, anchor);
+  const measure = (side: ToolWindowAnchor) => {
+    const island = gridRef.current?.querySelector<HTMLElement>(`[data-anchor="${side}"]`);
     const editor = editorRef.current;
     if (!island || !editor) return null;
-    const size = vertical ? island.offsetWidth : island.offsetHeight;
-    const spare = vertical ? editor.offsetWidth - EDITOR_MIN.width : editor.offsetHeight - EDITOR_MIN.height;
-    return { size, max: size + Math.max(0, spare) };
+    const bottom = side === "bottom";
+    const size = bottom ? island.offsetHeight : island.offsetWidth;
+    const spare = bottom ? editor.offsetHeight - EDITOR_MIN.height : editor.offsetWidth - EDITOR_MIN.width;
+    const max = size + Math.max(0, spare);
+    return {
+      side,
+      size,
+      next: size,
+      written: size,
+      sign: side === "left" ? 1 : -1,
+      clamp: (raw: number) => Math.min(max, Math.max(MIN[side], raw)),
+    };
   };
-  const clamp = (raw: number, max: number) => Math.min(max, Math.max(MIN[anchor], raw));
-  const commit = (px: number) => {
-    const s = useToolWindowLayout.getState();
-    if (visibleIds[0] && s.maximized === anchor) toggleMaximizeToolWindow(visibleIds[0]);
-    setToolWindowSize(anchor, px);
-    sync();
+  const commit = (side: ToolWindowAnchor, px: number) => {
+    const ids = visibleOn(docked, side);
+    if (px === 0) return ids.forEach(hideToolWindow);
+    if (ids[0] && useToolWindowLayout.getState().maximized === side) toggleMaximizeToolWindow(ids[0]);
+    setToolWindowSize(side, px);
   };
 
-  const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+  const onPointerDown = (e: PointerEvent<HTMLDivElement>, corner = false) => {
     const grid = gridRef.current;
-    const m = measure();
-    if (e.button !== 0 || !grid || !m || !visibleIds.length) return;
+    if (e.button !== 0 || !grid || hidden) return;
+    const main = measure(anchor);
+    if (!main) return;
+    const bottom = corner && measure("bottom");
+    const axes = bottom ? [main, bottom] : [main];
     // No focus (and so no focus ring) or text selection from a mouse drag.
     e.preventDefault();
     const el = e.currentTarget;
     el.setPointerCapture(e.pointerId);
-    const origin = vertical ? e.clientX : e.clientY;
-    const releaseCursor = lockDragCursor(vertical ? "col-resize" : "row-resize");
-    let next = m.size;
+    const { clientX, clientY } = e;
+    const releaseCursor = lockDragCursor(corner ? "move" : vertical ? "col-resize" : "row-resize");
+    if (corner) el.dataset.separator = "active";
+    const frame = frameCoalescer(() => {
+      for (const axis of axes) {
+        if (axis.next === axis.written) continue;
+        axis.written = axis.next;
+        grid.style.setProperty(`--tw-${axis.side}`, `${axis.next}px`);
+      }
+    });
     const move = (ev: globalThis.PointerEvent) => {
       if (!(ev.buttons & 1)) return end();
-      const raw = m.size + sign * ((vertical ? ev.clientX : ev.clientY) - origin);
-      // Dragged past half the minimum: collapse, as IDEA does.
-      next = raw < MIN[anchor] / 2 ? 0 : clamp(raw, m.max);
-      grid.style.setProperty(`--tw-${anchor}`, `${next}px`);
+      let changed = false;
+      for (const axis of axes) {
+        const delta = axis.side === "bottom" ? ev.clientY - clientY : ev.clientX - clientX;
+        const raw = axis.size + axis.sign * delta;
+        // Collapse each side independently past half its minimum.
+        const next = delta === 0 ? axis.size : raw < MIN[axis.side] / 2 ? 0 : axis.clamp(raw);
+        if (next === axis.next) continue;
+        axis.next = next;
+        changed = true;
+      }
+      if (changed) frame.schedule();
     };
     const end = () => {
+      frame.cancel();
       el.removeEventListener("pointermove", move);
       el.removeEventListener("pointerup", end);
       el.removeEventListener("pointercancel", end);
+      el.removeEventListener("lostpointercapture", end);
+      if (corner) delete el.dataset.separator;
       releaseCursor();
-      if (next === 0) visibleIds.forEach(hideToolWindow);
-      else if (next !== m.size) commit(next);
-      else sync();
+      for (const axis of axes) {
+        if (axis.next !== axis.size) commit(axis.side, axis.next);
+      }
+      sync();
     };
     el.addEventListener("pointermove", move);
     el.addEventListener("pointerup", end);
     el.addEventListener("pointercancel", end);
+    el.addEventListener("lostpointercapture", end);
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
     const keys = vertical ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
     const dir = keys.indexOf(e.key);
-    const m = measure();
+    const m = measure(anchor);
     if (dir < 0 || !m) return;
     e.preventDefault();
-    commit(clamp(m.size + sign * (dir ? 1 : -1) * KEY_STEP, m.max));
+    commit(anchor, m.clamp(m.size + m.sign * (dir ? 1 : -1) * KEY_STEP));
+    sync();
   };
 
   return (
-    <div
-      role="separator"
-      aria-orientation={vertical ? "vertical" : "horizontal"}
-      aria-label={`Resize ${anchor} tool window`}
-      tabIndex={0}
-      hidden={!visibleIds.length || !!maximized}
-      className={styles.gap}
-      data-gap={anchor}
-      onPointerDown={onPointerDown}
-      onKeyDown={onKeyDown}
-    />
+    <>
+      <div
+        role="separator"
+        aria-orientation={vertical ? "vertical" : "horizontal"}
+        aria-label={`Resize ${anchor} tool window`}
+        tabIndex={0}
+        hidden={hidden}
+        className={styles.gap}
+        data-gap={anchor}
+        onPointerDown={onPointerDown}
+        onKeyDown={onKeyDown}
+      />
+      {vertical && !hidden && sideVisible(docked, "bottom") && (
+        <div
+          aria-hidden="true"
+          className={styles.corner}
+          data-corner={anchor}
+          onPointerDown={(e) => onPointerDown(e, true)}
+        />
+      )}
+    </>
   );
 }
 
@@ -1384,8 +1421,9 @@ function GapHandle({
 function useToolWindowAppearance() {
   const a = useProject((s) => s.settings?.appearance);
   const distractionFree = useDistractionFree((s) => s.active);
+  const presentation = usePresentationMode((s) => s.active);
   return {
-    bars: a?.showToolWindowBars !== false && !distractionFree,
+    bars: a?.showToolWindowBars !== false && !distractionFree && !presentation,
     names: a?.showToolWindowNames === true,
     widescreen: a?.widescreenToolWindows === true,
   };
@@ -1474,7 +1512,7 @@ export function ToolWindowLayout({ editor }: { editor: ReactNode }) {
   const gap = (anchor: ToolWindowAnchor) => (
     <GapHandle
       anchor={anchor}
-      visibleIds={visibleOn(docked, anchor)}
+      docked={docked}
       maximized={maximized}
       gridRef={gridRef}
       editorRef={editorRef}
@@ -1484,6 +1522,7 @@ export function ToolWindowLayout({ editor }: { editor: ReactNode }) {
   return (
     <div
       ref={frameRef}
+      data-toolwindow-frame=""
       className={clsx(styles.frame, !rightStripe && styles.frameNoRight, !leftStripe && styles.frameNoLeft)}
     >
       {leftStripe && stripe("left")}

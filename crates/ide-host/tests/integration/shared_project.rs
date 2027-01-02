@@ -61,7 +61,7 @@ fn shell(root: &std::path::Path) -> ide_terminal::TerminalOptions {
 }
 
 fn project_root(tmp: &tempfile::TempDir) -> std::path::PathBuf {
-    let root = dunce::canonicalize(tmp.path()).unwrap().join("project");
+    let root = ide_core::canonicalize(tmp.path()).unwrap().join("project");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("a.txt"), "hello\n").unwrap();
     root
@@ -210,7 +210,7 @@ fn each_window_of_a_shared_project_gets_agent_events() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn joining_an_open_project_keeps_its_untitled_buffer_of_the_same_key() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let (root_a, root_b) = (base.join("a"), base.join("b"));
     std::fs::create_dir_all(&root_a).unwrap();
     std::fs::create_dir_all(&root_b).unwrap();
@@ -246,7 +246,7 @@ async fn joining_an_open_project_keeps_its_untitled_buffer_of_the_same_key() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_phone_switching_between_desktop_projects_keeps_their_untitled_buffers() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let (root_a, root_b) = (base.join("a"), base.join("b"));
     std::fs::create_dir_all(&root_a).unwrap();
     std::fs::create_dir_all(&root_b).unwrap();
@@ -273,7 +273,7 @@ async fn a_phone_switching_between_desktop_projects_keeps_their_untitled_buffers
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_light_edit_window_joining_an_open_project_keeps_its_untitled_buffer() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let root_b = base.join("b");
     std::fs::create_dir_all(&root_b).unwrap();
     let (host, _seen) = host(&base.join("app"));
@@ -316,7 +316,7 @@ async fn a_light_edit_window_joining_an_open_project_keeps_its_untitled_buffer()
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_project_open_failure_keeps_the_source_draft() {
     let tmp = tempfile::tempdir().unwrap();
-    let base = dunce::canonicalize(tmp.path()).unwrap();
+    let base = ide_core::canonicalize(tmp.path()).unwrap();
     let source = project_root(&tmp);
     let destination = base.join("destination");
     std::fs::create_dir(&destination).unwrap();

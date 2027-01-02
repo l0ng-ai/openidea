@@ -9,22 +9,69 @@ import {
   type CSSProperties,
 } from "react";
 import { flushSync } from "react-dom";
+import { EditorSelection } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import type { NotebookCell, NotebookCellDoc } from "@/bindings";
 import { focusedCellEditor } from "@/editor/api";
 import { setContext } from "@/platform/context";
 import { tx } from "@/platform/i18n";
 import { useMarkdownPreviewFontSize } from "@/platform/languageSettings";
-import { Button, Dialog, EmptyState, IconButton, Select, selectableText, Spinner, type SelectOption } from "@/ui";
-import type { EditorInput } from "@/workbench/contributions";
+import {
+  Button,
+  copyMenuFor,
+  Dialog,
+  EmptyState,
+  IconButton,
+  Select,
+  selectableText,
+  showContextMenu,
+  Spinner,
+  textFieldMenuFor,
+  type SelectOption,
+} from "@/ui";
+import { setEditorOutline, useEditorTabId, type EditorInput, type EditorOutlineNode } from "@/workbench/contributions";
+import { CELL_CLIPBOARD_MENU, cellClipboardKey, outputContextMenuFor } from "./cellClipboard";
 import { CellEditor } from "./CellEditor";
 import { CellTiming } from "./CellTiming";
 import { debugCell } from "./debugCell";
 import { CONNECT, connectJupyterServer, REMOVE, remoteKernel, removeJupyterServer } from "./jupyterServer";
 import { CellOutputs, MarkdownCell } from "./OutputView";
 import { trackNotebookFocus } from "./runCell";
+import { SPLIT_MERGE_MENU } from "./splitMerge";
 import { notebookSession, type CellReveal, type NotebookSession, type NotebookView } from "./session";
 import styles from "./Notebook.module.css";
+
+export interface OutlineLabelEntry {
+  source: string;
+  cellType: string;
+  /** Non-blank label; null when blank so the index/locale fallback is built fresh each time. */
+  label: string | null;
+}
+
+/** Structure outline of a notebook: one row per cell, named by its first heading or line. */
+export function outlineLabelOf(cell: NotebookCell, index: number, cache: Map<string, OutlineLabelEntry>): string {
+  let entry = cache.get(cell.id);
+  if (!entry || entry.source !== cell.source || entry.cellType !== cell.cellType) {
+    const line = cell.source.match(/^\s*\S.*$/m)?.[0].trim();
+    let label: string | null = null;
+    if (line) {
+      const heading = cell.cellType === "markdown" ? /^#{1,6}\s+(.+)$/.exec(line)?.[1] : undefined;
+      const text = heading ?? line;
+      label = text.length > 80 ? `${text.slice(0, 80)}…` : text;
+    }
+    entry = { source: cell.source, cellType: cell.cellType, label };
+    cache.set(cell.id, entry);
+  }
+  return entry.label ?? `${tx("Cell")} ${index + 1}`;
+}
+
+function notebookOutlineNodes(
+  cells: readonly NotebookCell[],
+  cache: Map<string, OutlineLabelEntry>,
+): EditorOutlineNode[] {
+  return cells.map((cell, index) => ({ id: cell.id, label: outlineLabelOf(cell, index, cache), children: [] }));
+}
 
 export function NotebookEditor({ input }: { input: EditorInput }) {
   if (!input.path) return <EmptyState title="Notebook path is missing" />;
@@ -32,9 +79,12 @@ export function NotebookEditor({ input }: { input: EditorInput }) {
 }
 
 function NotebookDocument({ session }: { session: NotebookSession }) {
+  const tabId = useEditorTabId();
   const state = useSyncExternalStore(session.subscribe, session.getState);
   const root = useRef<HTMLDivElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
+  const publishedOutline = useRef<string | null>(null);
+  const outlineLabels = useRef<Map<string, OutlineLabelEntry>>(new Map());
   const [selected, select] = useState<string | null>(session.selectedCell);
   const [view] = useState<NotebookView>(() => ({}));
   // A notebook shown again keeps the cell selected since its last reveal.
@@ -54,6 +104,9 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
     refold();
   };
   const cells = session.cells();
+  const outlineKey = tabId
+    ? JSON.stringify(cells.map((cell, index) => [cell.id, outlineLabelOf(cell, index, outlineLabels.current)]))
+    : "";
   const active = cells.find((cell) => cell.id === selected) ?? cells.find((cell) => cell.cellType === "code");
   const invoke = useCallback(
     (work: Promise<unknown>) => {
@@ -93,6 +146,21 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
     invoke(session.load());
   }, [session, invoke]);
   useLayoutEffect(() => (root.current ? trackNotebookFocus(root.current, session, view) : undefined), [session, view]);
+  useEffect(() => {
+    if (!tabId || publishedOutline.current === outlineKey) return;
+    publishedOutline.current = outlineKey;
+    setEditorOutline(tabId, {
+      nodes: notebookOutlineNodes(session.cells(), outlineLabels.current),
+      navigate: (id, focus = true) => session.reveal(id, undefined, "start", { target: "cell", view, focus }),
+    });
+  }, [tabId, outlineKey, session, view]);
+  useEffect(() => {
+    if (!tabId) return;
+    return () => {
+      publishedOutline.current = null;
+      setEditorOutline(tabId, null);
+    };
+  }, [tabId]);
   const reveal = state.reveal && (state.reveal.view ?? view) === view ? state.reveal : null;
   useEffect(() => {
     if (!reveal || reveal.seq <= revealedBefore) return;
@@ -103,6 +171,11 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
     virtualizer.scrollToIndex(index, { align: reveal.align ?? "start" });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once per request; the virtualizer is a new object each render
   }, [reveal, session]);
+  const empty = !!state.snapshot && !cells.length;
+  useLayoutEffect(() => {
+    // The last cell went with the keyboard focus: the keys for Paste and Undo still have to work.
+    if (empty && document.activeElement === document.body) root.current?.focus();
+  }, [empty]);
   useLayoutEffect(() => {
     const element = root.current;
     if (!element) return;
@@ -110,11 +183,11 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
       if (event.inputType !== "historyUndo" && event.inputType !== "historyRedo") return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      invoke(event.inputType === "historyUndo" ? session.undo() : session.redo());
+      invoke(event.inputType === "historyUndo" ? session.undo(view) : session.redo(view));
     };
     element.addEventListener("beforeinput", history, true);
     return () => element.removeEventListener("beforeinput", history, true);
-  }, [session, invoke]);
+  }, [session, view, invoke]);
 
   // Markdown cells follow the Markdown preview size, code cells and outputs the editor font, not the UI font.
   const markdownFontSize = useMarkdownPreviewFontSize();
@@ -167,9 +240,12 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
           if (key === "z" || key === "y") {
             event.preventDefault();
             event.stopPropagation();
-            invoke(event.shiftKey || key === "y" ? session.redo() : session.undo());
+            invoke(event.shiftKey || key === "y" ? session.redo(view) : session.undo(view));
           }
         }
+      }}
+      onKeyDown={(event) => {
+        if (empty) cellClipboardKey(event);
       }}
     >
       <div className={styles.toolbar} role="toolbar" aria-label={tx("Notebook toolbar")}>
@@ -254,13 +330,13 @@ function NotebookDocument({ session }: { session: NotebookSession }) {
           icon="undo"
           title="Undo"
           disabled={historyDisabled || (!state.snapshot?.canUndo && !state.pending)}
-          onClick={() => invoke(session.undo())}
+          onClick={() => invoke(session.undo(view))}
         />
         <IconButton
           icon="redo"
           title="Redo"
           disabled={historyDisabled || !state.snapshot?.canRedo}
-          onClick={() => invoke(session.redo())}
+          onClick={() => invoke(session.redo(view))}
         />
         <IconButton icon="save" title="Save" disabled={disabled} onClick={() => invoke(session.save())} />
         <IconButton
@@ -459,6 +535,7 @@ function NotebookCellView({
   const structuralDisabled = frozen || running;
   useLayoutEffect(() => {
     if (reveal?.target !== "cell" || !session.takeReveal(reveal)) return;
+    if (reveal.focus === false) return;
     section.current?.focus({ preventScroll: true });
     // A cell editor removed while it has focus (rendered Markdown) never reports losing it.
     if (!focusedCellEditor()) {
@@ -473,7 +550,32 @@ function NotebookCellView({
       tabIndex={-1}
       onFocusCapture={onSelect}
       onClick={onSelect}
+      onContextMenu={(event) => {
+        const target = event.target as HTMLElement;
+        // A gutter breakpoint opens its own popover; React also nests the cell type's popup here.
+        if (event.defaultPrevented || !event.currentTarget.contains(target)) return;
+        event.preventDefault();
+        onSelect();
+        const editor = target.closest<HTMLElement>(".cm-editor");
+        const view = editor && EditorView.findFromDOM(editor);
+        // Its focus event comes only after the menu has taken the focus.
+        if (view) session.addView(cell.id, view, true);
+        // Outside the selection a right-click moves the caret, as in the editor.
+        const pos = view?.posAtCoords({ x: event.clientX, y: event.clientY }) ?? null;
+        if (view && pos !== null && !view.state.selection.ranges.some((r) => r.from <= pos && pos <= r.to))
+          view.dispatch({ selection: EditorSelection.cursor(pos) });
+        const text = copyMenuFor(target) ?? textFieldMenuFor(target);
+        const output = outputContextMenuFor(target, cell.outputs);
+        showContextMenu(event, [
+          ...(text ? [...text, { kind: "separator" as const }] : []),
+          ...(output ? [...output, { kind: "separator" as const }] : []),
+          ...CELL_CLIPBOARD_MENU,
+          { kind: "separator" },
+          ...SPLIT_MERGE_MENU,
+        ]);
+      }}
       onKeyDown={(event) => {
+        if (cellClipboardKey(event)) return;
         if (event.key !== "Enter" || event.target !== event.currentTarget || frozen) return;
         if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
         event.preventDefault();

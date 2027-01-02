@@ -10,6 +10,17 @@ const fsReadTexts = vi.fn(async (paths: string[]) => {
   await readsHeld;
   return { status: "ok", data };
 });
+const fsReadFileLines = vi.fn(async (_request: number, files: { path: string; lines: number[] }[]) => {
+  reads.push(...files.map((f) => f.path));
+  const data = files.map(({ path, lines }) => {
+    const text = disk.get(path);
+    if (text == null) return null;
+    const split = text.split(/\r\n?|\n/);
+    return lines.map((n) => (n < split.length ? split[n]! : null));
+  });
+  await readsHeld;
+  return { status: "ok", data };
+});
 const fsReadText = vi.fn(async (path: string) => {
   reads.push(path);
   const data = disk.get(path);
@@ -27,7 +38,14 @@ vi.mock("@/platform/ipc", async (orig) => {
   return {
     ...actual,
     isTauri: () => true,
-    commands: { ...actual.commands, fsReadTexts, fsReadText, lspVirtualDocument, lspReferences: vi.fn() },
+    commands: {
+      ...actual.commands,
+      fsReadTexts,
+      fsReadFileLines,
+      fsReadText,
+      lspVirtualDocument,
+      lspReferences: vi.fn(),
+    },
   };
 });
 /** Open editors' text by path. */
@@ -245,5 +263,100 @@ describe("fetchUsages", () => {
     s.finish(refs("/p/A.java", "/p/B.java"));
     const found = await s.done;
     expect(found.groups[0]!.usages[0]!.text).toBe("    used();");
+  });
+
+  it("reads only the usage lines, not whole files", async () => {
+    disk.set("/p/A.java", `class A {\n    used();\n${"    extra();\n".repeat(200)}}`);
+    disk.set("/p/B.java", `class B {\n    used();\n${"    extra();\n".repeat(200)}}`);
+    const s = await search(() => {});
+    s.finish(refs("/p/A.java", "/p/B.java"));
+    const found = await s.done;
+    expect(found.groups.map((g) => g.usages[0]!.text)).toEqual(["    used();", "    used();"]);
+    expect(fsReadTexts).not.toHaveBeenCalled();
+    expect(fsReadText).not.toHaveBeenCalled();
+    expect(fsReadFileLines).toHaveBeenCalled();
+    const queries = fsReadFileLines.mock.calls.flatMap((c) => c[1]);
+    expect(queries.every((q) => q.lines.every((n) => n === 1))).toBe(true);
+  });
+
+  it("loads a new line of a file a partial result already read", async () => {
+    disk.set("/p/A.java", "class A {\n    used();\n    used();\n}");
+    const atLine = (path: string, line: number) => ({
+      path,
+      range: { start: { line, col: 4 }, end: { line, col: 8 } },
+    });
+    const partials: unknown[] = [];
+    const s = await search((found) => partials.push(found));
+    s.channel.onmessage({ locations: [atLine("/p/A.java", 1)], incomplete: null });
+    await vi.waitFor(() => expect(partials).toHaveLength(1));
+    s.finish({ locations: [atLine("/p/A.java", 1), atLine("/p/A.java", 2)], incomplete: null });
+    const found = await s.done;
+    expect(found.groups[0]!.usages.map((u) => u.text)).toEqual(["    used();", "    used();"]);
+    expect(fsReadFileLines.mock.calls.map((c) => c[1])).toEqual([
+      [{ path: "/p/A.java", lines: [1] }],
+      [{ path: "/p/A.java", lines: [2] }],
+    ]);
+  });
+
+  it("shows the editor's text for usages found after a file read from disk was opened", async () => {
+    const atLine = (line: number) => ({ path: "/p/A.java", range: { start: { line, col: 4 }, end: { line, col: 8 } } });
+    const partials: unknown[] = [];
+    const s = await search((found) => partials.push(found));
+    s.channel.onmessage({ locations: [atLine(1)], incomplete: null });
+    await vi.waitFor(() => expect(partials).toHaveLength(1));
+    open.set("/p/A.java", "class A {\n    used(); // one\n    used(); // two\n}");
+    s.finish({ locations: [atLine(1), atLine(2)], incomplete: null });
+    const found = await s.done;
+    expect(found.groups[0]!.usages.map((u) => u.text)).toEqual(["    used(); // one", "    used(); // two"]);
+  });
+
+  it("reads whole files in one batch when the server has no line command", async () => {
+    fsReadFileLines.mockResolvedValueOnce({ status: "error", error: { kind: "unsupported", message: "" } } as never);
+    const s = await search(() => {});
+    s.finish(refs("/p/A.java", "/p/B.java", "/p/C.java"));
+    const found = await s.done;
+    expect(fsReadTexts.mock.calls).toEqual([[["/p/A.java", "/p/B.java", "/p/C.java"]]]);
+    expect(fsReadText).not.toHaveBeenCalled();
+    expect(found.groups.map((g) => g.usages[0]!.text)).toEqual(["    used();", "    used();", "    used();"]);
+  });
+
+  it("reads the final result under the search's request", async () => {
+    referenceResponse.mockResolvedValueOnce(refs("/p/A.java"));
+    await fetchUsages(context, 1);
+    expect(fsReadFileLines.mock.calls.map((c) => c[0])).toEqual([1]);
+  });
+
+  it("gives only the last read the search's request, which a partial read would cancel", async () => {
+    const partials: unknown[] = [];
+    const s = await search((found) => partials.push(found));
+    s.channel.onmessage(refs("/p/A.java"));
+    await vi.waitFor(() => expect(partials).toHaveLength(1));
+    s.finish(refs("/p/A.java", "/p/B.java"));
+    await s.done;
+    const requests = fsReadFileLines.mock.calls.map((c) => c[0]);
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).not.toBe(1);
+    expect(requests[1]).toBe(1);
+  });
+
+  it("finishes the search when a partial result's read is cancelled", async () => {
+    const unhandled: unknown[] = [];
+    const note = (reason: unknown) => void unhandled.push(reason);
+    process.on("unhandledRejection", note);
+    try {
+      fsReadFileLines.mockResolvedValueOnce({ status: "error", error: { kind: "cancelled", message: "" } } as never);
+      const partials: unknown[] = [];
+      const s = await search((found) => partials.push(found));
+      s.channel.onmessage(refs("/p/A.java"));
+      await vi.waitFor(() => expect(fsReadFileLines).toHaveBeenCalled());
+      await new Promise((r) => setTimeout(r, 10));
+      s.finish(refs("/p/A.java"));
+      const found = await s.done;
+      expect(found.groups[0]!.usages[0]!.text).toBe("    used();");
+      expect(partials).toHaveLength(0);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", note);
+    }
   });
 });

@@ -1,9 +1,25 @@
 import { describe, expect, it } from "vitest";
+import { DOTNET_MESSAGE_INDENT, opensDotnetEntry } from "@/platform/logLevels";
 import { AppendedFind, DEFAULT_FIND_OPTIONS, findInCutLines, MAX_MATCHES, type FindOptions } from "@/ui/consoleFind";
-import { ConsoleModel, type ChunkKind, type ConsoleLine } from "./console";
-import { FoldedRows, foldRows } from "./ConsoleView";
+import type { LogLevel } from "@/ui/logColors";
+import { ConsoleModel, MAX_LINE_LENGTH, type ChunkKind, type ConsoleLine } from "./console";
+import { consoleLineLevel, FilteredLines, FoldedRows, foldRows, lineRows } from "./ConsoleView";
 
 const cut = (line: ConsoleLine) => !!line.continues;
+
+/** The one-shot level filter `FilteredLines` must match after any stream of chunks. */
+function levelFilterForTest(levels: ReadonlySet<LogLevel>) {
+  // stdout and stderr interleave, so each stream has its own open entry
+  const streams = new Map<ConsoleLine["kind"], { header: ConsoleLine | null; cut: boolean }>();
+  return (line: ConsoleLine) => {
+    const last = streams.get(line.kind);
+    let header = last && (last.cut || line.text.startsWith(DOTNET_MESSAGE_INDENT)) ? last.header : null;
+    if (!header && line.kind !== "system" && opensDotnetEntry(line.text)) header = line;
+    streams.set(line.kind, { header, cut: cut(line) });
+    const level = consoleLineLevel(header ?? line);
+    return !level || levels.has(level);
+  };
+}
 
 /** Deterministic random numbers (mulberry32), so a failing seed can be replayed. */
 function random(seed: number) {
@@ -103,4 +119,81 @@ describe("console under streamed output", () => {
       }
     }
   }, 30_000);
+});
+
+describe("console level filter under streamed output", () => {
+  const LEVEL_PIECES = [
+    "\tat org.junit.Runner.run",
+    "Error: boom",
+    "info: Shop.Api[0]",
+    "fail: Shop.Api[0]",
+    "warn: Shop.Api[0]",
+    "      indented message",
+    "      ERROR in message",
+    "plain output",
+    "[ERROR] marker",
+    "level=debug key",
+    "ok",
+    "\n",
+    "\n",
+    "\r",
+    "\r\n",
+    "",
+  ];
+  const KINDS_WITH_STDERR: ChunkKind[] = ["stdout", "stdout", "stderr", "system"];
+  const LEVEL_CHOICES: LogLevel[] = ["error", "warn", "info", "debug", "trace"];
+  const SELECTIONS: ReadonlySet<LogLevel>[] = [
+    new Set<LogLevel>(["error"]),
+    new Set<LogLevel>(["warn", "info"]),
+    new Set<LogLevel>(["error", "warn", "info", "debug"]),
+    new Set<LogLevel>(),
+  ];
+
+  it("filters incrementally exactly as over the whole buffer, for every level selection", () => {
+    for (let seed = 1; seed <= 8; seed++) {
+      const rnd = random(seed);
+      const pick = <T>(items: readonly T[]) => items[Math.floor(rnd() * items.length)]!;
+      const model = new ConsoleModel({ maxLines: 80, maxChars: seed % 2 ? 30_000 : null });
+      const filtereds = SELECTIONS.map(() => new FilteredLines());
+      let paused: readonly ConsoleLine[] | null = null;
+      for (let step = 0; step < 200; step++) {
+        let text = "";
+        for (let n = Math.floor(rnd() * 10); n > 0; n--) text += pick(LEVEL_PIECES);
+        // Now and then a line long enough to be cut, so its continuation is a line of its own.
+        if (rnd() < 0.03) text += "x".repeat(MAX_LINE_LENGTH + Math.floor(rnd() * 200));
+        model.append({ kind: pick(KINDS_WITH_STDERR), text }, rnd() < 0.15 ? pick(LEVEL_CHOICES) : undefined);
+        if (rnd() < 0.05) model.clear();
+        // Pause Output: a snapshot the model keeps appending behind.
+        if (!paused && rnd() < 0.05) paused = model.lines.map((line) => ({ ...line }));
+        else if (paused && rnd() < 0.2) paused = null;
+        const source = paused ?? model.lines;
+        const context = `seed ${seed}, step ${step}`;
+        SELECTIONS.forEach((levels, i) => {
+          const got = filtereds[i]!.filter(source, levels);
+          expect(got, `${context}, ${[...levels].join("+")}`).toEqual(source.filter(levelFilterForTest(levels)));
+        });
+        // The same source and selection again keeps the same array, with the same lines.
+        const again = filtereds[0]!.filter(source, SELECTIONS[0]!);
+        expect(again, `${context}, cached`).toBe(filtereds[0]!.filter(source, SELECTIONS[0]!));
+        expect(again, `${context}, cached lines`).toEqual(source.filter(levelFilterForTest(SELECTIONS[0]!)));
+      }
+    }
+  }, 30_000);
+
+  it("maps each visible line to its row and skips fold rows", () => {
+    const lines: ConsoleLine[] = [
+      { id: 1, kind: "stdout", spans: [], text: "Error 1" },
+      { id: 2, kind: "stdout", spans: [], text: "Error 2" },
+      { id: 3, kind: "stdout", spans: [], text: "ok" },
+    ];
+    const rows = foldRows(lines, ["Error"], new Set());
+    expect(rows.map((row) => row.kind)).toEqual(["fold", "line"]);
+    expect([...lineRows(rows)]).toEqual([[2, 1]]);
+    const expanded = foldRows(lines, ["Error"], new Set([1]));
+    expect([...lineRows(expanded)]).toEqual([
+      [0, 0],
+      [1, 1],
+      [2, 2],
+    ]);
+  });
 });

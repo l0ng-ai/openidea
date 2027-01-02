@@ -37,7 +37,7 @@ export function runJvmToken(config: Pick<RunConfig, "id">, root: string): string
 }
 
 /** FNV-1a (32 bits) in base 36. */
-function shortHash(text: string): string {
+export function shortHash(text: string): string {
   let hash = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
   return (hash >>> 0).toString(36);
@@ -95,7 +95,8 @@ export function delegatedGradleConfig(config: RunConfig, module: string, ctx: De
     `-Dopenidea.run.args=${JSON.stringify(parsed.programArgs)}`,
     `-Dopenidea.run.jvmArgs=${JSON.stringify(parsed.vmArgs)}`,
     `-Dopenidea.run.env=${JSON.stringify(config.env ?? {})}`,
-    `-Dopenidea.run.workingDir=${config.cwd ? absolute(ctx.root, config.cwd) : dir}`,
+    // No working directory: the project root, as when OpenIDEA or IDEA runs the class itself.
+    `-Dopenidea.run.workingDir=${absolute(ctx.root, config.cwd ?? "")}`,
     // The JRE the configuration chose (its `java`); none: the project's toolchain.
     ...(config.command && config.command !== "java" ? [`-Dopenidea.run.java=${config.command}`] : []),
     `${DELEGATED_TOKEN}${runJvmToken(config, ctx.root)}`,

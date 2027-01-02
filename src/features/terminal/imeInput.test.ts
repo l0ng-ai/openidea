@@ -171,6 +171,83 @@ describe("ownTerminalInput", () => {
     expect(reached).toEqual(["insertText"]);
   });
 
+  describe("macOS Korean 2-Set, which updates a syllable without composition events", () => {
+    /** What the terminal shows for what was sent: DEL erases one character. */
+    const shown = (sent: string[]) =>
+      [...sent.join("")].reduce((line, c) => (c === "\x7f" ? [...line].slice(0, -1).join("") : line + c), "");
+
+    /** One key: the IME edits the textarea by range before the key's keydown arrives. */
+    function hangulKey(textarea: HTMLTextAreaElement, ...edits: Array<{ insert?: string; replace?: string }>) {
+      for (const { insert, replace } of edits) {
+        if (insert) {
+          textarea.value += insert;
+          input(textarea, { inputType: "insertText", data: insert });
+        } else if (replace) {
+          expect(textarea.value, "the syllable the IME replaces is still there").not.toBe("");
+          textarea.value = textarea.value.slice(0, -1) + replace;
+          input(textarea, { inputType: "insertReplacementText", data: replace });
+        }
+      }
+      keydown(textarea, { key: "ㅇ", keyCode: 229 });
+    }
+
+    it("writes every syllable once", () => {
+      const { textarea, sent, reached } = setup();
+      // 저는: the consonant typed after 저 joins it (전) until the next vowel takes it away.
+      hangulKey(textarea, { insert: "ㅈ" });
+      keyup(textarea, 229);
+      hangulKey(textarea, { replace: "저" });
+      keyup(textarea, 229);
+      hangulKey(textarea, { replace: "전" });
+      keyup(textarea, 229);
+      hangulKey(textarea, { replace: "저" }, { insert: "느" });
+      keyup(textarea, 229);
+      hangulKey(textarea, { replace: "는" });
+      keyup(textarea, 229);
+      expect(shown(sent)).toBe("저는");
+      expect(textarea.value).toBe("저는");
+      // The space commits the syllable again before its own keydown.
+      input(textarea, { inputType: "insertReplacementText", data: "는" });
+      keydown(textarea, { key: " ", keyCode: 32 });
+      expect(shown(sent)).toBe("저는");
+      expect(reached).toEqual(["keydown"]);
+    });
+
+    it("keeps every letter when a key is pressed before the last one is released", () => {
+      const { textarea, sent } = setup();
+      hangulKey(textarea, { insert: "ㅇ" });
+      hangulKey(textarea, { replace: "아" });
+      hangulKey(textarea, { replace: "안" });
+      keyup(textarea, 229);
+      hangulKey(textarea, { insert: "ㄴ" });
+      hangulKey(textarea, { replace: "녀" });
+      hangulKey(textarea, { replace: "녕" });
+      expect(shown(sent)).toBe("안녕");
+    });
+
+    it("takes the first letter while the space before it is still held", () => {
+      const { textarea, sent, reached } = setup();
+      keydown(textarea, { key: " ", keyCode: 32 });
+      keypress(textarea, " ");
+      input(textarea, { inputType: "insertText", data: " " });
+      hangulKey(textarea, { insert: "ㅇ" });
+      hangulKey(textarea, { replace: "이" });
+      hangulKey(textarea, { replace: "입" });
+      expect(shown(sent)).toBe("입");
+      expect(reached).toEqual(["keydown", "keypress", "insertText"]);
+    });
+
+    it("leaves a letter xterm sent from its keypress, and longer replacements, alone", () => {
+      const { textarea, sent } = setup();
+      keydown(textarea, { key: "ㅇ", keyCode: 68 });
+      keypress(textarea, "ㅇ");
+      input(textarea, { inputType: "insertText", data: "ㅇ" });
+      expect(sent).toEqual([]);
+      input(textarea, { inputType: "insertReplacementText", data: "the" });
+      expect(sent).toEqual([]);
+    });
+  });
+
   it("keeps out of real compositions", () => {
     const { textarea, sent, reached } = setup();
     textarea.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
@@ -355,6 +432,53 @@ describe("ownTerminalInput with xterm", () => {
       ["keyup", key, code],
     ]);
     expect(sent.join("")).toBe("ông" + expected);
+  });
+
+  // Text first: `replay` waits between the steps, and xterm reads how far the text goes a task after
+  // `compositionupdate`. A browser fires both in one task.
+  const update = (text: string): Step[] => [
+    ["input", "insertCompositionText", text, text],
+    ["compositionupdate", text],
+  ];
+  const cmd: Step[] = [
+    ["keydown", "Meta", 91, true],
+    ["keyup", "Meta", 91],
+  ];
+  const commit = (text: string): Step[] => [
+    ["input", "insertFromComposition", text, text],
+    ["compositionend", text],
+  ];
+
+  it.each<[string, Step[], string]>([
+    ["Cmd", [...update("你"), ...cmd, ...commit("你")], "你"],
+    ["Cmd twice", [...update("你"), ...cmd, ...update("你好"), ...cmd, ...commit("你好")], "你好"],
+    // Zhuyin: the letters are not final yet.
+    ["Cmd before the letters are converted", [...update("ㄋㄧ"), ...cmd, ...update("你"), ...commit("你")], "你"],
+    ["Cmd after a dead key", [...update("´"), ...cmd, ...commit("é")], "é"],
+    [
+      "Cmd+V, which the input method takes",
+      [...update("你"), ["keydown", "Meta", 91, true], ["keydown", "v", 229, true], ...commit("你")],
+      "你",
+    ],
+    // Dictation: no text was typed, so the spaces stay.
+    ["Cmd during dictation", [...update("git status"), ...cmd, ...commit("git status")], "git status"],
+    [
+      "Cmd+Shift during dictation",
+      [...update("git status"), ["keydown", "Meta", 91, true], ["keydown", "Shift", 16, true], ...commit("git status")],
+      "git status",
+    ],
+  ])("sends the commit once after %s", async (_, steps, expected) => {
+    const sent = await replay([["compositionstart", ""], ...steps]);
+    expect(sent.join("")).toBe(expected);
+  });
+
+  it("hands Cmd to xterm again once the composition has ended", () => {
+    const { textarea, reached } = setup();
+    composition(textarea, "compositionstart", "");
+    keydown(textarea, { key: "Meta", keyCode: 91, isComposing: true });
+    composition(textarea, "compositionend", "你");
+    keydown(textarea, { key: "Meta", keyCode: 91 });
+    expect(reached).toEqual(["compositionstart", "compositionend", "keydown"]);
   });
 
   function composeThenSwitch(before: string, shown: string[]): Step[] {

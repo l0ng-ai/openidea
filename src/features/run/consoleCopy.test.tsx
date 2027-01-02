@@ -60,10 +60,10 @@ describe("Copying run output", () => {
     expect(log.textContent).not.toContain("\u200b");
   });
 
-  it("still renders a row for every line, blank ones included", () => {
+  it("still renders a row for every line, blank ones and the empty one at the end included", () => {
     const { model, log } = setup("first\n\n\nsecond\n");
     expect(model.lines).toHaveLength(4);
-    expect(log.querySelectorAll("[data-index]")).toHaveLength(model.lines.length);
+    expect(log.querySelectorAll("[data-index]")).toHaveLength(model.lines.length + 1);
     expect(log.textContent?.replace(/\n/g, "")).toBe("first" + "second");
   });
 

@@ -79,12 +79,12 @@ impl Plugin for Execution {
                 Ok(None)
             }
             "review" => {
-                let diff = FileDiff {
-                    left: Some("first\nbefore".into()),
-                    right: Some("first\nafter".into()),
-                    ..Default::default()
-                };
-                host::open_review_diff(&diff, "revision-1", "src/review.rs", &review())?;
+                // `<key>` or `<key>:<right side>`; the default is the first revision.
+                let arg = arg.unwrap_or("revision-1");
+                let (key, right) = arg.split_once(':').unwrap_or((arg, "first\nafter"));
+                let diff =
+                    FileDiff { left: Some("first\nbefore".into()), right: Some(right.into()), ..Default::default() };
+                host::open_review_diff(&diff, key, "src/review.rs", &review())?;
                 Ok(None)
             }
             "review-at" => {
@@ -144,7 +144,7 @@ fn review() -> DiffReview {
 }
 
 fn update_review(e: &DiffReviewEvent) -> Result<DiffReview, &'static str> {
-    if e.key != "revision-1" || e.path != "src/review.rs" {
+    if !e.key.starts_with("revision-") || e.path != "src/review.rs" {
         return Err("Unexpected revision");
     }
     let mut review = review();
@@ -201,6 +201,24 @@ impl LaunchConfigurations for Execution {
                 debugger: Some(Debugger::AttachChild {
                     kind: "dotnet".into(),
                     command_contains: Some("Worker.dll".into()),
+                }),
+            },
+            PluginLaunchConfiguration {
+                config: PluginRunConfiguration {
+                    id: "built".into(),
+                    name: "Built native app".into(),
+                    program: "execution-tool".into(),
+                    args: vec!["run".into(), "app".into()],
+                    ..Default::default()
+                },
+                env: Vec::new(),
+                debugger: Some(Debugger::LaunchBuilt {
+                    build: openidea_plugin::DebugBuildCommand {
+                        program: "execution-tool".into(),
+                        args: vec!["build".into(), "app".into()],
+                    },
+                    program: "build/app".into(),
+                    args: vec![],
                 }),
             },
         ]
