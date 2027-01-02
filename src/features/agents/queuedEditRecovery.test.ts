@@ -58,6 +58,25 @@ it("recovers each preserved draft once and never duplicates it across loads", ()
   expect(useAgents.getState().stashes.map((s) => s.id)).toEqual(ids);
 });
 
+it("keeps the draft recovered from an earlier edit of the same task", () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: 1_000 });
+  try {
+    editWithDraft();
+    reload();
+    vi.setSystemTime(2_000);
+    useAgents.setState({
+      queuedEdits: new Map([[ID, { original, stashed: { ...emptyDraft(), text: "Update the changelog" } }]]),
+    });
+    reload();
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(useAgents.getState().stashes.map((s) => s.text)).toEqual([
+    "Update the changelog",
+    "Update our release checklist",
+  ]);
+});
+
 it("recovers the preserved drafts of every task with an interrupted edit", () => {
   const other: AgentQueued = { id: "other", prompt: { text: "Deploy the staging label", files: [], images: [] } };
   useAgents.setState({

@@ -231,6 +231,10 @@ export function scheduleSaveComposerDraft(key: string, draft: ComposerDraft) {
   composerSaveTimer = setTimeout(flushComposerDrafts, COMPOSER_SAVE_DEBOUNCE_MS);
 }
 
+interface SavedQueuedEditDraft extends SavedComposerDraft {
+  savedAtMs: number;
+}
+
 /**
  * Persists the draft preserved by each in-progress queued edit. A page reload or app start
  * moves these into Stashed Prompts (`loadSavedStashes`): the edited text itself stays in the
@@ -238,8 +242,9 @@ export function scheduleSaveComposerDraft(key: string, draft: ComposerDraft) {
  */
 export function saveQueuedEditDrafts(changes: ReadonlyMap<string, ComposerDraft | null>) {
   const key = draftStorageKey(QUEUED_EDITS_KEY);
-  const saved = load<Record<string, SavedComposerDraft> | null>(key, {}, null);
+  const saved = load<Record<string, SavedQueuedEditDraft> | null>(key, {}, null);
   if (!saved || typeof saved !== "object") return;
+  const savedAtMs = Date.now();
   for (const [task, draft] of changes) {
     if (!draft || !canSend(draft) || draft.text.length > MAX_SAVED_DRAFT_CHARS) {
       delete saved[task];
@@ -252,6 +257,7 @@ export function saveQueuedEditDrafts(changes: ReadonlyMap<string, ComposerDraft 
       targetConfig: draft.targetConfig,
       ...(draft.swarm && { swarm: true }),
       removedEditor: draft.removedEditor,
+      savedAtMs,
     };
   }
   save(key, saved);
@@ -266,14 +272,15 @@ function fileRefs(files: unknown): FileRef[] {
 }
 
 function readQueuedEditDrafts(): StashedPrompt[] {
-  const saved = load<Record<string, SavedComposerDraft> | null>(draftStorageKey(QUEUED_EDITS_KEY), {}, null);
+  const saved = load<Record<string, SavedQueuedEditDraft> | null>(draftStorageKey(QUEUED_EDITS_KEY), {}, null);
   if (!saved || typeof saved !== "object") return [];
-  const savedAtMs = Date.now();
   return Object.entries(saved).flatMap(([task, entry]): StashedPrompt[] => {
     if (!entry || typeof entry.text !== "string") return [];
     const draft: ComposerDraft = { text: entry.text, files: fileRefs(entry.files), images: [] };
     if (!canSend(draft) || draft.text.length > MAX_SAVED_DRAFT_CHARS) return [];
-    return [{ id: `queued-edit:${task}`, text: draft.text, files: draft.files, savedAtMs }];
+    const savedAtMs = typeof entry.savedAtMs === "number" ? entry.savedAtMs : Date.now();
+    // Names this edit, not only its task: a later one must not replace a draft recovered before.
+    return [{ id: `queued-edit:${task}:${savedAtMs}`, text: draft.text, files: draft.files, savedAtMs }];
   });
 }
 
