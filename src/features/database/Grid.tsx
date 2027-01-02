@@ -831,7 +831,7 @@ export function Grid(props: GridProps) {
       }
       for (let c = left; c <= right; c++) {
         const d = columns[c]!.default;
-        if (d == null || defaultLiteralOf(d) === null) return false;
+        if (d == null || defaultLiteralOf(d, props.driver) === null) return false;
       }
     }
     return true;
@@ -850,7 +850,7 @@ export function Grid(props: GridProps) {
           continue;
         }
         const d = columns[c]!.default;
-        const literal = d != null ? defaultLiteralOf(d) : null;
+        const literal = d != null ? defaultLiteralOf(d, props.driver) : null;
         if (literal !== null) onEdit(r, c, bools[c] ? toBooleanLiteral(literal, props.driver) : literal);
       }
     }

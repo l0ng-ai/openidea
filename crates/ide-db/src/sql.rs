@@ -178,6 +178,18 @@ const SQLSERVER_TYPE: &str = "c.DATA_TYPE + CASE \
      + CASE WHEN c.COLLATION_NAME <> CONVERT(sysname, DATABASEPROPERTYEX(DB_NAME(), 'Collation')) \
        THEN ' collate ' + c.COLLATION_NAME ELSE '' END";
 
+/// A MySQL column's default as SQL. The catalog has a literal's bare text (`new`) and, marked
+/// `DEFAULT_GENERATED`, an expression without its brackets and with its quotes escaped. MariaDB's catalog
+/// has SQL already. A binary text is `0x6162` there, a bit `b'10'`.
+const MYSQL_DEFAULT: &str = r"CASE
+    WHEN column_default IS NULL OR VERSION() LIKE '%MariaDB%'
+      OR (data_type IN ('datetime', 'timestamp') AND column_default LIKE 'CURRENT\_TIMESTAMP%') THEN column_default
+    WHEN extra LIKE '%DEFAULT\_GENERATED%' THEN CONCAT('(', REPLACE(REPLACE(REPLACE(column_default,
+      '\\\\', CHAR(1 USING utf8mb4)), '\\''', ''''), CHAR(1 USING utf8mb4), '\\'), ')')
+    WHEN data_type IN ('tinyint', 'smallint', 'mediumint', 'int', 'bigint', 'decimal', 'float', 'double', 'year', 'bit')
+      OR (data_type IN ('binary', 'varbinary') AND column_default LIKE '0x%') THEN column_default
+    ELSE CONCAT('''', REPLACE(REPLACE(column_default, '\\', '\\\\'), '''', ''''''), '''') END";
+
 /// One schema's storage figures. PostgreSQL returns total + index bytes; MySQL returns data + index bytes.
 pub(crate) fn table_sizes(driver: DbDriver, schema: &str) -> Option<String> {
     match driver {
@@ -254,10 +266,9 @@ pub fn columns(driver: DbDriver, schema: &str, table: &str) -> String {
              ORDER BY c.ordinal_position"
         ),
         // `extra` is `VIRTUAL GENERATED` or `STORED GENERATED`, on older MariaDB `VIRTUAL` or
-        // `PERSISTENT`. MySQL's `DEFAULT_GENERATED` is a default that is an expression. The expression
-        // comes from the table's definition, see [`mysql_ddl_expression`].
+        // `PERSISTENT`. The expression comes from the table's definition, see [`mysql_ddl_expression`].
         DbDriver::Mysql => format!(
-            "SELECT column_name, column_type, is_nullable, column_default, \
+            "SELECT column_name, column_type, is_nullable, {MYSQL_DEFAULT}, \
              CASE WHEN column_key = 'PRI' THEN 1 ELSE 0 END, column_comment, \
              CASE WHEN extra LIKE '%VIRTUAL%' THEN 'v' WHEN extra LIKE '%STORED%' OR extra LIKE '%PERSISTENT%' \
                THEN 's' WHEN extra LIKE '%auto_increment%' THEN 'd' END \
