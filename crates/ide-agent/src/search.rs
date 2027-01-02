@@ -74,6 +74,17 @@ pub struct AgentHistorySearchResult {
     pub indexing: bool,
 }
 
+/// Ranked messages matching a query inside one task and its subagents.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentTaskSearchResult {
+    pub match_count: u32,
+    /// Best match first, up to the requested limit.
+    pub hits: Vec<AgentSearchHit>,
+    /// Changed messages for this task are still being read: the same search can find more later.
+    pub indexing: bool,
+}
+
 /// The index of one task store.
 pub(crate) struct HistoryIndex {
     store: PathBuf,
@@ -100,6 +111,23 @@ impl HistoryIndex {
         Ok(AgentHistorySearchResult { results, indexing })
     }
 
+    /// The messages of `task_id` and its subagents with every word of `query`, best match first.
+    /// Updates only `task_id` in the index so searching one conversation never waits for the rest
+    /// of the store.
+    pub async fn search_task(&self, task_id: &str, query: &str, limit: u32) -> IdeResult<AgentTaskSearchResult> {
+        if !is_valid_task_id(task_id) || limit == 0 {
+            return Ok(Default::default());
+        }
+        let Some(expression) = match_expression(query) else { return Ok(Default::default()) };
+        let indexing = tokio::time::timeout(REFRESH_WAIT, self.refresh_task(task_id)).await.is_err();
+        let (match_count, hits) = match self.read_task(task_id, &expression, query, limit).await {
+            Ok(found) => found,
+            Err(_) if indexing => (0, Vec::new()),
+            Err(e) => return Err(IdeError::internal(format!("searching conversation {task_id}: {e}"))),
+        };
+        Ok(AgentTaskSearchResult { match_count, hits, indexing })
+    }
+
     /// Indexes the task files changed since the last call, and forgets the deleted ones.
     async fn refresh(&self) {
         let writing = self.writing.clone().lock_owned().await;
@@ -108,6 +136,20 @@ impl HistoryIndex {
             let _writing = writing;
             if let Err(e) = update(&store).await {
                 tracing::warn!("indexing agent conversations: {e}");
+            }
+        });
+        let _ = update.await;
+    }
+
+    /// Indexes only `task_id` if its saved files changed since the last search.
+    async fn refresh_task(&self, task_id: &str) {
+        let writing = self.writing.clone().lock_owned().await;
+        let store = self.store.clone();
+        let task_id = task_id.to_owned();
+        let update = tokio::spawn(async move {
+            let _writing = writing;
+            if let Err(e) = update_task(&store, &task_id).await {
+                tracing::warn!("indexing agent conversation {task_id}: {e}");
             }
         });
         let _ = update.await;
@@ -182,6 +224,59 @@ impl HistoryIndex {
             results.last_mut().expect("just pushed").top_hits.push(hit);
         }
         Ok(results)
+    }
+
+    async fn read_task(
+        &self,
+        task_id: &str,
+        expression: &str,
+        query: &str,
+        limit: u32,
+    ) -> sqlx::Result<(u32, Vec<AgentSearchHit>)> {
+        let path = self.store.join(FILE);
+        if limit == 0 || !path.exists() {
+            return Ok((0, Vec::new()));
+        }
+        let mut db = SqliteConnection::connect_with(&options(&path).create_if_missing(false).read_only(true)).await?;
+        let rows = sqlx::query(
+            "WITH matches AS MATERIALIZED (
+                 SELECT rowid AS id, bm25(message_text) AS score FROM message_text WHERE message_text MATCH ?1
+             ), filtered AS (
+                 SELECT m.id, m.subagent, m.entry, m.kind, m.text, x.score,
+                        COUNT(*) OVER () AS found
+                 FROM matches x JOIN messages m ON m.id = x.id
+                 WHERE m.task = ?2
+             )
+             SELECT found, subagent, entry, kind, text
+             FROM filtered
+             ORDER BY score, id
+             LIMIT ?3",
+        )
+        .bind(expression)
+        .bind(task_id)
+        .bind(limit)
+        .fetch_all(&mut db)
+        .await?;
+        let _ = db.close().await;
+
+        let words = highlight_words(query);
+        let mut match_count = 0;
+        let mut hits = Vec::with_capacity(rows.len());
+        for row in rows {
+            if match_count == 0 {
+                match_count = row.try_get(0)?;
+            }
+            let subagent: String = row.try_get(1)?;
+            let (snippet, highlights) = snippet(row.try_get(4)?, &words);
+            hits.push(AgentSearchHit {
+                subagent_id: (!subagent.is_empty()).then_some(subagent),
+                entry_index: row.try_get(2)?,
+                kind: if row.try_get::<bool, _>(3)? { AgentSearchHitKind::User } else { AgentSearchHitKind::Agent },
+                snippet,
+                highlights,
+            });
+        }
+        Ok((match_count, hits))
     }
 }
 
@@ -287,6 +382,43 @@ async fn update(store: &Path) -> sqlx::Result<()> {
     db.close().await
 }
 
+async fn update_task(store: &Path, task_id: &str) -> sqlx::Result<()> {
+    if !is_valid_task_id(task_id) {
+        return Ok(());
+    }
+    let path = store.join(FILE);
+    let file = {
+        let store = store.to_owned();
+        let task_id = task_id.to_owned();
+        blocking(move || task_file_for(&store, &task_id)).await?
+    };
+    if file.is_none() && !path.exists() {
+        return Ok(());
+    }
+    let mut db = open(&path).await?;
+    let known: Option<String> =
+        sqlx::query_scalar("SELECT stamp FROM tasks WHERE id = ?1").bind(task_id).fetch_optional(&mut db).await?;
+    match file {
+        Some(file) if known.as_deref() == Some(file.stamp.as_str()) => {}
+        Some(file) => {
+            let task = file.path.clone();
+            let messages = blocking(move || {
+                read_messages(&task).unwrap_or_else(|e| {
+                    tracing::warn!("indexing agent task {}: {e}", task.display());
+                    Vec::new()
+                })
+            })
+            .await?;
+            replace_task(&mut db, &file.id, Some(&file.stamp), messages).await?;
+        }
+        None if known.is_some() => {
+            replace_task(&mut db, task_id, None, Vec::new()).await?;
+        }
+        None => {}
+    }
+    db.close().await
+}
+
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> sqlx::Result<T> {
     tokio::task::spawn_blocking(f).await.map_err(|e| sqlx::Error::Io(std::io::Error::other(e)))
 }
@@ -348,14 +480,41 @@ struct TaskFile {
     stamp: String,
 }
 
+fn is_valid_task_id(task_id: &str) -> bool {
+    !task_id.is_empty()
+        && task_id != "."
+        && task_id != ".."
+        && !task_id.contains(['/', '\\', '\0'])
+        && Path::new(task_id).file_name().and_then(|s| s.to_str()) == Some(task_id)
+}
+
+fn file_stamp(path: &Path) -> Option<(SystemTime, String)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let changed = meta.modified().unwrap_or(UNIX_EPOCH);
+    let ns = changed.duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    Some((changed, format!("{ns}:{}", meta.len())))
+}
+
+fn task_file_stamp(path: &Path) -> Option<(SystemTime, String)> {
+    let (changed, task) = file_stamp(path)?;
+    let subagents = file_stamp(&path.with_extension("subagents")).map(|(_, s)| s).unwrap_or_default();
+    Some((changed, format!("{task}/{subagents}")))
+}
+
+fn task_file_for(store: &Path, task_id: &str) -> Option<TaskFile> {
+    if !is_valid_task_id(task_id) {
+        return None;
+    }
+    let path = store.join(format!("{task_id}.json"));
+    if path.file_stem()?.to_str()? != task_id {
+        return None;
+    }
+    let (_, stamp) = task_file_stamp(&path)?;
+    Some(TaskFile { id: task_id.to_owned(), path, stamp })
+}
+
 /// The store's task files, the last changed first.
 fn task_files(store: &Path) -> Vec<TaskFile> {
-    let stamp = |path: &Path| {
-        let meta = std::fs::metadata(path).ok()?;
-        let changed = meta.modified().unwrap_or(UNIX_EPOCH);
-        let ns = changed.duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
-        Some((changed, format!("{ns}:{}", meta.len())))
-    };
     let mut files: Vec<(SystemTime, TaskFile)> = std::fs::read_dir(store)
         .into_iter()
         .flatten()
@@ -366,9 +525,8 @@ fn task_files(store: &Path) -> Vec<TaskFile> {
                 return None;
             }
             let id = path.file_stem()?.to_str()?.to_owned();
-            let (changed, task) = stamp(&path)?;
-            let subagents = stamp(&path.with_extension("subagents")).map(|(_, s)| s).unwrap_or_default();
-            Some((changed, TaskFile { id, path, stamp: format!("{task}/{subagents}") }))
+            let (changed, stamp) = task_file_stamp(&path)?;
+            Some((changed, TaskFile { id, path, stamp }))
         })
         .collect();
     files.sort_by_key(|(changed, _)| std::cmp::Reverse(*changed));
@@ -781,6 +939,80 @@ mod tests {
         assert_eq!(lit(&hit), ["Backoff", "backoff", "超时"]);
         assert_eq!(super::snippet("short".into(), &words), ("short".into(), Vec::new()));
         assert_eq!(super::snippet("The subagent verified the backoff".into(), &words).0, "…verified the backoff");
+    }
+
+    #[tokio::test]
+    async fn search_task_scopes_to_one_task_and_its_subagents_without_indexing_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let task_a = json!({
+            "task": {"id": "a"},
+            "entries": [
+                user("cache utility per hour"),
+                agent("cache utility sizing curve in cache.rs"),
+                agent("unrelated note"),
+                agent("cache utility regression tests"),
+            ],
+            "subagents": [],
+        });
+        std::fs::write(dir.path().join("a.json"), task_a.to_string()).unwrap();
+        let sidecar_a = json!({
+            "subagents": [{
+                "id": "sub-explore",
+                "parent": null,
+                "entries": [agent("found cache utility helper in worker/evict.rs")]
+            }],
+            "cards": []
+        });
+        std::fs::write(dir.path().join("a.subagents"), sidecar_a.to_string()).unwrap();
+        save(dir.path(), "b", &[agent("cache utility in another task")]);
+
+        let index = index(dir.path());
+        let found = loop {
+            let res = index.search_task("a", "cache utility", 2).await.unwrap();
+            if !res.indexing {
+                break res;
+            }
+        };
+        assert_eq!(found.match_count, 4);
+        assert_eq!(found.hits.len(), 2);
+
+        let all = index.search_task("a", "cache utility", 20).await.unwrap();
+        assert_eq!(all.match_count, 4);
+        assert_eq!(all.hits.len(), 4);
+        let places: Vec<_> = all.hits.iter().map(|h| (h.subagent_id.as_deref(), h.entry_index, h.kind)).collect();
+        assert!(places.contains(&(None, 0, AgentSearchHitKind::User)), "{places:?}");
+        assert!(places.contains(&(None, 1, AgentSearchHitKind::Agent)), "{places:?}");
+        assert!(places.contains(&(None, 3, AgentSearchHitKind::Agent)), "{places:?}");
+        assert!(places.contains(&(Some("sub-explore"), 0, AgentSearchHitKind::Agent)), "{places:?}");
+
+        // Only task `a` was indexed; task `b` was left unread.
+        let mut db = SqliteConnection::connect_with(&options(&dir.path().join(FILE))).await.unwrap();
+        let indexed_tasks: Vec<String> = sqlx::query_scalar("SELECT id FROM tasks").fetch_all(&mut db).await.unwrap();
+        db.close().await.unwrap();
+        assert_eq!(indexed_tasks, ["a"]);
+
+        // Invalid or traversal task IDs safely return empty.
+        assert_eq!(index.search_task("../a", "cache utility", 20).await.unwrap().match_count, 0);
+        assert_eq!(index.search_task("", "cache utility", 20).await.unwrap().match_count, 0);
+
+        // Updating task `a`'s subagent sidecar refreshes on the next single-task search.
+        let sidecar_a2 = json!({
+            "subagents": [{
+                "id": "sub-explore",
+                "parent": null,
+                "entries": [agent("found cache utility helper and timeout backoff")]
+            }],
+            "cards": []
+        });
+        std::fs::write(dir.path().join("a.subagents"), sidecar_a2.to_string()).unwrap();
+        let updated = loop {
+            let res = index.search_task("a", "timeout backoff", 20).await.unwrap();
+            if !res.indexing {
+                break res;
+            }
+        };
+        assert_eq!(updated.match_count, 1);
+        assert_eq!(updated.hits[0].subagent_id.as_deref(), Some("sub-explore"));
     }
 
     /// `OPENIDEA_SEARCH_STORE=<store> cargo test -p ide-agent --lib search::tests::measure -- --ignored --nocapture`

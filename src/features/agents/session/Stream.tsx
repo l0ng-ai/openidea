@@ -1,4 +1,4 @@
-import type { AgentEntry, AgentImage, AgentTask, ConversationWidth } from "@/bindings";
+import type { AgentEntry, AgentImage, AgentSearchHit, AgentTask, ConversationWidth } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { useFormFactor } from "@/platform/formFactor";
 import { canRevealInFileManager, revealInFileManager, revealInFileManagerLabel } from "@/platform/fileManager";
@@ -345,6 +345,8 @@ interface StreamProps {
   traceEntry?: number;
   searchJump?: { entryIndex: number; seq: number } | null;
   initialFindQuery?: string;
+  subagentTitles?: ReadonlyMap<string, string>;
+  onJumpSearchHit?: (hit: AgentSearchHit, query: string) => void;
   finding: boolean;
   /** Bumped by Find in Conversation: focus the find field again. */
   findFocus: number;
@@ -445,6 +447,8 @@ export function Stream({
   traceEntry,
   searchJump,
   initialFindQuery,
+  subagentTitles,
+  onJumpSearchHit,
   finding: findOpen,
   findFocus,
   turnsRequest,
@@ -1403,7 +1407,15 @@ export function Stream({
       <KeepFoldHeader.Provider value={keepFoldHeader}>
         <div className={styles.streamArea}>
           {findOpen && (
-            <FindBar streamRef={ref} focus={findFocus} initialQuery={initialFindQuery} onClose={onCloseFind} />
+            <FindBar
+              streamRef={ref}
+              focus={findFocus}
+              initialQuery={initialFindQuery}
+              taskId={task.id}
+              subagentTitles={subagentTitles}
+              onJumpHit={onJumpSearchHit}
+              onClose={onCloseFind}
+            />
           )}
           <div
             ref={ref}

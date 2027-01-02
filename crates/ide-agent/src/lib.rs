@@ -64,6 +64,7 @@ pub use observability::*;
 pub use provider::{LoginLaunch, gh_authenticated_accounts, gh_login_launch};
 pub use search::{
     AgentHistorySearchResult, AgentSearchHighlight, AgentSearchHit, AgentSearchHitKind, AgentSearchTaskResult,
+    AgentTaskSearchResult,
 };
 pub use skill_installer::{
     InstallRemoteSkillRequest, RemoteSkillBrowseResult, RemoteSkillCandidate, RemoteSkillFile, RemoteSkillPreview,
@@ -6507,6 +6508,11 @@ impl AgentManager {
     /// Searches what the user and the agents wrote in the store's saved conversations.
     pub async fn search_history(&self, query: &str, limit: u32) -> IdeResult<AgentHistorySearchResult> {
         self.shared.search.search(query, limit).await
+    }
+
+    /// Searches what the user and the agents wrote in one saved task and its subagents.
+    pub async fn search_task(&self, task: &str, query: &str, limit: u32) -> IdeResult<AgentTaskSearchResult> {
+        self.shared.search.search_task(task, query, limit).await
     }
 
     /// Drops what the store keeps for `id` and tells the views: the record, its turn directory and

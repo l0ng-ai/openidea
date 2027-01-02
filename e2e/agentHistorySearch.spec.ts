@@ -107,6 +107,47 @@ for (const theme of ["light", "dark"] as const) {
             },
           ],
         });
+        h.agent_search_task = ({ query }) => {
+          const text = String(query).toLowerCase();
+          if (text.includes("subagent upper")) {
+            return {
+              indexing: false,
+              matchCount: 1,
+              hits: [
+                {
+                  subagentId: "sub-audit",
+                  entryIndex: 1,
+                  kind: "agent",
+                  snippet: "Subagent verified retry_backoff_ms upper bound.",
+                  highlights: [
+                    { start: 0, end: 8 },
+                    { start: 35, end: 40 },
+                  ],
+                },
+              ],
+            };
+          }
+          return {
+            indexing: false,
+            matchCount: 2,
+            hits: [
+              {
+                subagentId: null,
+                entryIndex: 1,
+                kind: "agent",
+                snippet: "Increased retry_backoff_ms to 500ms for transient pool resets.",
+                highlights: [{ start: 16, end: 23 }],
+              },
+              {
+                subagentId: "sub-audit",
+                entryIndex: 1,
+                kind: "agent",
+                snippet: "Subagent verified retry_backoff_ms upper bound.",
+                highlights: [{ start: 24, end: 31 }],
+              },
+            ],
+          };
+        };
 
         const storePath = "/src/features/agents/store.ts";
         const contributionsPath = "/src/workbench/contributions.ts";
@@ -155,6 +196,27 @@ for (const theme of ["light", "dark"] as const) {
     // Opening Find in Conversation inside the jumped session pre-seeds the plain query.
     await editor.getByText("Subagent verified retry_backoff_ms upper bound.").click();
     await page.keyboard.press("Meta+f");
-    await expect(editor.getByRole("textbox", { name: "Find in Conversation" })).toHaveValue("backoff");
+    const findInput = editor.getByRole("textbox", { name: "Find in Conversation" });
+    await expect(findInput).toHaveValue("backoff");
+
+    // Toggle the ranked FTS5 panel for this session + subagents and jump back to the main message.
+    const rankedToggle = editor.getByTestId("find-ranked-toggle");
+    await expect(rankedToggle).toHaveText("2");
+    await expect(editor.getByTestId("find-ranked-panel")).toBeHidden();
+    await rankedToggle.click();
+
+    const rankedPanel = editor.getByTestId("find-ranked-panel");
+    await expect(rankedPanel).toBeVisible();
+    await expect(rankedPanel.getByText("Pool auditor")).toBeVisible();
+    await rankedPanel.getByRole("option").first().click();
+    await expect(editor.getByText("Increased retry_backoff_ms to 500ms for transient pool resets.")).toBeVisible();
+
+    // Scattered keywords with 0 exact on-screen matches auto-open the ranked panel; Esc closes it first.
+    await findInput.fill("subagent upper");
+    await expect(rankedPanel).toBeVisible();
+    await expect(rankedPanel).toContainText("No exact matches on screen");
+    await findInput.press("Escape");
+    await expect(rankedPanel).toBeHidden();
+    await expect(findInput).toBeVisible();
   });
 }
