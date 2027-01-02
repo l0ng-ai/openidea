@@ -271,7 +271,7 @@ mod tests {
     use tempfile::tempdir;
     use tokio::time::{sleep, timeout};
 
-    /// Starting two nested PowerShells took over 5 s on a busy Windows runner.
+    /// Starting PowerShell took over 5 s on a busy Windows runner.
     const TREE_TIMEOUT: Duration = Duration::from_secs(60);
 
     #[test]
@@ -499,15 +499,17 @@ mod tests {
     #[cfg(windows)]
     fn powershell_script(cwd: &Path, script: &str) -> RunSpec {
         // Single quotes protect PowerShell variables in both possible outer shells.
-        spec(cwd, &format!("powershell.exe -NoProfile -Command '{script}'"))
+        let command = format!("powershell.exe -NoProfile -Command '{script}'");
+        RunSpec { timeout: TREE_TIMEOUT, ..spec(cwd, &command) }
     }
 
     #[cfg(windows)]
     #[tokio::test]
     async fn windows_first_line_and_exit_status() {
         let dir = tempdir().unwrap();
-        assert_eq!(execute(spec(dir.path(), "echo first; echo second")).await, Outcome::Line("first".into()));
-        assert_eq!(execute(spec(dir.path(), "echo ignored; exit 17")).await, Outcome::Failed(Category::ExitCode(17)));
+        let script = |command| RunSpec { timeout: TREE_TIMEOUT, ..spec(dir.path(), command) };
+        assert_eq!(execute(script("echo first; echo second")).await, Outcome::Line("first".into()));
+        assert_eq!(execute(script("echo ignored; exit 17")).await, Outcome::Failed(Category::ExitCode(17)));
     }
 
     #[cfg(windows)]

@@ -58,8 +58,12 @@ interface Picked {
 /** Context key: the focused editor shows parameter info with more than one signature. */
 export const SIGNATURE_OVERLOADS = "parameterInfoOverloads";
 
-const mapPicked = (picked: Picked | undefined, changes: ChangeDesc): Picked | undefined =>
-  picked && { ...picked, open: changes.mapPos(picked.open, 1), outer: mapPicked(picked.outer, changes) };
+const mapPicked = (picked: Picked | undefined, changes: ChangeDesc): Picked | undefined => {
+  if (!picked) return picked;
+  const open = changes.mapPos(picked.open, 1);
+  const outer = mapPicked(picked.outer, changes);
+  return open === picked.open && outer === picked.outer ? picked : { ...picked, open, outer };
+};
 
 const setSignature = StateEffect.define<SigState | null>();
 
@@ -67,8 +71,11 @@ const signatureField = StateField.define<SigState | null>({
   create: () => null,
   update(value, tr) {
     for (const e of tr.effects) if (e.is(setSignature)) return e.value;
-    if (value && tr.docChanged)
-      return { ...value, pos: tr.changes.mapPos(value.pos), picked: mapPicked(value.picked, tr.changes) };
+    if (value && tr.docChanged) {
+      const pos = tr.changes.mapPos(value.pos);
+      const picked = mapPicked(value.picked, tr.changes);
+      if (pos !== value.pos || picked !== value.picked) return { ...value, pos, picked };
+    }
     return value;
   },
   provide: (f) => showTooltip.from(f, (s) => (s ? signatureTooltip(s) : null)),

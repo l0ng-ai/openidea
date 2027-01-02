@@ -125,7 +125,7 @@ pub const PROJECT_VIEW_PANES: &str = "projectViewPanes";
 pub const CUSTOM_EDITORS: &str = "customEditors";
 pub const EDITOR_PANELS: &str = "editorPanels";
 pub const OVERLAYS: &str = "overlays";
-/// A web page that skins the status bar's background task progress indicator (API 1.23).
+/// A web page that skins background task progress indicators (API 1.23; `task-list` and `modal-dialog` in API 1.28).
 pub const PROGRESS_BAR: &str = "progressBar";
 pub const CARET_EFFECTS: &str = "caretEffects";
 pub const DIALOGS: &str = "dialogs";
@@ -1785,10 +1785,12 @@ pub(super) fn caret_effect(pkg: &Package, decl: toml::Value) -> Result<UiDecl, S
     Ok(out)
 }
 
-#[derive(Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum ProgressBarSurface {
     StatusBar,
+    TaskList,
+    ModalDialog,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -1798,7 +1800,7 @@ struct ProgressBarDecl {
     web: String,
     width: u32,
     height: u32,
-    // The only placement is the status bar, even when this field is omitted.
+    // Defaults to `["status-bar"]` when omitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     surfaces: Option<Vec<ProgressBarSurface>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1808,14 +1810,29 @@ struct ProgressBarDecl {
 const PROGRESS_BAR_WIDTH: std::ops::RangeInclusive<u32> = 40..=400;
 const PROGRESS_BAR_HEIGHT: std::ops::RangeInclusive<u32> = 4..=32;
 
-/// `[[contributes.progressBar]]` (API 1.23): a web page for status-bar task progress.
+/// `[[contributes.progressBar]]` (API 1.23): a web page for background task progress
+/// (`"status-bar"` by default; `"task-list"` and `"modal-dialog"` added in API 1.28).
 pub(super) fn progress_bar(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
     let d: ProgressBarDecl = decode(PROGRESS_BAR, decl)?;
     pkg.manifest.needs_api(&format!("contributes.{PROGRESS_BAR}"), 23)?;
     validate_item_id(&d.id, "progress bar id")?;
     let what = format!("progress bar {:?}", d.id);
-    if d.surfaces.as_ref().is_some_and(|surfaces| surfaces.len() != 1) {
-        return Err(format!("{what}: `surfaces` must be [\"status-bar\"]"));
+    if let Some(surfaces) = &d.surfaces {
+        if surfaces.is_empty() {
+            return Err(format!("{what}: `surfaces` must not be empty"));
+        }
+        let mut seen = BTreeSet::new();
+        for &surface in surfaces {
+            if !seen.insert(surface) {
+                return Err(format!("{what}: duplicate surface in `surfaces`"));
+            }
+        }
+        if surfaces.contains(&ProgressBarSurface::TaskList) {
+            pkg.manifest.needs_api(&format!("{what}: `task-list` surface"), 28)?;
+        }
+        if surfaces.contains(&ProgressBarSurface::ModalDialog) {
+            pkg.manifest.needs_api(&format!("{what}: `modal-dialog` surface"), 28)?;
+        }
     }
     unique_web_id(pkg, PROGRESS_BAR, &d.id, &what)?;
     for (name, value, range) in [("width", d.width, PROGRESS_BAR_WIDTH), ("height", d.height, PROGRESS_BAR_HEIGHT)] {
@@ -3764,9 +3781,30 @@ web = "web/view.html"
         let with_surfaces = |list: &str| source.replace("height = 20", &format!("height = 20\nsurfaces = {list}"));
         let explicit_status_bar = with_surfaces(r#"["status-bar"]"#);
         assert_eq!(check(&explicit_status_bar).unwrap().json["surfaces"], serde_json::json!(["status-bar"]));
+        let api_28 = |s: String| s.replace("^1.23", "^1.28");
+        assert_eq!(
+            check(&api_28(with_surfaces(r#"["task-list"]"#))).unwrap().json["surfaces"],
+            serde_json::json!(["task-list"])
+        );
+        assert_eq!(
+            check(&api_28(with_surfaces(r#"["status-bar", "task-list"]"#))).unwrap().json["surfaces"],
+            serde_json::json!(["status-bar", "task-list"])
+        );
+        assert_eq!(
+            check(&api_28(with_surfaces(r#"["modal-dialog"]"#))).unwrap().json["surfaces"],
+            serde_json::json!(["modal-dialog"])
+        );
+        assert_eq!(
+            check(&api_28(with_surfaces(r#"["status-bar", "task-list", "modal-dialog"]"#))).unwrap().json["surfaces"],
+            serde_json::json!(["status-bar", "task-list", "modal-dialog"])
+        );
         for (bad, error) in [
-            (with_surfaces("[]"), "`surfaces` must be"),
-            (with_surfaces(r#"["status-bar", "status-bar"]"#), "`surfaces` must be"),
+            (with_surfaces("[]"), "`surfaces` must not be empty"),
+            (with_surfaces(r#"["status-bar", "status-bar"]"#), "duplicate surface"),
+            (api_28(with_surfaces(r#"["task-list", "task-list"]"#)), "duplicate surface"),
+            (api_28(with_surfaces(r#"["modal-dialog", "modal-dialog"]"#)), "duplicate surface"),
+            (with_surfaces(r#"["task-list"]"#).replace("^1.23", "^1.27"), "1.28"),
+            (with_surfaces(r#"["modal-dialog"]"#).replace("^1.23", "^1.27"), "1.28"),
             (with_surfaces(r#"["project-opening"]"#), "project-opening"),
             (with_surfaces(r#"["status-bar", "settings-loading"]"#), "settings-loading"),
             (with_surfaces(r#"["status-bar", "modal"]"#), "unknown variant `modal`"),

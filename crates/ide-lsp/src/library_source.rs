@@ -71,10 +71,14 @@ pub(crate) fn read_entry(jar: &Path, entry: &str, encoding: Option<&str>) -> Opt
 
 /// The library source for a class entry: its `.kt` / `.java` file in the
 /// artifact's sources jar, as `(uri, text)`.
-pub(crate) fn class_source(uri: &str, encoding: Option<&str>) -> Option<(String, LoadedText)> {
+pub(crate) fn class_source(
+    uri: &str,
+    encoding: Option<&str>,
+    repository: Option<&crate::MavenRepositoryFn>,
+) -> Option<(String, LoadedText)> {
     let jar = parse(uri)?;
     let class = jar.entry.strip_suffix(".class")?;
-    for sources in sources_jars(&jar.jar) {
+    for sources in sources_jars(&jar.jar, repository) {
         if let Some((entry, text)) = source_entry(&sources, class, encoding) {
             return Some((jar.uri_of(&sources, &entry), text));
         }
@@ -105,9 +109,37 @@ pub(crate) fn source_in_archive(uri: &str, sources: &Path, encoding: Option<&str
 
 /// Sources jars of the artifact `jar`: `<name>-sources.jar` next to it (Maven
 /// repository), or in a sibling hash folder (Gradle `files-2.1/<g>/<a>/<v>/<hash>/`).
-fn sources_jars(jar: &Path) -> Vec<PathBuf> {
+fn sources_jars(jar: &Path, repository: Option<&crate::MavenRepositoryFn>) -> Vec<PathBuf> {
     let Some(stem) = jar.file_stem().and_then(|s| s.to_str()) else { return vec![] };
-    artifact_files(jar, &format!("{stem}-sources.jar"))
+    let name = format!("{stem}-sources.jar");
+    let mut sources = artifact_files(jar, &name);
+    if let Some(repo) = repository
+        && let Some(path) = maven_sources(jar, &name, repo)
+        && path.is_file()
+    {
+        sources.push(path);
+    }
+    sources
+}
+
+/// Only infer coordinates for a plain Gradle artifact, not a classifier or a renamed jar.
+fn maven_sources(jar: &Path, name: &str, repository: &crate::MavenRepositoryFn) -> Option<PathBuf> {
+    let version = jar.parent()?.parent()?;
+    let artifact = version.parent()?;
+    let group = artifact.parent()?;
+    let v = version.file_name()?.to_str()?;
+    let a = artifact.file_name()?.to_str()?;
+    if group.parent()?.file_name()? != "files-2.1" || jar.file_name()?.to_str()? != format!("{a}-{v}.jar") {
+        return None;
+    }
+    let mut path = repository()?;
+    for part in group.file_name()?.to_str()?.split('.') {
+        if part.is_empty() || part.contains([':', '\\']) {
+            return None;
+        }
+        path.push(part);
+    }
+    Some(path.join(a).join(v).join(name))
 }
 
 /// The archives whose classes `sources` holds the sources of: the JDK of a `src.zip`, as JDT names
@@ -406,6 +438,26 @@ mod tests {
     const EXTENSIONS: &str = "package org.springframework.boot\n\nimport kotlin.reflect.KClass\n\n/**\n * Top-level function acting as a Kotlin shortcut allowing to write\n * `runApplication<Foo>(arg1, arg2)` instead of `SpringApplication.run(Foo::class.java, arg1, arg2)`.\n */\ninline fun <reified T : Any> runApplication(vararg args: String): ConfigurableApplicationContext =\n\t\tSpringApplication.run(T::class.java, *args)\n";
 
     #[test]
+    fn gradle_classes_prefer_cached_sources_then_the_local_maven_repository() {
+        let tmp = tempfile::tempdir().unwrap();
+        let repo = tmp.path().join("custom");
+        let version = tmp.path().join("files-2.1/com.example/demo/1-SNAPSHOT");
+        let binary = version.join("hash/demo-1-SNAPSHOT.jar");
+        let uri = JarEntry { prefix: "jar:file://".into(), jar: binary.clone(), entry: String::new() }
+            .uri_of(&binary, "demo/Thing.class");
+        let local = repo.clone();
+        let repository = move || Some(local.clone());
+        let lookup = || class_source(&uri, None, Some(&repository)).map(|(_, loaded)| loaded.text);
+        let name = "demo-1-SNAPSHOT-sources.jar";
+        jar(&repo.join("other/demo/1-SNAPSHOT").join(name), &[("demo/Thing.kt", "class Thing")]);
+        assert!(lookup().is_none());
+        jar(&repo.join("com/example/demo/1-SNAPSHOT").join(name), &[("demo/Thing.kt", "class Thing")]);
+        assert_eq!(lookup().unwrap(), "class Thing");
+        jar(&version.join("sibling").join(name), &[("demo/Thing.kt", "class Thing {}")]);
+        assert_eq!(lookup().unwrap(), "class Thing {}");
+    }
+
+    #[test]
     fn parses_both_jar_uri_forms() {
         for uri in [
             "jar:///home/me/.m2/repository/b/spring-boot-3.5.16.jar!/org/springframework/boot/SpringApplicationExtensionsKt.class",
@@ -483,7 +535,7 @@ mod tests {
                 ("Root.class", "Root.java"),
             ] {
                 let (source_uri, text) =
-                    class_source(&uri(class), None).unwrap_or_else(|| panic!("{class} in {binary:?}"));
+                    class_source(&uri(class), None, None).unwrap_or_else(|| panic!("{class} in {binary:?}"));
                 let dir = class.rsplit_once('/').map_or(String::new(), |(p, _)| format!("{p}/"));
                 assert!(source_uri.ends_with(&format!("-sources.jar!/{dir}{file}")), "{source_uri}");
                 assert_eq!(
@@ -491,13 +543,19 @@ mod tests {
                     Some(text.text.clone())
                 );
             }
-            assert!(class_source(&uri("org/springframework/boot/Missing.class"), None).is_none());
-            assert!(class_source(&uri("org/springframework/boot/NotMe.class"), None).is_none(), "only in a comment");
+            assert!(class_source(&uri("org/springframework/boot/Missing.class"), None, None).is_none());
+            assert!(
+                class_source(&uri("org/springframework/boot/NotMe.class"), None, None).is_none(),
+                "only in a comment"
+            );
         }
         // No sources jar: nothing to show from here.
         let lone = tmp.path().join("lone/x-1.jar");
         jar(&lone, &[]);
-        assert!(class_source(&format!("jar://{}!/X.class", lone.to_string_lossy().replace('\\', "/")), None).is_none());
+        assert!(
+            class_source(&format!("jar://{}!/X.class", lone.to_string_lossy().replace('\\', "/")), None, None)
+                .is_none()
+        );
     }
 
     /// The reported case: a library source file saved as GBK bytes, not UTF-8.
@@ -565,7 +623,7 @@ mod tests {
         for (class, text) in
             [("example/encoding/EncodingSample.class", GBK_SAMPLE), ("example/encoding/SampleUtils.class", facade)]
         {
-            let (source_uri, loaded) = class_source(&uri(class), None).unwrap_or_else(|| panic!("{class}"));
+            let (source_uri, loaded) = class_source(&uri(class), None, None).unwrap_or_else(|| panic!("{class}"));
             assert!(
                 source_uri.ends_with("-sources.jar!/example/encoding/EncodingSample.java")
                     || source_uri.ends_with("-sources.jar!/example/encoding/Renamed.kt")
@@ -578,7 +636,7 @@ mod tests {
             assert_eq!((attached.text.as_str(), attached.encoding.as_str()), (GBK_SAMPLE, "gbk"));
         }
         // Reload with an explicit encoding re-reads the same source.
-        let (_, reloaded) = class_source(&uri("example/encoding/EncodingSample.class"), Some("gbk")).unwrap();
+        let (_, reloaded) = class_source(&uri("example/encoding/EncodingSample.class"), Some("gbk"), None).unwrap();
         assert_eq!((reloaded.text.as_str(), reloaded.encoding.as_str()), (GBK_SAMPLE, "gbk"));
     }
 

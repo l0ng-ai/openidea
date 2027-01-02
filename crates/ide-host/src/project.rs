@@ -413,6 +413,15 @@ impl Host {
             let settings = settings.clone();
             lsp.set_locale_hook(Box::new(move || settings.effective().appearance.locale));
         }
+        if !loose {
+            let settings = settings.clone();
+            let root = root.to_path_buf();
+            lsp.set_maven_repository_hook(Box::new(move || {
+                ide_build::moved_maven_local(&root)
+                    .or_else(|| ide_sdk::apply::maven_local_repository(&root, &settings.effective()))
+                    .or_else(ide_sdk::apply::default_maven_repository)
+            }));
+        }
         {
             let settings = settings.clone();
             lsp.set_requests_blocked_hook(Box::new(move || {

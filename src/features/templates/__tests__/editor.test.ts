@@ -12,6 +12,10 @@ vi.mock("@/editor/refactor/introduce", async (original) => ({
   hoistRefusal: vi.fn(async () => null),
 }));
 vi.mock("../emmet/abbreviationPrompt", () => ({ promptAbbreviation: vi.fn() }));
+vi.mock("../editorContext", async (original) => {
+  const actual = await original<typeof import("../editorContext")>();
+  return { ...actual, inCommentOrString: vi.fn(actual.inCommentOrString) };
+});
 import { indentUnit } from "@codemirror/language";
 import { EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { EditorView, keymap, runScopeHandlers } from "@codemirror/view";
@@ -46,6 +50,7 @@ import { templateFunctions } from "../editorContext";
 import { expandTemplate } from "../live/model";
 import { snippetTemplates } from "../live/snippets";
 import { templateDoc } from "../target";
+import { inCommentOrString } from "../editorContext";
 import { promptAbbreviation } from "../emmet/abbreviationPrompt";
 import { loadEmmet } from "../emmet/model";
 import { updateEmmetSettings } from "../emmet/store";
@@ -194,6 +199,17 @@ it("reports Python statement and expression contexts through template language d
     removeTemplate(statementId);
     removeTemplate(expressionId);
   }
+});
+
+it("checks the caret's comment/string context once per Python templatesAt call", async () => {
+  const spy = vi.mocked(inCommentOrString);
+  const v = await editor("python", "x = abbr");
+  const pos = v.state.doc.length;
+  spy.mockClear();
+  const abbreviations = templatesAt(v.state, pos).map((t) => t.abbrev);
+  expect(abbreviations).toContain("def");
+  expect(spy).toHaveBeenCalledTimes(1);
+  expect(spy).toHaveBeenCalledWith(v.state, pos);
 });
 
 describe("Tab expansion", () => {

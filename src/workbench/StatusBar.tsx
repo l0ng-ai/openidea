@@ -1,10 +1,25 @@
 import { create } from "zustand";
-import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
 import clsx from "clsx";
 import { useProject } from "@/platform/project";
 import { BarButton, IconButton, Popup, ProgressBar, showContextMenu, T, tooltipAttrs } from "@/ui";
-import { ProgressSlot, useContributions, useStatusInfo, type StatusItemContribution } from "./contributions";
+import {
+  ProgressSlot,
+  TASK_LIST_SKIN_LIMIT,
+  useContributions,
+  useStatusInfo,
+  type StatusItemContribution,
+} from "./contributions";
 import { ErrorBoundary } from "./ErrorBoundary";
 import {
   isStatusItemVisible,
@@ -373,10 +388,29 @@ export function TaskStatus() {
   );
 }
 
+function TaskRowProgressSlot({ task, fallback }: { task: BackgroundTask; fallback: ReactNode }) {
+  const id = task.id;
+  const source = useMemo(
+    () => ({
+      get() {
+        const current = useTasks.getState().tasks.find((x) => x.id === id);
+        return current ? taskProgressSnapshot(current) : null;
+      },
+      subscribe: (listener: () => void) =>
+        useTasks.subscribe((s, prev) => {
+          if (s.tasks !== prev.tasks) listener();
+        }),
+    }),
+    [id],
+  );
+  return <ProgressSlot surface="task-list" snapshot={taskProgressSnapshot(task)} source={source} fallback={fallback} />;
+}
+
 export function BackgroundTasksHost() {
   const open = useTaskPopup((s) => s.open);
   const size = useTaskPopup((s) => s.size);
   const tasks = useTasks((s) => s.tasks);
+  const openingProject = useProject((s) => s.openingPath !== null);
   // The last task ending (or cancelled from here) closes the popup: its status bar anchor goes away.
   const hadTasks = useRef(tasks.length > 0);
   useLayoutEffect(() => {
@@ -416,8 +450,9 @@ export function BackgroundTasksHost() {
           tabIndex={-1}
           data-autofocus=""
         >
-          {tasks.map((t) => {
+          {tasks.map((t, index) => {
             const progress = t.done ? 1 : t.fraction;
+            const bar = <ProgressBar value={progress ?? (t.scan?.paused ? 0 : null)} aria-label={t.title} />;
             return (
               <li key={t.id} className={styles.taskRow}>
                 <div className={styles.taskRowTitle}>
@@ -425,7 +460,11 @@ export function BackgroundTasksHost() {
                 </div>
                 {t.message && <div className={styles.taskMessage}>{t.message}</div>}
                 <div className={styles.taskRowProgress}>
-                  <ProgressBar value={progress ?? (t.scan?.paused ? 0 : null)} aria-label={t.title} />
+                  {openingProject || index >= TASK_LIST_SKIN_LIMIT ? (
+                    bar
+                  ) : (
+                    <TaskRowProgressSlot task={t} fallback={bar} />
+                  )}
                   {progress != null && <span className={styles.taskPct}>{Math.round(progress * 100)}%</span>}
                   <div className={styles.taskRowAction}>
                     <TaskControl task={t} />

@@ -161,12 +161,24 @@ describe("SessionPanel test result views", () => {
     const append = vi.spyOn(ConsoleModel.prototype, "append");
     onTestFinished(() => append.mockRestore());
 
-    // A console flush carrying no test event bumps only the session version.
+    // A console flush carrying no test event bumps only the session version, and the tree's row model
+    // (built by walking the visible rows with getKey) survives it.
+    const leaf = rt.tests!.get(total.join("\u0000"))!;
+    const leafId = leaf.id;
+    let rowModelWalks = 0;
+    Object.defineProperty(leaf, "id", {
+      configurable: true,
+      get: () => {
+        rowModelWalks++;
+        return leafId;
+      },
+    });
     rt.console.append({ kind: "stdout", text: "noise\n" });
     act(() => setPendingInput(started.id, "typed"));
     expect(append).toHaveBeenCalledTimes(1);
     expect(counts).not.toHaveBeenCalled();
     expect(duration).not.toHaveBeenCalled();
+    expect(rowModelWalks).toBe(0);
     const afterFlush = append.mock.calls.length;
 
     // A real test result change bumps the results version and refreshes the views.
@@ -174,6 +186,7 @@ describe("SessionPanel test result views", () => {
     act(() => setPendingInput(started.id, "typed again"));
     expect(counts).toHaveBeenCalled();
     expect(duration).toHaveBeenCalled();
+    expect(rowModelWalks).toBeGreaterThan(0);
     expect(screen.getByText("2 failing")).toBeTruthy();
     expect(screen.getByText("checkout")).toBeTruthy();
     // The selected test's console model is kept when another test's result changes.
