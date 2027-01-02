@@ -699,7 +699,7 @@ export function nodeMenu(
     {
       label: "Jump to Source",
       icon: "edit-source",
-      shortcut: "F4",
+      shortcut: shortcutLabel("view.jumpToSource", "F4"),
       disabled: jumpTargetsFor(nodes).length === 0,
       run: () => void jumpToChangeSources(nodes),
     },

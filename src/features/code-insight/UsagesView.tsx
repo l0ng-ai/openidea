@@ -399,7 +399,7 @@ export function UsagesView() {
                         id: "jumpToSource",
                         label: "Jump to Source",
                         icon: "edit-source",
-                        shortcut: "F4",
+                        shortcut: shortcutLabel("view.jumpToSource", "F4"),
                         run: () => openUsage(jumpTo, true),
                       },
                       { kind: "separator" as const },
