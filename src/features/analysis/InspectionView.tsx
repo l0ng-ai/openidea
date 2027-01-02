@@ -423,7 +423,12 @@ export function InspectionView() {
                 showContextMenu(e, [
                   ...(n.kind === "problem"
                     ? [
-                        { id: "jump", label: "Jump to Source", shortcut: "F4", run: () => void open(n.p) },
+                        {
+                          id: "jump",
+                          label: "Jump to Source",
+                          shortcut: shortcutLabel("view.jumpToSource", "F4"),
+                          run: () => void open(n.p),
+                        },
                         {
                           id: "fixes",
                           label: "Show Quick Fixes",

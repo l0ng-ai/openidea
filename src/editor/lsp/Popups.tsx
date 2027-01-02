@@ -33,6 +33,7 @@ import {
   selectableText,
   T,
 } from "@/ui";
+import { isJumpToSourceKey, shortcutLabel } from "@/platform/keymap";
 import { basename, relativeDir, relativePath, useProject } from "@/platform/project";
 import {
   closePopup,
@@ -851,13 +852,15 @@ function DefinitionPopup({ popup }: { popup: Extract<LspPopup, { kind: "definiti
   const select = (index: number) =>
     updatePopup("definition", { index: (index + popup.targets.length) % popup.targets.length });
   const onKeyDown = (e: KeyboardEvent) => {
+    if (isJumpToSourceKey(e)) {
+      e.preventDefault();
+      open();
+      return;
+    }
     if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
     if (many && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
       e.preventDefault();
       select(popup.index + (e.key === "ArrowLeft" ? -1 : 1));
-    } else if (e.key === "F4") {
-      e.preventDefault();
-      open();
     }
   };
   return (
@@ -917,7 +920,13 @@ function DefinitionPopup({ popup }: { popup: Extract<LspPopup, { kind: "definiti
                 />
               </>
             )}
-            <IconButton icon="edit" size="small" title="Edit Source" shortcut="F4" onClick={open} />
+            <IconButton
+              icon="edit"
+              size="small"
+              title="Edit Source"
+              shortcut={shortcutLabel("view.jumpToSource", "F4")}
+              onClick={open}
+            />
           </div>
         </div>
         <div

@@ -24,7 +24,7 @@ import { dialogListChecks, useChangelists } from "./changelists";
 import { protectedAmendBranches } from "./amendTargets";
 import { inclusionChecks, stagedRepositories, stagedRepositoryScope, stagingAreaOn, statusForCommit } from "./staging";
 import { sameCommitDraft, setAmend, useCommit } from "./commitStore";
-import { currentHunkText, hunkKeys, lineStarts } from "./hunks";
+import { currentHunkText, hunkKeys, hunkReverted, lineStarts, resolveHunkExclusions } from "./hunks";
 import { baseName, rootOf, stripSlash } from "./model";
 import { saveAll } from "./ops";
 import { currentRepo, refreshNow, useVcs, vcsKindOf, type VcsState } from "./store";
@@ -265,8 +265,8 @@ export function currentPlan(press?: CommitPress): PlannedCommit {
 
 /**
  * The included blocks of files committed partially, as hunk ranges against HEAD of the
- * text on disk (saved just before). A file whose blocks are all included again (e.g. it
- * was edited since) is committed whole.
+ * text on disk (saved just before). Exclusions of blocks changed back since are dropped; any other
+ * that matches no block stops the commit.
  */
 export async function partialCommitFiles(
   paths: readonly string[],
@@ -282,9 +282,15 @@ export async function partialCommitFiles(
     const hunks = await commands.vcsDiffHunks(head ?? "", text);
     const keys = hunkKeys(text, hunks);
     const starts = lineStarts(text);
-    const excluded = excludedHunks.get(path) ?? excludedHunks.get(`${path}/`);
-    const linesByHunk = excludedHunkLines.get(path) ?? excludedHunkLines.get(`${path}/`);
-    if (linesByHunk && [...linesByHunk.keys()].some((key) => !keys.includes(key))) throw staleDiff();
+    const { excluded, lines: linesByHunk } = resolveHunkExclusions(
+      keys,
+      excludedHunks.get(path) ?? excludedHunks.get(`${path}/`),
+      excludedHunkLines.get(path) ?? excludedHunkLines.get(`${path}/`),
+    );
+    const known = new Set(keys);
+    const unmatched = [...(excluded ?? []), ...(linesByHunk?.keys() ?? [])].filter((key) => !known.has(key));
+    const headText = unmatched.length ? (head ?? "").replace(/\r\n?/g, "\n") : "";
+    if (!unmatched.every((key) => hunkReverted(key, headText, hunks))) throw staleDiff();
     const lineHunks: PartialCommitHunk[] = [];
     const chosen = hunks.flatMap((h, i) => {
       const key = keys[i]!;

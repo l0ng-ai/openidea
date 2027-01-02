@@ -9858,6 +9858,8 @@
   "Read-only: the result is aggregated (DISTINCT, GROUP BY or an aggregate function).": "只读：结果已聚合（DISTINCT、GROUP BY 或聚合函数）。",
   "Read-only: the result is not a plain select from a single table.": "只读：结果不是对单个表的普通 SELECT 查询。",
   "Read-only: the table has no primary key to identify rows.": "只读：该表没有可用于标识行的主键。",
+  "Read-only: this console changed its schema or created a temporary table. To edit, write the table name with its schema.": "只读：此控制台切换过架构或创建过临时表。要编辑结果，请在查询中写出表所在的架构。",
+  "Read-only: USE or a temporary table in this console may have changed which table the query reads.": "只读：此控制台中的 USE 或临时表可能改变了查询实际读取的表。",
   "Read-only: the table schema could not be identified in the result database.": "只读：无法确定结果所在数据库中的表架构。",
   "Reading .NET projects": "正在读取 .NET 项目",
   "Reading Unity project…": "正在读取 Unity 项目…",
