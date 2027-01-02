@@ -158,6 +158,38 @@ fn auto_mode(base: &str) -> Option<&'static str> {
     }
 }
 
+/// A provider's native auto mode delegates approval decisions and is not the Ask policy.
+pub(crate) fn native_auto_approvals(base: &str, config: &[AgentConfigOption]) -> bool {
+    auto_mode(base).is_some_and(|auto| {
+        config.iter().any(|o| o.category.as_deref() == Some("mode") && o.current.as_deref() == Some(auto))
+    })
+}
+
+/// Keep explicit Ask distinct from the provider's native Auto even when its default/current
+/// option is Auto. Codex's Workspace access ("auto") still asks the user.
+pub(crate) fn apply_ask_mode(base: &str, config: &mut [AgentConfigOption]) {
+    ask_for_approvals(config);
+    let Some(auto) = auto_mode(base) else { return };
+    for option in
+        config.iter_mut().filter(|o| o.category.as_deref() == Some("mode") && o.current.as_deref() == Some(auto))
+    {
+        let asks = |v: &&AgentConfigValue| v.value != auto && !is_bypass_mode(&v.value);
+        let value = option
+            .default_value
+            .as_deref()
+            .and_then(|def| option.values.iter().filter(asks).find(|v| v.value == def))
+            .or_else(|| {
+                ["default", "ask"]
+                    .iter()
+                    .find_map(|preferred| option.values.iter().filter(asks).find(|v| v.value == *preferred))
+            })
+            .or_else(|| option.values.iter().find(asks));
+        if let Some(value) = value {
+            option.current = Some(value.value.clone());
+        }
+    }
+}
+
 fn offers(option: &AgentConfigOption, value: &str) -> bool {
     option.values.iter().any(|v| v.value == value)
 }
@@ -1179,6 +1211,24 @@ mod tests {
         assert_eq!(asks_without_auto_mode("claude", &haiku[0], "plan"), None);
         assert_eq!(asks_without_auto_mode("claude", &mode("default", &claude)[0], "auto"), None);
         assert_eq!(asks_without_auto_mode("other", &haiku[0], "auto"), None);
+    }
+
+    #[test]
+    fn explicit_ask_does_not_inherit_native_auto_modes() {
+        for (base, current, values, expected) in [
+            ("claude", "auto", &["default", "auto", "bypassPermissions"][..], "default"),
+            ("claude-acp", "bypassPermissions", &["auto", "default", "bypassPermissions"][..], "default"),
+            ("codex", "auto-review", &["read-only", "ask", "auto", "auto-review", "full-access"][..], "ask"),
+            ("codex-acp", "auto", &["read-only", "ask", "auto", "auto-review", "full-access"][..], "auto"),
+            ("other", "auto", &["default", "auto", "bypassPermissions"][..], "auto"),
+        ] {
+            let mut c = options_of(&json!({"modes": {
+                "currentModeId": current, "availableModes": values.iter().map(|v| json!({"id":v})).collect::<Vec<_>>()
+            }}));
+            apply_ask_mode(base, &mut c);
+            assert_eq!(c[0].current.as_deref(), Some(expected), "{base} {current}");
+            assert!(!native_auto_approvals(base, &c));
+        }
     }
 
     #[test]

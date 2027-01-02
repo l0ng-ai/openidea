@@ -1088,12 +1088,14 @@ const AUTO_MODES: Readonly<Record<string, string>> = {
 };
 
 /** Moves approval-bearing options away from bypass when `agents.newTaskApprovals` is `"ask"`. */
-export function askApprovalDefaults(config: readonly AgentConfigOption[]): Record<string, string> {
+export function askApprovalDefaults(config: readonly AgentConfigOption[], base?: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const o of config) {
     if (o.category !== "mode" && o.category !== "permissions" && o.category !== "approval") continue;
-    if (o.current !== null && !isBypassOptionValue(o.category, o.current)) continue;
-    const asking = o.values.filter((v) => !isBypassOptionValue(o.category, v.value));
+    const nativeAuto = o.category === "mode" && base !== undefined ? AUTO_MODES[base] : undefined;
+    const unattended = (v: string) => isBypassOptionValue(o.category, v) || v === nativeAuto;
+    if (o.current !== null && !unattended(o.current)) continue;
+    const asking = o.values.filter((v) => !unattended(v.value));
     const agentDefault = o.defaultValue && asking.find((v) => v.value === o.defaultValue);
     const picked =
       agentDefault ?? asking.find((v) => v.value === "default") ?? asking.find((v) => v.value === "ask") ?? asking[0];
@@ -1114,11 +1116,11 @@ function autoApprovalDefaults(config: readonly AgentConfigOption[], base: string
 /** Effective approval overrides of agent `base` from `agents.newTaskApprovals`, by option id. */
 export function approvalDefaults(
   config: readonly AgentConfigOption[],
-  newTaskApprovals: NewTaskApprovals = "bypass",
+  newTaskApprovals: NewTaskApprovals = "ask",
   base?: string,
 ): Record<string, string> {
   if (newTaskApprovals === "auto") return autoApprovalDefaults(config, base);
-  return newTaskApprovals === "ask" ? askApprovalDefaults(config) : bypassDefaults(config);
+  return newTaskApprovals === "ask" ? askApprovalDefaults(config, base) : bypassDefaults(config);
 }
 
 /** Shift+Tab: the mode after the current one. */

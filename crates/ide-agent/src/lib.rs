@@ -1111,7 +1111,7 @@ impl Shared {
         match hook.map(|approvals| approvals()).unwrap_or_default() {
             NewTaskApprovals::Bypass => config::apply_bypass_approvals(&mut config),
             NewTaskApprovals::Auto => config::apply_auto_mode(&self.base_id(provider), &mut config),
-            NewTaskApprovals::Ask => config::ask_for_approvals(&mut config),
+            NewTaskApprovals::Ask => config::apply_ask_mode(&self.base_id(provider), &mut config),
         }
         config
     }
@@ -3729,13 +3729,7 @@ impl AgentManager {
         let mut wanted = req.config;
         let mut config = self.shared.session_config(&spec.id, &wanted);
         if let Some(meta) = &automation_meta {
-            let interactive = self
-                .shared
-                .new_task_approvals
-                .read()
-                .as_ref()
-                .map(|h| h())
-                .unwrap_or(ide_core::settings::NewTaskApprovals::Bypass);
+            let interactive = self.shared.new_task_approvals.read().as_ref().map(|h| h()).unwrap_or_default();
             let mode = Some(meta.permissions.unwrap_or_default());
             config::clamp_automation_permissions(spec.base_id(), mode, interactive, &mut config, &mut wanted);
         }
@@ -9781,13 +9775,7 @@ impl Task {
         mode: Option<automation::AutomationPermissionMode>,
         extra_choices: &[AgentConfigChoice],
     ) -> IdeResult<()> {
-        let interactive = self
-            .shared
-            .new_task_approvals
-            .read()
-            .as_ref()
-            .map(|h| h())
-            .unwrap_or(ide_core::settings::NewTaskApprovals::Bypass);
+        let interactive = self.shared.new_task_approvals.read().as_ref().map(|h| h()).unwrap_or_default();
         let base = {
             let provider = self.state.lock().task.provider.clone();
             self.shared.base_id(&provider)
@@ -12158,6 +12146,19 @@ impl Task {
         let cwd = verified_cwd.as_path();
         let launch_cwd = cwd.to_path_buf();
         let base_id = spec.base_id().to_owned();
+        // A new task may start before a provider catalog exists. Do not apply new-task defaults
+        // to a resumed, imported, handed-off, or previously used task.
+        let first_owner_session = saved.is_none() && open_for == OpenFor::Message && {
+            let s = self.state.lock();
+            !s.task.imported
+                && s.task.previous_agents.is_empty()
+                && s.pending_native_fork.is_none()
+                && !s.history.unreadable
+                && turn_starts(&s.history.conversation.main.entries).len() <= 1
+                && !s.history.conversation.main.entries.iter().any(|e| {
+                    matches!(e, AgentEntry::User { done_ms: Some(_), .. } | AgentEntry::User { recovery: Some(_), .. })
+                })
+        };
         // An agent on another machine is found on that machine's `PATH`, as configured.
         let remote = self.state.lock().task.remote.as_deref().cloned();
         let catalog_spec = (remote.is_none() && spec.driver == provider::Driver::Copilot).then(|| spec.clone());
@@ -12589,13 +12590,9 @@ impl Task {
             (options, wanted, ceiling_active, effective_perm_mode, is_judge)
         };
         config::add_client_options(&spec, &mut options);
-        let interactive = self
-            .shared
-            .new_task_approvals
-            .read()
-            .as_ref()
-            .map(|h| h())
-            .unwrap_or(ide_core::settings::NewTaskApprovals::Bypass);
+        let interactive = self.shared.new_task_approvals.read().as_ref().map(|h| h()).unwrap_or_default();
+        let mut initial_approval_choices = Vec::new();
+        let mut initial_approval_changes = HashSet::new();
         if is_judge {
             let mut scratch = options.clone();
             config::apply_judge_read_only(&base_id, &mut scratch, &mut wanted);
@@ -12604,6 +12601,19 @@ impl Task {
             // reflects what the CLI reported and the `wanted` loop below sends any needed downgrade!
             let mut scratch = options.clone();
             config::clamp_automation_permissions(&base_id, effective_perm_mode, interactive, &mut scratch, &mut wanted);
+        } else if first_owner_session && known && !optimizing {
+            // The live provider, not an empty/stale cached catalog, is authoritative. Explicit
+            // per-task choices always win; apply the user default only to unspecified approvals.
+            let defaults = self.shared.config_for_new_task(options.clone(), provider_id);
+            for o in defaults.iter().filter(|o| config::is_approval_option(o)) {
+                if let Some(value) = &o.current
+                    && !wanted.iter().any(|choice| choice.id == o.id)
+                {
+                    let choice = AgentConfigChoice { id: o.id.clone(), value: value.clone() };
+                    initial_approval_choices.push(choice.clone());
+                    wanted.push(choice);
+                }
+            }
         }
         // Changing model can replace the effort / context-tier choices; validate those only afterwards.
         wanted.sort_by_key(|c| {
@@ -12687,6 +12697,11 @@ impl Task {
             let choice = asking.as_ref().unwrap_or(choice);
             if config::is_client_approval(&o.id) {
                 if o.values.iter().any(|v| v.value == choice.value) {
+                    if o.current.as_deref() != Some(choice.value.as_str())
+                        && initial_approval_choices.iter().any(|c| c.id == choice.id)
+                    {
+                        initial_approval_changes.insert(choice.id.clone());
+                    }
                     options.iter_mut().find(|o| o.id == choice.id).unwrap().current = Some(choice.value.clone());
                 }
                 continue;
@@ -12702,7 +12717,12 @@ impl Task {
             {
                 continue;
             }
-            let required_ceiling_opt = ceiling_active && config::is_approval_option(&o);
+            let required_ceiling_opt = (ceiling_active && config::is_approval_option(&o))
+                || (interactive != ide_core::settings::NewTaskApprovals::Bypass
+                    && initial_approval_choices.iter().any(|c| c.id == choice.id));
+            if initial_approval_choices.iter().any(|c| c.id == choice.id) {
+                initial_approval_changes.insert(choice.id.clone());
+            }
             self.config_sent.lock().insert((choice.id.clone(), choice.value.clone()));
             let (method, mut params) = config::set_request(&o, &choice.value);
             params["sessionId"] = json!(session_id);
@@ -12779,6 +12799,28 @@ impl Task {
         if ceiling_active {
             config::verify_automation_ceiling(&base_id, effective_perm_mode, interactive, &options)
                 .map_err(SessionOpenError::no_fallback)?;
+        } else if first_owner_session
+            && !is_judge
+            && !optimizing
+            && interactive != ide_core::settings::NewTaskApprovals::Bypass
+        {
+            let unspecified = options
+                .iter()
+                .filter(|o| {
+                    config::is_approval_option(o)
+                        && (!wanted.iter().any(|c| c.id == o.id)
+                            || initial_approval_choices.iter().any(|c| c.id == o.id))
+                })
+                .cloned()
+                .collect::<Vec<_>>();
+            if config::bypass_approvals(&unspecified)
+                || interactive == ide_core::settings::NewTaskApprovals::Ask
+                    && config::native_auto_approvals(&base_id, &unspecified)
+            {
+                return Err(SessionOpenError::no_fallback(
+                    "The agent did not apply the default approval policy; choose a supported mode before starting.",
+                ));
+            }
         }
         if self.shared.shut_down_since(epoch) {
             return Err(SessionOpenError::no_fallback("The agent manager shut down."));
@@ -12855,6 +12897,16 @@ impl Task {
                 self.adopting_replay.store(false, Ordering::Release);
             }
             let remembered = options.clone();
+            // Record only defaults we actually changed and the provider accepted. Later resumes
+            // retain those downgrades without re-sending an unchanged provider default.
+            for choice in initial_approval_choices {
+                if initial_approval_changes.contains(&choice.id)
+                    && !s.wanted.iter().any(|c| c.id == choice.id)
+                    && options.iter().any(|o| o.id == choice.id && o.current.as_deref() == Some(&choice.value))
+                {
+                    s.wanted.push(choice);
+                }
+            }
             s.task.model = model_of(&options).or(s.task.model.take());
             s.task.config = options;
             s.pending_model = None;

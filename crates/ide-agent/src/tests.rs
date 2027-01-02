@@ -142,6 +142,7 @@ struct FakeAgent {
     model_config_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     /// The one model `session/set_config_option` refuses.
     refused_model: Option<&'static str>,
+    refuse_approval_mode: bool,
     /// Advertises steering as OMP does (`_meta.steering` at the top of `initialize`)
     /// instead of `_meta.openidea.steer`.
     session_steering: bool,
@@ -702,6 +703,9 @@ impl Handler for FakeAgent {
                     if let Some(gate) = gate {
                         gate.recv().unwrap();
                     }
+                }
+                if self.refuse_approval_mode && (params["configId"] == "mode" || method == "session/set_mode") {
+                    return Err((codes::INVALID_PARAMS, "approval mode refused".into()));
                 }
                 if params["configId"] == "model" && params["value"].as_str() == self.refused_model {
                     return Err((codes::INVALID_PARAMS, "model not found on this relay".into()));
@@ -4985,7 +4989,13 @@ async fn editor_context_of_a_file_outside_the_task_projects_is_not_sent() {
 #[tokio::test(flavor = "multi_thread")]
 async fn scheduled_turns_omit_editor_context() {
     let tmp = tempfile::tempdir().unwrap();
-    let agent = Arc::new(FakeAgent::default());
+    let agent = Arc::new(FakeAgent {
+        extra_options: Mutex::new(vec![json!({
+            "id": "mode", "category": "mode", "type": "select", "currentValue": "default",
+            "options": [{"value":"default","name":"Default"},{"value":"plan","name":"Plan"},{"value":"bypassPermissions","name":"Bypass"}]
+        })]),
+        ..Default::default()
+    });
     let mgr = manager(tmp.path(), agent.clone());
     let task = mgr
         .create(NewAgentTask { prompt: text("again"), provider: "claude".into(), ..Default::default() })
@@ -9215,7 +9225,9 @@ async fn cursor_approval_switch_resolves_pending_and_survives_restart() {
     mgr.prompt(&task.id, text("Fix again"), false).await.unwrap();
     wait_for(&mgr, &task.id, AgentStatus::Ready).await;
     assert!(!agent.calls.lock().iter().any(|c| c.contains("bypass")));
-    assert!(config::bypass_approvals(&mgr.shared.known_config("cursor")));
+    // The resumed task retains explicit Bypass; a new task's defaults are Ask.
+    assert!(config::bypass_approvals(&mgr.task_snapshot(&task.id).unwrap().config));
+    assert!(!config::bypass_approvals(&mgr.shared.known_config("cursor")));
     mgr.set_config(&task.id, config::CURSOR_APPROVAL, "ask".into()).await.unwrap();
     mgr.prompt(&task.id, text("Fix once more"), false).await.unwrap();
     wait_for(&mgr, &task.id, AgentStatus::NeedsInput).await;
@@ -11844,10 +11856,16 @@ async fn config_choice_shows_before_the_agent_answers() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_scheduled_turn_stops_waiting_for_a_setting_the_agent_does_not_answer() {
     let agent = Arc::new(FakeAgent {
-        extra_options: Mutex::new(vec![json!({
-            "id": "fast", "category": "model_config", "type": "select", "currentValue": "true",
-            "options": [{"value": "true", "name": "On"}, {"value": "false", "name": "Off"}]
-        })]),
+        extra_options: Mutex::new(vec![
+            json!({
+                "id": "mode", "category": "mode", "type": "select", "currentValue": "default",
+                "options": [{"value":"default","name":"Default"},{"value":"plan","name":"Plan"},{"value":"bypassPermissions","name":"Bypass"}]
+            }),
+            json!({
+                "id": "fast", "category": "model_config", "type": "select", "currentValue": "true",
+                "options": [{"value": "true", "name": "On"}, {"value": "false", "name": "Off"}]
+            }),
+        ]),
         delay_config: Duration::from_secs(5),
         ..Default::default()
     });
@@ -16793,7 +16811,16 @@ async fn metadata_edits_do_not_bump_updated_ms() {
 #[tokio::test]
 async fn an_accepted_scheduled_prompt_no_longer_reads_as_ready() {
     let tmp = tempfile::tempdir().unwrap();
-    let mgr = manager(tmp.path(), Arc::new(FakeAgent::default()));
+    let mgr = manager(
+        tmp.path(),
+        Arc::new(FakeAgent {
+            extra_options: Mutex::new(vec![json!({
+                "id": "mode", "category": "mode", "type": "select", "currentValue": "default",
+                "options": [{"value":"default","name":"Default"},{"value":"plan","name":"Plan"},{"value":"bypassPermissions","name":"Bypass"}]
+            })]),
+            ..Default::default()
+        }),
+    );
     let _down = ShutDown(&mgr);
     let task = mgr
         .create(NewAgentTask { provider: "claude".into(), prompt: text("again"), ..Default::default() })
@@ -17535,6 +17562,154 @@ async fn swarm_sessions_only_expose_board_tools_and_expire_with_the_member() {
     mgr.task(&ids[0]).unwrap().kill();
     assert_eq!(rpc(first, "tools/list", json!({}), auth).await.0, 401);
     assert_eq!(rpc(&entries[1], "tools/list", json!({}), other_auth).await.0, 200);
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cold_provider_new_task_applies_default_asking_before_prompt() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    *agent.extra_options.lock() = vec![json!({
+        "id": "mode", "category": "mode", "type": "select", "currentValue": "bypassPermissions",
+        "options": [{"value":"default","name":"Default"},{"value":"auto","name":"Auto"},{"value":"bypassPermissions","name":"Bypass"}]
+    })];
+    let mgr = manager(tmp.path(), agent);
+    let task = mgr
+        .create(NewAgentTask { prompt: text("again"), provider: "claude".into(), ..Default::default() })
+        .await
+        .unwrap();
+    wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+    let config = mgr.task_snapshot(&task.id).unwrap().config;
+    assert_eq!(config.iter().find(|o| o.id == "mode").and_then(|o| o.current.as_deref()), Some("default"));
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cold_provider_approval_choices_and_refusal_are_respected() {
+    use ide_core::settings::NewTaskApprovals;
+    for (policy, explicit, expected, refuses) in [
+        (NewTaskApprovals::Auto, None, "auto", false),
+        (NewTaskApprovals::Bypass, None, "bypassPermissions", false),
+        (NewTaskApprovals::Ask, Some("auto"), "auto", false),
+        (NewTaskApprovals::Ask, Some("bypassPermissions"), "bypassPermissions", false),
+        (NewTaskApprovals::Ask, None, "default", true),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let agent = Arc::new(FakeAgent { refuse_approval_mode: refuses, ..Default::default() });
+        *agent.extra_options.lock() = vec![json!({
+            "id": "mode", "category": "mode", "type": "select", "currentValue": "bypassPermissions",
+            "options": [{"value":"default","name":"Default"},{"value":"auto","name":"Auto"},{"value":"bypassPermissions","name":"Bypass"}]
+        })];
+        let mgr = manager(tmp.path(), agent.clone());
+        mgr.set_new_task_approvals_hook(Arc::new(move || policy));
+        let task = mgr
+            .create(NewAgentTask {
+                prompt: text("again"),
+                provider: "claude".into(),
+                config: explicit
+                    .into_iter()
+                    .map(|value| AgentConfigChoice { id: "mode".into(), value: value.into() })
+                    .collect(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        if refuses {
+            wait_for(&mgr, &task.id, AgentStatus::Failed).await;
+            assert!(agent.prompts.lock().is_empty(), "an unapproved prompt must not have been sent");
+        } else {
+            wait_for(&mgr, &task.id, AgentStatus::Ready).await;
+            let snapshot = mgr.task_snapshot(&task.id).unwrap();
+            assert_eq!(
+                snapshot.config.iter().find(|o| o.id == "mode").and_then(|o| o.current.as_deref()),
+                Some(expected)
+            );
+            assert_eq!(agent.prompts.lock().len(), 1);
+        }
+        mgr.shutdown();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn swarm_native_auto_parent_does_not_override_global_ask() {
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    *agent.extra_options.lock() = vec![json!({
+        "id": "mode", "category": "mode", "type": "select", "currentValue": "default",
+        "options": [{"value":"default","name":"Default"},{"value":"auto","name":"Auto"},{"value":"bypassPermissions","name":"Bypass"}]
+    })];
+    let mgr = Arc::new(manager(tmp.path(), agent));
+    mgr.start_swarms();
+    let coordinator = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            swarm: true,
+            config: vec![AgentConfigChoice { id: "mode".into(), value: "auto".into() }],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &coordinator.id, AgentStatus::Ready).await;
+    let seat = coordinator.swarm.as_ref().unwrap();
+    mgr.swarm_tool(&coordinator.id, "swarm", json!({"action":"add","members":[{"name":"ask-member","brief":"again"}]}))
+        .await
+        .unwrap();
+    let member = mgr.swarm(&seat.swarm_id).unwrap().swarm.members[1].task.clone().unwrap();
+    wait_for(&mgr, &member, AgentStatus::Ready).await;
+    let config = mgr.task_snapshot(&member).unwrap().config;
+    assert_eq!(config.iter().find(|o| o.id == "mode").and_then(|o| o.current.as_deref()), Some("default"));
+    assert!(config::native_auto_approvals("claude", &mgr.task_snapshot(&coordinator.id).unwrap().config));
+    mgr.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn new_task_approval_defaults_and_swarm_ceiling_preserve_explicit_bypass() {
+    use ide_core::settings::NewTaskApprovals;
+    let tmp = tempfile::tempdir().unwrap();
+    let agent = Arc::new(FakeAgent::default());
+    *agent.extra_options.lock() = vec![json!({
+        "id": "mode", "category": "mode", "type": "select", "currentValue": "default",
+        "options": [{"value": "default", "name": "Default"}, {"value": "auto", "name": "Auto"}, {"value": "bypassPermissions", "name": "Bypass"}]
+    })];
+    let mgr = Arc::new(manager(tmp.path(), agent));
+    mgr.start_swarms();
+    let coordinator = mgr
+        .create(NewAgentTask {
+            prompt: text("again"),
+            provider: "claude".into(),
+            swarm: true,
+            config: vec![AgentConfigChoice { id: "mode".into(), value: "bypassPermissions".into() }],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    wait_for(&mgr, &coordinator.id, AgentStatus::Ready).await;
+    let seat = coordinator.swarm.as_ref().unwrap();
+    assert!(config::bypass_approvals(&mgr.task_snapshot(&coordinator.id).unwrap().config));
+    // The effective defaults of the reported options ask without rewriting the coordinator.
+    let reported = mgr.task_snapshot(&coordinator.id).unwrap().config;
+    assert!(!config::bypass_approvals(&mgr.shared.config_for_new_task(reported.clone(), "claude")));
+    let add = |name| json!({ "action": "add", "members": [{ "name": name, "brief": "again" }] });
+    mgr.swarm_tool(&coordinator.id, "swarm", add("ask-member")).await.unwrap();
+    let member = mgr.swarm(&seat.swarm_id).unwrap().swarm.members[1].task.clone().unwrap();
+    wait_for(&mgr, &member, AgentStatus::Ready).await;
+    assert!(!config::bypass_approvals(&mgr.task_snapshot(&member).unwrap().config));
+
+    mgr.set_new_task_approvals_hook(Arc::new(|| NewTaskApprovals::Auto));
+    mgr.swarm_tool(&coordinator.id, "swarm", add("auto-member")).await.unwrap();
+    let member = mgr.swarm(&seat.swarm_id).unwrap().swarm.members[2].task.clone().unwrap();
+    wait_for(&mgr, &member, AgentStatus::Ready).await;
+    assert!(config::native_auto_approvals("claude", &mgr.task_snapshot(&member).unwrap().config));
+    assert!(!config::bypass_approvals(&mgr.task_snapshot(&member).unwrap().config));
+
+    mgr.set_new_task_approvals_hook(Arc::new(|| NewTaskApprovals::Bypass));
+    assert!(config::bypass_approvals(&mgr.shared.config_for_new_task(reported, "claude")));
+    mgr.swarm_tool(&coordinator.id, "swarm", add("bypass-member")).await.unwrap();
+    let member = mgr.swarm(&seat.swarm_id).unwrap().swarm.members[3].task.clone().unwrap();
+    wait_for(&mgr, &member, AgentStatus::Ready).await;
+    assert!(config::bypass_approvals(&mgr.task_snapshot(&member).unwrap().config));
+    assert!(config::bypass_approvals(&mgr.task_snapshot(&coordinator.id).unwrap().config));
     mgr.shutdown();
 }
 

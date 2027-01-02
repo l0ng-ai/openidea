@@ -620,6 +620,9 @@ describe("agent composer", () => {
       allow_all: "on",
       "openidea.cursor.approval": "bypass",
     });
+    expect(approvalDefaults([codexMode, permissions, approval])).toEqual(
+      approvalDefaults([codexMode, permissions, approval], "ask"),
+    );
     expect(approvalDefaults([codexMode, permissions, approval], "ask")).toEqual({
       mode: "auto",
       "openidea.cursor.approval": "ask",
@@ -646,6 +649,17 @@ describe("agent composer", () => {
       mode: "default",
     });
     expect(approvalDefaults(copilot, "auto", "copilot")).toEqual({ allow_all: "off" });
+  });
+
+  it("defaults to asking rather than inheriting a provider's native auto approval mode", () => {
+    const claude = option("mode", ["default", "auto", "bypassPermissions"], "auto");
+    const codex = option("mode", ["read-only", "ask", "auto", "auto-review", "full-access"], "auto-review");
+    expect(approvalDefaults([claude], undefined, "claude")).toEqual({ mode: "default" });
+    expect(approvalDefaults([codex], "ask", "codex")).toEqual({ mode: "ask" });
+    expect(approvalDefaults([{ ...codex, current: "auto" }], "ask", "codex")).toEqual({});
+    expect(approvalDefaults([claude], "auto", "claude")).toEqual({ mode: "auto" });
+    expect(approvalDefaults([codex], "bypass", "codex")).toEqual({ mode: "full-access" });
+    expect(approvalDefaults([claude], "ask", "other")).toEqual({});
   });
 
   it("does not apply the global bypass default to task-only client approvals", () => {

@@ -2223,6 +2223,13 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
     //        schedule when the provider rejects the mode downgrade on the reused turn!
     let base_now: u64 = 1_796_200_000_000;
     host.automations.set_clock_override_ms(base_now);
+    // Model a real task created under an explicitly chosen Bypass policy, before
+    // the user tightens the policy. A new implicit Ask task must not reach the prompt.
+    host.global_settings.set(SettingsScope::Global, "agents.newTaskApprovals", serde_json::json!("bypass")).unwrap();
+    // The project AgentManager reads its own SettingsStore, not the host's cached copy.
+    let project = host.project("main").unwrap();
+    project.settings.reload();
+    assert_eq!(project.settings.effective().agents.new_task_approvals, ide_core::settings::NewTaskApprovals::Bypass);
     let stubborn_reused_task = host
         .project("main")
         .unwrap()
@@ -2246,14 +2253,16 @@ async fn ceiling_rejection_persist_rollback_cross_owner_auth_queued_trust_and_wo
         .await
         .unwrap();
     wait_until("initial interactive turn completed on stubborn_reused_task", || {
-        host.project("main")
-            .unwrap()
-            .agents
-            .task_snapshot(&stubborn_reused_task.id)
-            .is_some_and(|t| t.status == ide_agent::AgentStatus::Ready && t.error.is_none())
+        host.project("main").unwrap().agents.task_snapshot(&stubborn_reused_task.id).is_some_and(|t| {
+            assert!(t.error.is_none(), "initial explicit Bypass task failed: {:?}", t.error);
+            t.status == ide_agent::AgentStatus::Ready
+        })
     })
     .await;
 
+    host.global_settings.set(SettingsScope::Global, "agents.newTaskApprovals", serde_json::json!("ask")).unwrap();
+    project.settings.reload();
+    assert_eq!(project.settings.effective().agents.new_task_approvals, ide_core::settings::NewTaskApprovals::Ask);
     let reused_sched = agent_session_schedule_create(
         &host,
         "main",
