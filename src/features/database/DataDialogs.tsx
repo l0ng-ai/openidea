@@ -6,6 +6,7 @@ import { editorsFor } from "@/editor/api";
 import { Checkbox, Dialog, EmptyState, IconButton, Input, List, Select, T } from "@/ui";
 import { notifications } from "@/workbench/contributions";
 import { CodePreview } from "./CodePreview";
+import { SEPARATORS } from "./csvFormats";
 import { guessSeparator, importEdits, parseDelimited } from "./model";
 import { closeDialog, detailsKey, loadDetails, openConsoleWith, targetLabel, useDatabase } from "./store";
 import styles from "./Database.module.css";
@@ -119,13 +120,6 @@ export function HistoryDialog({ id, path }: { id: string; path: string | null })
     </Dialog>
   );
 }
-
-const SEPARATORS = [
-  { value: ",", label: "Comma" },
-  { value: "\t", label: "Tab" },
-  { value: ";", label: "Semicolon" },
-  { value: "|", label: "Pipe" },
-];
 
 /** Import Data from File: a CSV / TSV file inserted into a table in one transaction. */
 export function ImportDialog({ id, schema, table }: { id: string; schema: string; table: string }) {
