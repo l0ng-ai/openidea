@@ -222,3 +222,65 @@ export function shownValue(value: string, typeName: string | null | undefined): 
   const text = rest.replace(/\b(size|length)=(\d+)/g, "$1 = $2") || (/\[0\]/.test(head) ? "[]" : "");
   return { label: `{${head}@${id}}`, text };
 }
+
+/**
+ * Entries in a complete Python container repr: debugpy renders `{dict}`, while PyCharm labels
+ * the type with its size (`{dict: 12}`, `{list: 2}`). A truncated repr (`...`, unclosed
+ * literals) has no reliable size and gives null.
+ */
+export function pythonCollectionSize(value: string, typeName: string | null | undefined): number | null {
+  const type = typeName?.toLowerCase();
+  if (type === "set" && value.trim() === "set()") return 0;
+  const bracket = type === "dict" || type === "set" ? "{}" : type === "list" ? "[]" : type === "tuple" ? "()" : null;
+  if (!bracket) return null;
+  const text = value.trim();
+  if (text.length < 2 || text[0] !== bracket[0] || text[text.length - 1] !== bracket[1]) return null;
+  const dict = type === "dict";
+  let depth = 0;
+  let quote = "";
+  let escaped = false;
+  let entries = 0;
+  let expectItem = true;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]!;
+    if (quote) {
+      if (escaped) escaped = false;
+      else if (c === "\\") escaped = true;
+      else if (c === quote) quote = "";
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      if (depth === 1 && !dict && expectItem) {
+        entries++;
+        expectItem = false;
+      }
+      quote = c;
+      continue;
+    }
+    if (c === "[" || c === "(" || c === "{") {
+      if (depth === 1 && !dict && expectItem) {
+        entries++;
+        expectItem = false;
+      }
+      depth++;
+      continue;
+    }
+    if (c === "]" || c === ")" || c === "}") {
+      depth--;
+      if (depth < 0) return null;
+      continue;
+    }
+    if (depth !== 1) continue;
+    if ((c === "." && text.startsWith("...", i)) || c === "…") return null;
+    if (dict) {
+      if (c === ":") entries++;
+    } else if (c === ",") {
+      expectItem = true;
+    } else if (!/\s/.test(c) && expectItem) {
+      entries++;
+      expectItem = false;
+    }
+  }
+  if (quote || depth !== 0) return null;
+  return entries;
+}

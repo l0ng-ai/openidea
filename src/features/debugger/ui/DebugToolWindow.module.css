@@ -259,14 +259,6 @@
   overflow-x: hidden;
 }
 
-.repl {
-  height: 28px;
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-
 .prompt {
   color: var(--fg-subtle);
   font-family: var(--font-mono);
@@ -346,6 +338,78 @@
   background: transparent;
   user-select: text;
   -webkit-user-select: text;
+}
+
+/* The evaluation prompt is the last row of the transcript, as in PyCharm's debug console. */
+.promptRow {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  width: 100%;
+}
+.promptRow > .prompt {
+  flex: none;
+}
+.consolePrompt {
+  flex: 1;
+  min-width: 0;
+  display: block;
+  padding: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--fg-strong);
+  font: inherit;
+  line-height: inherit;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+.consolePrompt::placeholder {
+  color: var(--fg-subtle);
+  font-family: var(--font-ui);
+}
+.consolePrompt:disabled {
+  cursor: default;
+}
+
+/* The variable selected in the prompt: its value tree, inline under the input as in PyCharm. */
+.consoleValueRow {
+  display: block;
+  width: 100%;
+  padding-block: var(--space-1);
+  white-space: normal;
+  word-break: normal;
+  line-height: normal;
+}
+.consoleValueAnchor {
+  display: block;
+  width: 100%;
+}
+.consoleValueView {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 100%;
+  max-height: min(360px, 45vh);
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-popup);
+  border: 1px solid var(--border-popup);
+  border-radius: var(--radius-popup-large, 10px);
+  cursor: default;
+}
+.consoleValueView[data-expanded] {
+  width: 50%;
+  min-width: min(420px, 100%);
+}
+.consoleValueView > div {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
 }
 
 .consoleInner {
