@@ -33,6 +33,7 @@ import {
   selectableText,
   T,
 } from "@/ui";
+import { isJumpToSourceKey, shortcutLabel } from "@/platform/keymap";
 import { basename, relativeDir, relativePath, useProject } from "@/platform/project";
 import {
   closePopup,
@@ -155,6 +156,8 @@ const PREVIEW_MAX_HEIGHT = 300;
 const PREVIEW_GAP = 4;
 const MIN_SIDE_BY_SIDE_WIDTH = 660;
 const MAX_LIST_ROWS = 12;
+/** Generate and other short menus: in a low window they scroll instead. */
+const MAX_COMPACT_LIST_ROWS = 20;
 /** The popup's header, the space under its rows and its border. */
 const LIST_CHROME_HEIGHT = 34;
 /** `Popup`'s distance from its anchor and from the window's edges. */
@@ -380,8 +383,9 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
   };
 
   const rowHeight = useRowHeight();
+  const maxRows = popup.compact ? MAX_COMPACT_LIST_ROWS : MAX_LIST_ROWS;
   const height = Math.min(
-    MAX_LIST_ROWS * rowHeight,
+    maxRows * rowHeight,
     rows.reduce((sum, row) => sum + (dividerHeight(row) ?? rowHeight), 0) || rowHeight,
   );
   // Rows are virtualized (absolutely positioned), so size the popup from the content.
@@ -408,7 +412,7 @@ function ListPopup({ popup }: { popup: Extract<LspPopup, { kind: "list" }> }) {
     previewLayout(viewport, popup.anchor === "center" ? { x: (viewport.width - boxWidth) / 2, y: 0 } : popup.anchor, {
       width: boxWidth,
       height: height + LIST_CHROME_HEIGHT,
-      maxHeight: MAX_LIST_ROWS * rowHeight + LIST_CHROME_HEIGHT,
+      maxHeight: maxRows * rowHeight + LIST_CHROME_HEIGHT,
     });
   const leadingDetailChars = Math.max(0, ...popup.items.map((item) => item.leadingDetail?.length ?? 0));
   const popupSize = {
@@ -848,13 +852,15 @@ function DefinitionPopup({ popup }: { popup: Extract<LspPopup, { kind: "definiti
   const select = (index: number) =>
     updatePopup("definition", { index: (index + popup.targets.length) % popup.targets.length });
   const onKeyDown = (e: KeyboardEvent) => {
+    if (isJumpToSourceKey(e)) {
+      e.preventDefault();
+      open();
+      return;
+    }
     if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
     if (many && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
       e.preventDefault();
       select(popup.index + (e.key === "ArrowLeft" ? -1 : 1));
-    } else if (e.key === "F4") {
-      e.preventDefault();
-      open();
     }
   };
   return (
@@ -914,7 +920,13 @@ function DefinitionPopup({ popup }: { popup: Extract<LspPopup, { kind: "definiti
                 />
               </>
             )}
-            <IconButton icon="edit" size="small" title="Edit Source" shortcut="F4" onClick={open} />
+            <IconButton
+              icon="edit"
+              size="small"
+              title="Edit Source"
+              shortcut={shortcutLabel("view.jumpToSource", "F4")}
+              onClick={open}
+            />
           </div>
         </div>
         <div

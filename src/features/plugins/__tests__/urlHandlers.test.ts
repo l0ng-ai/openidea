@@ -13,6 +13,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 });
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl }));
 
+import { externalUrlChoices } from "@/platform/externalUrl";
 import { URL_HANDLER_TIMEOUT_MS, openExternalUrl } from "@/platform/openUrl";
 
 const project = (decl: UrlHandlerDecl, pluginId = "acme.slack") =>
@@ -55,6 +56,57 @@ describe("plugin urlHandlers projection", () => {
     setPluginsBackend(null);
     clearContext("plugin.acme.slack.ready");
     usePlugins.setState({ plugins: [] });
+  });
+
+  it("offers matching handlers without opening anything and rechecks permission on the chosen one", async () => {
+    const url = "https://codeup.aliyun.com/team/demo/change/42";
+    const pluginId = "demo.codeup";
+    const decl = { hosts: ["codeup.aliyun.com"], pathPrefixes: ["/team"], command: "open-link" };
+    const key = "open-link:codeup.aliyun.com";
+    const runCommand = vi.fn(async () => "unhandled");
+    seedPlugin([{ host: "codeup.aliyun.com", granted: true }], { id: pluginId });
+    const { plugins } = usePlugins.getState();
+    const ui = [{ pluginId, point: "urlHandlers", key, decl }];
+    const list = vi.fn(async () => ({ plugins, ui, activeTheme: null }));
+    setPluginsBackend({ ...createMemoryPluginsBackend([]), list, runCommand });
+    const dispose = project(decl, pluginId);
+    const other = project({ ...decl, command: "other" }, pluginId);
+    try {
+      expect(externalUrlChoices("http://codeup.aliyun.com/team")).toEqual([]);
+      expect(externalUrlChoices("https://codeup.aliyun.com/teams")).toEqual([]);
+      expect(externalUrlChoices("https://example.com/team")).toEqual([]);
+      const choices = externalUrlChoices(url);
+      expect(choices.map((c) => c.label)).toEqual(["demo.codeup · open-link", "demo.codeup · other"]);
+      expect(runCommand).not.toHaveBeenCalled();
+      const first = choices[0]!;
+      expect(await first.open(url, () => false)).toBe(false);
+      expect(await first.open(url + "/other", () => true)).toBe(false);
+      list.mockResolvedValueOnce({ plugins: plugins.map((p) => ({ ...p, enabled: false })), ui, activeTheme: null });
+      expect(await first.open(url, () => true)).toBe(false);
+      list.mockResolvedValueOnce({ plugins, ui: [], activeTheme: null });
+      expect(await first.open(url, () => true)).toBe(false);
+      list.mockResolvedValueOnce({ plugins: plugins.map((p) => ({ ...p, capabilities: [] })), ui, activeTheme: null });
+      expect(await first.open(url, () => true)).toBe(false);
+      expect(runCommand).not.toHaveBeenCalled();
+      expect(await first.open(url + "?x=1#diff", () => true)).toBe(false);
+      expect(runCommand).toHaveBeenCalledExactlyOnceWith(
+        pluginId,
+        "open-link",
+        url + "?x=1#diff",
+        null,
+        [],
+        undefined,
+        undefined,
+        expect.any(AbortSignal),
+      );
+      expect(openUrl).not.toHaveBeenCalled();
+      dispose();
+      expect(await first.open(url, () => true)).toBe(false);
+      expect(runCommand).toHaveBeenCalledTimes(1);
+    } finally {
+      dispose();
+      other();
+    }
   });
 
   it("requires a granted url.handle:<host> capability and stops once revoked or disposed", async () => {

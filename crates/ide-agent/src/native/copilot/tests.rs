@@ -2017,6 +2017,218 @@ fn copilot_task_subagents_get_a_card_with_their_task_answer_and_outcome() {
     );
 }
 
+fn apply_copilot_event(
+    tr: &mut EventTranslator,
+    conversation: &mut crate::conversation::Conversation,
+    event: Value,
+    now: f64,
+) {
+    for (session, update) in tr.translate("s1", &event, None).updates {
+        conversation.apply(Some(session.as_str()), &update, now);
+    }
+}
+
+#[test]
+fn copilot_subagent_events_route_to_their_card() {
+    use crate::conversation::Conversation;
+    use crate::model::{AgentEntry, AgentSubagentStatus, AgentToolStatus};
+    let mut tr = EventTranslator::default();
+    let mut conversation = Conversation::default();
+    let mut apply = |tr: &mut EventTranslator, event: Value, now: f64| {
+        apply_copilot_event(tr, &mut conversation, event, now);
+    };
+    apply(
+        &mut tr,
+        json!({ "type": "tool.execution_start", "data": { "toolName": "task", "toolCallId": "c1",
+            "arguments": { "name": "explore", "description": "Find the parser", "prompt": "Look for it" } } }),
+        1.0,
+    );
+    // The subagent's own events carry its agentId and the parent `task` call.
+    apply(
+        &mut tr,
+        json!({ "type": "assistant.message_delta", "agentId": "a1",
+            "data": { "parentToolCallId": "c1", "deltaContent": "Looking for parser.rs" } }),
+        2.0,
+    );
+    apply(
+        &mut tr,
+        json!({ "type": "tool.execution_start", "agentId": "a1",
+            "data": { "parentToolCallId": "c1", "toolName": "view", "toolCallId": "t1",
+                "arguments": { "path": "/repo/parser.rs" } } }),
+        3.0,
+    );
+    apply(
+        &mut tr,
+        json!({ "type": "tool.execution_complete", "agentId": "a1",
+            "data": { "parentToolCallId": "c1", "toolCallId": "t1", "success": true,
+                "result": { "content": "fn main() {}" } } }),
+        4.0,
+    );
+
+    let main_content: Vec<String> = conversation
+        .main
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            AgentEntry::Agent { text, .. } => Some(text.clone()),
+            AgentEntry::Tool { title, .. } => Some(title.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(main_content.is_empty(), "child content leaked into the task timeline: {main_content:?}");
+
+    let child = conversation.timeline(&Some("s1:task:c1".into())).expect("subagent card session");
+    let tools: Vec<(String, AgentToolStatus)> = child
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            AgentEntry::Tool { title, status, .. } => Some((title.clone(), *status)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tools, vec![("Read parser.rs".to_owned(), AgentToolStatus::Completed)]);
+    assert!(
+        child
+            .entries
+            .iter()
+            .any(|e| matches!(e, AgentEntry::Agent { text, .. } if text.contains("Looking for parser.rs"))),
+        "child message missing from its timeline: {:?}",
+        child.entries
+    );
+
+    let links = conversation.agent_links(usize::MAX);
+    assert!(
+        links.iter().any(|l| l["sessionId"] == "s1:task:c1" && l["agentId"] == "a1"),
+        "agent id not linked to the card: {links:?}"
+    );
+    let status = conversation.main.entries.iter().find_map(|e| match e {
+        AgentEntry::Subagent { status, .. } => Some(*status),
+        _ => None,
+    });
+    assert_eq!(status, Some(AgentSubagentStatus::Running));
+}
+
+#[test]
+fn copilot_background_task_stays_running_until_subagent_completes() {
+    use crate::conversation::Conversation;
+    use crate::model::{AgentEntry, AgentSubagentStatus};
+    let mut tr = EventTranslator::default();
+    let mut conversation = Conversation::default();
+    apply_copilot_event(
+        &mut tr,
+        &mut conversation,
+        json!({ "type": "tool.execution_start", "data": { "toolName": "task", "toolCallId": "c1",
+            "arguments": { "name": "explore", "description": "Find the parser", "prompt": "Look for it",
+                "mode": "background" } } }),
+        1.0,
+    );
+    // The launch tool call returns right away with the running agent's id.
+    apply_copilot_event(
+        &mut tr,
+        &mut conversation,
+        json!({ "type": "tool.execution_complete", "data": { "toolCallId": "c1", "success": true,
+            "result": { "content": "Background agent started (agent_id: bg-1)" } } }),
+        2.0,
+    );
+    let card = |conversation: &Conversation| {
+        conversation.main.entries.iter().find_map(|e| match e {
+            AgentEntry::Subagent { status, reply, .. } => Some((*status, reply.clone())),
+            _ => None,
+        })
+    };
+    assert_eq!(card(&conversation), Some((AgentSubagentStatus::Running, None)));
+
+    // Child events without `parentToolCallId` still route by the linked agent id.
+    apply_copilot_event(
+        &mut tr,
+        &mut conversation,
+        json!({ "type": "tool.execution_start", "agentId": "bg-1",
+            "data": { "toolName": "bash", "toolCallId": "b1", "arguments": { "command": "cargo test" } } }),
+        3.0,
+    );
+    let child = conversation.timeline(&Some("s1:task:c1".into())).expect("subagent card session");
+    assert!(
+        child.entries.iter().any(|e| matches!(e, AgentEntry::Tool { title, .. } if title == "cargo test")),
+        "child tool missing from its timeline: {:?}",
+        child.entries
+    );
+
+    // `subagent.completed` ends the card with the subagent's answer.
+    apply_copilot_event(
+        &mut tr,
+        &mut conversation,
+        json!({ "type": "subagent.completed", "data": { "toolCallId": "c1",
+            "result": { "content": "Found it in parser.rs" } } }),
+        4.0,
+    );
+    assert_eq!(card(&conversation), Some((AgentSubagentStatus::Done, Some("Found it in parser.rs".into()))));
+
+    // A repeated completion adds nothing.
+    let duplicate = tr.translate(
+        "s1",
+        &json!({ "type": "subagent.completed", "data": { "toolCallId": "c1", "result": { "content": "Found it" } } }),
+        None,
+    );
+    assert!(duplicate.updates.is_empty(), "{:?}", duplicate.updates);
+}
+
+#[test]
+fn copilot_background_task_that_fails_to_launch_or_runs_again_still_ends() {
+    use crate::conversation::Conversation;
+    use crate::model::{AgentEntry, AgentSubagentStatus};
+    let mut tr = EventTranslator::default();
+    let mut conversation = Conversation::default();
+    let mut at = 0.0;
+    let mut after = |event: Value| {
+        at += 1.0;
+        apply_copilot_event(&mut tr, &mut conversation, event, at);
+        let mut statuses = conversation.main.entries.iter().filter_map(|e| match e {
+            AgentEntry::Subagent { status, .. } => Some(*status),
+            _ => None,
+        });
+        statuses.next_back()
+    };
+    let launch = |id: &str| {
+        json!({ "type": "tool.execution_start", "data": { "toolName": "task", "toolCallId": id,
+            "arguments": { "name": "explore", "prompt": "Look for it", "mode": "background" } } })
+    };
+    after(launch("c1"));
+    let failed = json!({ "type": "tool.execution_complete", "data": { "toolCallId": "c1", "success": false,
+        "error": { "message": "Too many agents" } } });
+    assert_eq!(after(failed), Some(AgentSubagentStatus::Failed));
+
+    after(launch("c2"));
+    let completed = json!({ "type": "subagent.completed", "data": { "toolCallId": "c2" } });
+    assert_eq!(after(completed.clone()), Some(AgentSubagentStatus::Done));
+    let started = json!({ "type": "subagent.started", "data": { "toolCallId": "c2" } });
+    assert_eq!(after(started), Some(AgentSubagentStatus::Running));
+    assert_eq!(after(completed), Some(AgentSubagentStatus::Done));
+}
+
+#[test]
+fn copilot_coordination_tools_are_subagent_steps() {
+    let mut tr = EventTranslator::default();
+    let mut start = |id: &str, name: &str, args: Value| {
+        tr.translate(
+            "s1",
+            &json!({ "type": "tool.execution_start",
+                "data": { "toolName": name, "toolCallId": id, "arguments": args } }),
+            None,
+        )
+        .updates
+    };
+    for (id, name, args, title) in [
+        ("c1", "read_agent", json!({ "agent_id": "bg-1" }), "Read agent bg-1"),
+        ("c2", "write_agent", json!({ "agent_id": "bg-1", "message": "wrap up" }), "Message agent bg-1"),
+        ("c3", "list_agents", json!({}), "List agents"),
+    ] {
+        let updates = start(id, name, args);
+        assert_eq!(updates[0].1["title"], title);
+        assert_eq!(updates[0].1["kind"], "other");
+        assert_eq!(updates[0].1["_meta"]["openidea"]["attribution"]["category"], "subagent");
+    }
+}
+
 #[test]
 fn native_copilot_passes_the_editor_context_block_as_text() {
     let (text, attachments, _) = build_prompt_payload(

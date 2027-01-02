@@ -518,6 +518,12 @@ pub(crate) fn stage(r: &Repo, paths: &[PathBuf]) -> IdeResult<()> {
     run_paths(r, &["add", "-A"], &rel)
 }
 
+/// `git add -A -f`, for a path `.gitignore` hides: without `-f` git refuses it and names the rule.
+pub(crate) fn stage_forced(r: &Repo, paths: &[PathBuf]) -> IdeResult<()> {
+    let rel = r.rel_paths(paths)?;
+    run_paths(r, &["add", "-A", "-f"], &rel)
+}
+
 pub(crate) fn stage_without_content(r: &Repo, paths: &[PathBuf]) -> IdeResult<()> {
     run_paths(r, &["add", "--intent-to-add"], &r.rel_paths(paths)?)
 }

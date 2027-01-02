@@ -25,6 +25,7 @@ import {
   T,
 } from "@/ui";
 import { useRowHeight } from "@/ui/density";
+import { treeRowInset } from "@/ui/TreeRowBody";
 import { isGitActionArgument, useGitBranchActions } from "@/workbench/gitActions";
 import type { PopupAnchor } from "@/ui/Popup";
 import { isSubmenuAim, type MenuPointer } from "@/ui/menuAim";
@@ -1079,8 +1080,11 @@ function MultiRepoPanel({
 }
 
 function branchIndent(depth: number) {
-  // Leave room for the row controls while keeping each deeper level indented.
-  return depth ? { paddingInlineStart: `min(${depth * INDENT}px, ${(30 * depth) / (depth + 3)}%)` } : undefined;
+  if (!depth) return;
+  // A folder's chevron hangs one column before its icon. Reserve that column
+  // for every sibling, still leaving room for the controls in a narrow popup.
+  const columns = depth + 1;
+  return { paddingInlineStart: treeRowInset(depth, INDENT, `${(30 * columns) / (columns + 3)}%`, INDENT) };
 }
 
 function RepoRowView({

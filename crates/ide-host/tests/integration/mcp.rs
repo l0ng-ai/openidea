@@ -1675,8 +1675,14 @@ async fn reformat_runs_laravel_pint_with_the_configured_file() {
     let error = h.error("reformat_file", json!({"files":["src/Order.php"]})).await;
     assert!(error.contains("Laravel Pint is selected to reformat PHP files"), "{error}");
     let doc = p.documents.open(&h.root.join("src/Order.php")).unwrap();
-    let on_save =
-        ide_lsp::types::FormatOptions { tab_size: 4, insert_spaces: true, on_save: true, tool: None, lsp_only: false };
+    let on_save = ide_lsp::types::FormatOptions {
+        tab_size: 4,
+        insert_spaces: true,
+        on_save: true,
+        tool: None,
+        lsp_only: false,
+        indent_chosen: false,
+    };
     let edits = ide_host::ops::lsp::lsp_format(&h.host, "main", doc.id, None, on_save).await.unwrap();
     assert!(edits.is_empty(), "{edits:?}");
 }
@@ -2243,6 +2249,10 @@ async fn a_run_is_seen_only_in_its_trusted_project() {
         assert!(refused.contains("Restricted Mode"), "{refused}");
     }
     h.host.set_project_trust(&attached, true, false).await.unwrap();
+    // Losing the trust stopped both, and their ends are recorded one after the other.
+    for run in [own, module] {
+        read_until(&h, run, |r| r["state"] != "running").await;
+    }
     assert_eq!(ids(h.call_at(&h.root, "list_runs", json!({})).await), [module_id, own_id]);
     h.host.close_project("main");
     h.host.open_project("main", &h.root).unwrap();
@@ -2851,6 +2861,79 @@ async fn http_run_request_rejected_does_not_apply_pre_globals() {
     assert!(!globals.contains_key("nonce"), "{globals:?}");
     let accepted = tokio::time::timeout(std::time::Duration::from_millis(200), listener.accept()).await;
     assert!(accepted.is_err(), "rejected request connected");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn http_run_request_asks_before_getting_an_access_token() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let h = Harness::new();
+    h.trust().await;
+    h.host.mcp_requests.set_ready("main", true);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let environment = json!({ "dev": { "Security": { "Auth": { "api": {
+        "Type": "OAuth2",
+        "Grant Type": "Client Credentials",
+        "Token URL": format!("http://{addr}/token?key=1"),
+        "Client ID": "id",
+        "Client Secret": "secret",
+    } } } } });
+    std::fs::write(h.root.join("http-client.env.json"), environment.to_string()).unwrap();
+    let request = format!("GET http://{addr}/x\nAuthorization: Bearer {{{{$auth.token('api')}}}}\n");
+    std::fs::write(h.root.join("api.http"), request).unwrap();
+    let args = || json!({"path": "api.http", "index": 0, "env": "dev"});
+    let answer = async |expected: &str, allow: bool| {
+        let id = h.request().await;
+        let shown = h.shown("main");
+        assert!(
+            matches!(&shown[0].1, McpUiRequest::Confirm { detail: Some(detail), .. } if detail.starts_with(expected)),
+            "{shown:?}"
+        );
+        h.events.lock().unwrap().clear();
+        h.host.mcp_requests.answer("main", id, allow, None).unwrap();
+    };
+    let token = format!("api from http://{addr}/token\n");
+
+    h.events.lock().unwrap().clear();
+    let (error, ()) = tokio::join!(h.error("http_run_request", args()), answer(&token, false));
+    assert!(error.contains("denied by the user"), "{error}");
+    let connected = tokio::time::timeout(std::time::Duration::from_millis(200), listener.accept()).await;
+    assert!(connected.is_err(), "a token was asked for without approval");
+
+    let serve = async {
+        let mut seen = Vec::new();
+        for body in ["{\"access_token\":\"t1\"}", "ok"] {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let count = socket.read(&mut buf).await.unwrap();
+            seen.push(String::from_utf8_lossy(&buf[..count]).to_ascii_lowercase());
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+            socket.write_all(format!("{head}{body}").as_bytes()).await.unwrap();
+        }
+        seen
+    };
+    let approve = async {
+        answer(&token, true).await;
+        answer(&format!("GET http://{addr}/x\n"), true).await;
+    };
+    let (result, seen, ()) = tokio::join!(h.json("http_run_request", args()), serve, approve);
+    assert_eq!(result["body"], "ok", "{result}");
+    assert!(!result.to_string().contains("t1"), "{result}");
+    assert!(seen[1].contains("authorization: bearer t1"), "{seen:?}");
+
+    // A sign-in is the user's: no question that could only end in an error, and no browser.
+    let environment = json!({ "dev": { "Security": { "Auth": { "api": {
+        "Grant Type": "Authorization Code",
+        "Auth URL": format!("http://{addr}/authorize"),
+        "Token URL": format!("http://{addr}/token"),
+        "Client ID": "id",
+    } } } } });
+    std::fs::write(h.root.join("http-client.env.json"), environment.to_string()).unwrap();
+    h.events.lock().unwrap().clear();
+    let error = h.error("http_run_request", args()).await;
+    assert!(error.contains("ask them to run the request in the IDE first"), "{error}");
+    assert!(h.shown("main").is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]

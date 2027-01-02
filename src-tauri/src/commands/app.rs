@@ -262,6 +262,12 @@ pub(crate) async fn settings_set(
     .map_err(|_| IdeError::internal("settings worker panicked"))?
 }
 
+fn apply_external_links(state: &AppState) {
+    if !state.host.global_settings.read_effective(|s| s.debugger.allow_external_links) {
+        state.built_in_server.urls.disable();
+    }
+}
+
 fn settings_set_now(
     state: &AppState,
     window: &str,
@@ -274,9 +280,11 @@ fn settings_set_now(
     if key == "toolDownloads" || key.starts_with("toolDownloads.") {
         state.plugins.set_downloads(state.host.global_settings.effective().tool_downloads);
     }
-    if key == "debugger" || key == "debugger.builtInServerPort" {
-        let port = state.host.global_settings.effective().debugger.built_in_server_port;
-        state.built_in_server.apply(state.app.clone(), state.host.clone(), port);
+    if !applied.project_scope && matches!(key, "debugger" | "debugger.allowExternalLinks") {
+        apply_external_links(state);
+    }
+    if matches!(key, "debugger" | "debugger.builtInServerEnabled" | "debugger.builtInServerPort") {
+        state.built_in_server.apply(state.app.clone(), state.host.clone());
     }
     if !applied.project_scope
         && (key == "general" || key == "general.openProjectIn")
@@ -352,6 +360,7 @@ pub async fn settings_import(window: Window, state: State<'_, AppState>, path: P
 /// After the global settings file was replaced: every window and service re-reads it. Returns
 /// the calling window's effective settings.
 async fn global_settings_replaced(window: &Window, state: &AppState) -> Settings {
+    apply_external_links(state);
     ide_host::ops::agent::move_user_mcp_values(&state.host);
     for project in state.projects() {
         let effective = project.settings.reload();

@@ -13,6 +13,8 @@ export const URL_HANDLER_TIMEOUT_MS = 2000;
 
 export interface UrlHandler {
   id: string;
+  /** Only plugin handlers with a live permission check can be offered to the loopback API. */
+  external?: { label: string; revalidate: (url: URL) => Promise<boolean> };
   hosts: readonly string[];
   pathPrefixes?: readonly string[];
   /** Optional guard evaluated before running `open` (for example capability grants and a plugin's `when` clause). */
@@ -82,7 +84,7 @@ function matchUrlHandlerPath(prefixes: readonly string[] | undefined, pathname: 
   return best;
 }
 
-function matchingUrlHandlers(rawUrl: string): UrlHandler[] {
+export function matchingUrlHandlers(rawUrl: string): UrlHandler[] {
   if (urlHandlers.size === 0) return [];
   let parsed: URL;
   try {
@@ -118,7 +120,7 @@ export function isOpenable(url: string): boolean {
   }
 }
 
-async function runSingleUrlHandler(handler: UrlHandler, url: string, timeoutMs: number): Promise<boolean> {
+export async function runSingleUrlHandler(handler: UrlHandler, url: string, timeoutMs: number): Promise<boolean> {
   const ac = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {

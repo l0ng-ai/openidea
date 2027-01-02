@@ -7,7 +7,7 @@ use ide_core::settings::WebServerStatus;
 use ide_core::{IdeError, IdeEvent, IdeResult};
 use ide_host::ops::blocking;
 use ide_web::{Browser, BrowserTarget, OpenBrowserResult};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, State, WebviewWindow};
 
 /// The browsers installed on this machine.
 #[desktop_command(trust = always)]
@@ -24,6 +24,40 @@ pub async fn web_browsers() -> IdeResult<Vec<Browser>> {
 pub fn web_file_api_confirm(state: State<'_, AppState>, id: u64, allowed: bool) {
     state.built_in_server.answer_confirm(id, allowed);
     state.sink.emit(IdeEvent::FileApiConfirmDone { id });
+}
+
+/// Only a matching window selected by the user receives its local handler index and the full URL.
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub async fn web_url_api_offer(
+    state: State<'_, AppState>,
+    window: WebviewWindow,
+    id: u64,
+    handlers: Vec<String>,
+) -> IdeResult<Option<(u32, String, u64)>> {
+    Ok(state.built_in_server.urls.respond(id, window.label(), handlers).await)
+}
+
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub fn web_url_api_confirm(
+    state: State<'_, AppState>,
+    window: WebviewWindow,
+    id: u64,
+    choice: Option<u32>,
+) -> IdeResult<()> {
+    state.built_in_server.urls.confirm(id, window.label(), choice);
+    Ok(())
+}
+
+#[desktop_command(trust = trusted)]
+#[tauri::command]
+#[specta::specta]
+pub fn web_url_api_result(state: State<'_, AppState>, window: WebviewWindow, id: u64, handled: bool) -> IdeResult<()> {
+    state.built_in_server.urls.finish(id, window.label(), handled);
+    Ok(())
 }
 
 /// Whether `url` (a server on this machine) answers with an HTML document, i.e. has a page to open.
@@ -63,6 +97,9 @@ pub async fn web_open_html(state: State<'_, AppState>, html: String) -> IdeResul
 ide_command::desktop_domain!(
     web_browsers,
     web_file_api_confirm,
+    web_url_api_offer,
+    web_url_api_confirm,
+    web_url_api_result,
     web_open,
     web_open_html,
     web_open_in,

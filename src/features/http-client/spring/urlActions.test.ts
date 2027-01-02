@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
 import { _addEditor, _removeEditor, _setActiveEditor, type TextEditorHandle } from "@/editor/api";
+import { useProject } from "@/platform/project";
 import { useContextMenuStore, type MenuItem } from "@/ui";
 import { moduleDir } from "../endpointsWindow/model";
 import { springControllers } from "./endpoints";
@@ -86,6 +87,19 @@ describe("URL actions on a request mapping", () => {
     expect(iconed(JAVA)).toEqual(['"/api"', '"/orders/{id}"', '"/o/{id}"']);
     expect(iconed(KOTLIN)).toEqual(['"/api"', '"/a"', '"/b"', '"/c"']);
   });
+
+  it.each([{ inlay: { urlPaths: false } }, { inlayHints: false }, { inlay: { disabledLanguages: ["java"] } }])(
+    "hides the icons with %j in the inlay hint settings",
+    async (editor) => {
+      await withEditor(async (view) => {
+        const icons = () => view.dom.querySelectorAll('button[aria-label="Actions for URL"]').length;
+        useProject.setState({ settings: { editor } as never });
+        await vi.waitFor(() => expect(icons()).toBe(0));
+        useProject.setState({ settings: null });
+        await vi.waitFor(() => expect(icons()).toBe(3));
+      });
+    },
+  );
 
   it("copies the generated request's address, with server.port and the context path", async () => {
     await withEditor(async () => {

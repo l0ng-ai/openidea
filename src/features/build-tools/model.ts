@@ -214,6 +214,32 @@ export function mavenRoots(model: MavenModel): BuildNode[] {
   return out;
 }
 
+const modulesByModel = new WeakMap<MavenModel, Map<MavenProject, MavenProject[]>>();
+
+/**
+ * The modules shown under each project. A module that several aggregators list belongs to the first
+ * of them, and a top-level project stays one, so that no project (and no row key) is there twice.
+ */
+function mavenModules(model: MavenModel): Map<MavenProject, MavenProject[]> {
+  let modules = modulesByModel.get(model);
+  if (modules) return modules;
+  modules = new Map();
+  const byKey = new Map(model.projects.filter((p) => p.aggregated).map((p) => [mavenProjectKey(p), p]));
+  for (const p of model.projects) {
+    const own: MavenProject[] = [];
+    for (const pom of p.modules) {
+      const key = mavenProjectKey({ ...p, pom });
+      const module = byKey.get(key);
+      if (!module || module === p) continue;
+      byKey.delete(key);
+      own.push(module);
+    }
+    modules.set(p, own);
+  }
+  modulesByModel.set(model, modules);
+  return modules;
+}
+
 /** Resolves a POM from either a project-relative or workspace-absolute model path. */
 export function mavenPomAtPath(projects: readonly MavenProject[], root: string | null, path: string): string | null {
   return projects.find((p) => p.pom === path || (root && `${root}/${p.pom}` === path))?.pom ?? null;
@@ -296,10 +322,8 @@ export function mavenChildren(
         out.push({ kind: "dependencies", key: `${k}:deps`, project: p, dependencies: p.dependencies });
       const runs = mavenRunConfigs(p, configs);
       if (runs.length) out.push({ kind: "runConfigs", key: `${k}:runs`, configs: runs });
-      for (const pom of p.modules) {
-        const m = model.projects.find((x) => x.pom === pom && x.projectRoot === p.projectRoot);
-        if (m) out.push({ kind: "mavenProject", key: mavenProjectKey(m), project: m });
-      }
+      for (const m of mavenModules(model).get(p) ?? [])
+        out.push({ kind: "mavenProject", key: mavenProjectKey(m), project: m });
       return out;
     }
     case "lifecycle":

@@ -143,6 +143,13 @@ describe("Split into 2 'if' statements", () => {
     expect(applied("php.splitIf", code)).toBe(result);
   });
 
+  it("needs an && that PHP applies last", () => {
+    expect(ids("if ($a &¦& @$b || $c) x();")).not.toContain("php.splitIf");
+    expect(ids("if ($a &¦& @$b ? $c : $d) x();")).not.toContain("php.splitIf");
+    expect(applied("php.splitIf", "if ($a &¦& !$b = f()) x();")).toBe("if ($a) {\n    if (!$b = f()) x();\n}");
+    expect(applied("php.splitIf", "if ($a &¦& @$b === 1) x();")).toBe("if ($a) {\n    if (@$b === 1) x();\n}");
+  });
+
   it("needs a statement right after the condition", () => {
     expect(ids("if ($a &¦& $b) /* c */ f();")).not.toContain("php.splitIf");
     expect(ids("if ($a &¦& $b) ?>t<?php f();")).not.toContain("php.splitIf");
@@ -160,6 +167,18 @@ describe("Join two 'if' statements", () => {
     expect(applied("php.joinIf", "i¦f ($a || $b) {\n    if ($c = f()) x();\n}")).toBe(
       "if (($a || $b) && ($c = f())) x();",
     );
+  });
+
+  it.each([
+    ["!$row = f()", "$ok", "(!$row = f()) && $ok"],
+    ["$a && $row = f()", "$row->ok", "($a && $row = f()) && $row->ok"],
+    ["$a && include 'x.php'", "$b", "($a && include 'x.php') && $b"],
+    ["@$a || $b", "$c", "(@$a || $b) && $c"],
+    ["$c", "@$a ?: $b", "$c && (@$a ?: $b)"],
+    ["@$a && $b", "@f() === 1", "@$a && $b && @f() === 1"],
+    ["f($x = 1, $a || $b)", "!($a || $b)", "f($x = 1, $a || $b) && !($a || $b)"],
+  ])("keeps what %s and %s mean", (outer, inner, joined) => {
+    expect(applied("php.joinIf", `i¦f (${outer}) { if (${inner}) { x(); } }`)).toBe(`if (${joined}) { x(); }`);
   });
 
   it("is a round trip with Split", () => {
@@ -199,6 +218,31 @@ describe("Flip comparison", () => {
     expect(row?.label).toBe(label);
     row!.run();
     expect(view.state.doc.toString().slice(PREFIX.length)).toBe(result);
+  });
+
+  it.each([
+    ["if (@f($a) !¦== false) {}", "if (false !== @f($a)) {}"],
+    ["if (@$a['k'] =¦= 1 && $b) {}", "if (1 == @$a['k'] && $b) {}"],
+    ["$x = !@$a =¦== $b ? 1 : 2;", "$x = $b === !@$a ? 1 : 2;"],
+    ["$x = (int) @$a <¦ 5;", "$x = 5 > (int) @$a;"],
+    ["$x = $b || @$a =¦= 1;", "$x = $b || 1 == @$a;"],
+    ["$x = clone $a =¦= $b;", "$x = $b == clone $a;"],
+    ["$x = new A =¦= $b;", "$x = $b == new A;"],
+    ["$x = $a =¦= !$b = 1;", "$x = (!$b = 1) == $a;"],
+    ["$x = @($a =¦= $b);", "$x = @($b == $a);"],
+  ])("moves an operand with what is in front of it: %s", (before, after) => {
+    expect(applied("php.flipComparison", before)).toBe(after);
+  });
+
+  it("leaves a comparison alone when its operands go on past what the parser gives it", () => {
+    for (const code of [
+      "$x = $b . @$a =¦= 1;",
+      "$x = $a =¦= @$b && $c;",
+      "$x = $a =¦= @$b ? 1 : 2;",
+      "$x = $a <¦ @$b === $c;",
+      "new A =¦= f();",
+    ])
+      expect(ids(code)).not.toContain("php.flipComparison");
   });
 
   it("leaves <=>, two operands with side effects and read-only files alone", () => {

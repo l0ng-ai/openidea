@@ -1,11 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { HttpStreamEvent } from "@/platform/ipc";
-import { liveBody } from "./liveBody";
+import { liveBody, type BodyEvent } from "./liveBody";
 
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
-const chunk = (text: string | null, size: number, truncated = false): HttpStreamEvent => ({
+const chunk = (text: string | null, size: number, truncated = false): BodyEvent => ({
   type: "chunk",
   text,
   size,
@@ -14,7 +13,7 @@ const chunk = (text: string | null, size: number, truncated = false): HttpStream
 });
 
 it("shows the first chunk at once and joins the ones that follow", () => {
-  const shown: HttpStreamEvent[] = [];
+  const shown: BodyEvent[] = [];
   const live = liveBody((event) => shown.push(event));
   live.push(chunk("a", 1));
   expect(shown).toEqual([chunk("a", 1)]);
@@ -26,7 +25,7 @@ it("shows the first chunk at once and joins the ones that follow", () => {
 });
 
 it("keeps the text of joined chunks when the last one has none", () => {
-  const shown: HttpStreamEvent[] = [];
+  const shown: BodyEvent[] = [];
   const live = liveBody((event) => shown.push(event));
   live.push(chunk("a", 1));
   live.push(chunk("b", 2));

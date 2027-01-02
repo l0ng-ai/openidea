@@ -19,6 +19,8 @@ function savedKey(): string | null {
       return `${SAVED_KEY}${session.target.config}:${session.root}`;
     case "wsl":
       return `${SAVED_KEY}wsl:${session.target.distro}:${session.root}`;
+    case "sshDevContainer":
+      return `${SAVED_KEY}ssh-devcontainer:${JSON.stringify([session.target.ssh, session.target.folder, session.target.config])}`;
     case "devContainer":
       return `${SAVED_KEY}devcontainer:${JSON.stringify([session.target.folder, session.target.config])}`;
     default:

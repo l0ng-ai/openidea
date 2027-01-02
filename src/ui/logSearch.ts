@@ -54,14 +54,8 @@ export function createLogMatcher({ query, caseSensitive, wholeWord: words, regex
     invalid: false,
     matches(text) {
       const out: LogMatch[] = [];
-      pattern.lastIndex = 0;
-      for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
-        if (!match[0]) {
-          // Zero-length matches would loop; a log search has nothing to highlight anyway.
-          pattern.lastIndex++;
-          if (pattern.lastIndex > text.length) break;
-          continue;
-        }
+      for (const match of text.matchAll(pattern)) {
+        if (!match[0]) continue;
         const start = match.index;
         const end = start + match[0].length;
         if (!words || wholeWord(text, start, end)) out.push({ start, end });

@@ -150,7 +150,7 @@ export function sqlCandidates({
   catalog,
 }: CompletionInput): SqlCandidate[] {
   const eq = nameMatcher(driver);
-  const columnKey = (name: string) => (driver === "duckdb" ? identifierKey(name, driver) : name.toLowerCase());
+  const columnKey = (name: string) => (driver === "clickhouse" ? name.toLowerCase() : identifierKey(name, driver));
   const ctx = a.context;
   if (ctx.kind === "none") return [];
   const typedLower = /[a-z]/.test(a.prefix.text) && !/[A-Z]/.test(a.prefix.text);

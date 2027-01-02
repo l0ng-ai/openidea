@@ -3,6 +3,7 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import type { EventKind, PluginEditor, ProjectInfo, WorkbenchEvent } from "@/bindings";
 import { _emitEditorEvent, _setActiveEditor, type TextEditorHandle } from "@/editor/api";
+import { executeActionFrom, registerAction } from "@/platform/actions";
 import { commands } from "@/platform/ipc";
 import * as ipc from "@/platform/ipc";
 import { useProject } from "@/platform/project";
@@ -106,6 +107,54 @@ describe("project tree expansion events", () => {
     ]);
     await vi.advanceTimersByTimeAsync(1000);
     expect(received).toHaveLength(2);
+  });
+});
+
+describe("action events", () => {
+  let posts: WorkbenchEvent[][];
+  let disposeActions: (() => void)[];
+
+  beforeEach(async () => {
+    posts = [];
+    disposeActions = [
+      registerAction({ id: "test.first", title: "First", run: () => {} }),
+      registerAction({ id: "test.second", title: "Second", run: () => {} }),
+    ];
+    setPluginsBackend({
+      ...createMemoryPluginsBackend(),
+      eventKinds: async () => ["file-saved", "action-performed"],
+      postEvents: async (events) => {
+        posts.push(events);
+      },
+    });
+    refreshEventKinds();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  afterEach(() => disposeActions.forEach((dispose) => dispose()));
+
+  it("are posted at once, together with the events already queued", async () => {
+    const batch = [
+      { kind: "fileSaved", value: "/work/a.ts" },
+      { kind: "actionPerformed", value: { action: "test.first", title: "First", source: "menu", shortcut: null } },
+    ];
+    _emitEditorEvent({ type: "docSaved", doc: 1, path: "/work/a.ts" });
+    await executeActionFrom("menu", "test.first");
+    expect(posts).toEqual([batch]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(posts).toEqual([batch]);
+  });
+
+  it("are posted one by one in the order they ran", async () => {
+    const batches = [
+      [{ kind: "actionPerformed", value: { action: "test.first", title: "First", source: "menu", shortcut: null } }],
+      [{ kind: "actionPerformed", value: { action: "test.second", title: "Second", source: "menu", shortcut: null } }],
+    ];
+    await executeActionFrom("menu", "test.first");
+    await executeActionFrom("menu", "test.second");
+    expect(posts).toEqual(batches);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(posts).toEqual(batches);
   });
 });
 

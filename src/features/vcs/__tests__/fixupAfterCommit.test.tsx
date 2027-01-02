@@ -32,6 +32,10 @@ vi.mock("../commitUi", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../commitUi")>()),
   pushAfterCommit: mocks.push,
 }));
+vi.mock("../store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../store")>()),
+  refreshNow: async () => {},
+}));
 vi.mock("../DiffEditor", () => ({ DiffEditor: () => <div /> }));
 vi.mock("@/workbench/messages", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/workbench/messages")>()),

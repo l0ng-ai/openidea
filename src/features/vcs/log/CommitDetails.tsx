@@ -20,7 +20,7 @@ import {
   type MenuItem,
   type TreeHandle,
 } from "@/ui";
-import { useFilePresentation } from "@/ui/filePresentation";
+import { ChangedFileIcon } from "@/ui/ChangedFileIcon";
 import { maybeEditorService, menuGroupItems, type EditorInput } from "@/workbench/contributions";
 import { useToolWindowLayout } from "@/workbench/toolwindows/store";
 import clsx from "clsx";
@@ -862,7 +862,7 @@ function ChangedFileRow({ node, flat = false }: { node: FileTreeNode<ChangedFile
   const repo = "repo" in f ? f.repo : null;
   return (
     <span className={styles.fileRow} title={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}>
-      <ChangedFileIcon
+      <ChangeIcon
         name={node.name}
         path={f.kind === "deleted" ? null : absolutePath(f.path, repo ?? undefined)}
         link={f.link}
@@ -877,15 +877,8 @@ function ChangedFileRow({ node, flat = false }: { node: FileTreeNode<ChangedFile
   );
 }
 
-/**
- * A file still in the working tree gets its declaration icon, like the Commit
- * tool window; files gone from disk (and unmounted paths) fall back to the
- * file-type icon inside `presentationIcon`.
- */
-function ChangedFileIcon({ name, path, link }: { name: string; path: string | null; link?: LinkTarget | null }) {
-  const { icon: presentation } = useFilePresentation(path ?? "");
-  const icon = path ? presentation : fileIconName(name);
-  if (!link) return <Icon name={icon} size={16} className={styles.fileIcon} />;
+function ChangeIcon({ name, path, link }: { name: string; path: string | null; link?: LinkTarget | null }) {
+  if (!link) return <ChangedFileIcon path={path} name={name} className={styles.fileIcon} />;
   const linkIcon = link === "dir" ? "folder" : link === "file" ? fileIconName(name) : "file-unknown";
   const label = link === "unresolved" ? tx("Symbolic link, target not found in this revision") : tx("Symbolic link");
   return (

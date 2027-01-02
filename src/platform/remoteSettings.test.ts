@@ -189,6 +189,10 @@ describe("remote client settings", () => {
       undefined,
     );
   });
+  it("never writes the host's SSH configurations to this computer (#15775)", async () => {
+    await call(commands.settingsSet("global", "ssh.configs", "[]"));
+    expect(invoke.mock.calls.filter(([cmd]) => cmd === "settings_set")).toEqual([]);
+  });
   it("writes the backend idle timeout only on the remote host, regardless of MCP support", async () => {
     const args = { scope: "global", key: "remoteDevelopment.idleTimeoutMinutes", value: "45" };
     await call(commands.settingsSet("global", args.key, args.value));
@@ -557,6 +561,28 @@ describe("remote client settings", () => {
       editor: { fontSize: 19, tabSize: 8 },
     });
   });
+  it("uses only the desktop external link switch in remote projects", async () => {
+    const key = "debugger.allowExternalLinks";
+    invoke.mockImplementation(async (cmd: string) =>
+      cmd === "remote_invoke"
+        ? JSON.stringify({ ...remote, debugger: { allowExternalLinks: true, builtInServerPort: 63343 } })
+        : { ...local, debugger: { allowExternalLinks: false, builtInServerPort: 63342 } },
+    );
+    await loadSettings();
+    expect(useProject.getState().settings?.debugger).toMatchObject({
+      allowExternalLinks: false,
+      builtInServerPort: 63343,
+    });
+    const settings = await call(commands.settingsSet("global", key, "false"));
+    expect(invoke).toHaveBeenCalledWith("settings_set", { scope: "global", key, value: "false" }, undefined);
+    expect(invoke).not.toHaveBeenCalledWith(
+      "remote_invoke",
+      expect.objectContaining({ cmd: "settings_set" }),
+      undefined,
+    );
+    expect(settings.debugger.allowExternalLinks).toBe(false);
+  });
+
   it("keeps Inheritors off for SSH projects without overwriting the host's editor preferences", async () => {
     const key = "editor.inlay.codeVisionInheritors";
     const inlay = { codeVision: true, codeVisionUsages: true, codeVisionAuthor: true, codeVisionInheritors: false };

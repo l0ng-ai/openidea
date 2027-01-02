@@ -351,6 +351,9 @@ impl ToolRegistry for Registry {
         background::refusal(&self.0, path).to_owned()
     }
     fn tools(&self, root: &Path) -> Result<Vec<ide_mcp::Tool>, String> {
+        if let Some(reason) = crate::ai_policy::disabled_reason(root) {
+            return Err(reason);
+        }
         let (window, trusted) = self.listing_context(root)?;
         Ok(tools_for(&self.0, root, trusted, window.as_deref()))
     }
@@ -470,6 +473,10 @@ impl ToolRegistry for Registry {
             None => None,
         };
         let unknown = || ToolCallError::UnknownTool(format!("unknown tool: {name}"));
+        // Refuse calls for a `.noai` project before touching it: other projects keep working.
+        if let Some(reason) = crate::ai_policy::disabled_reason(root) {
+            return Err(ToolCallError::Failed(reason));
+        }
         if disabled_tools(&self.0).iter().any(|t| t == name) {
             return Err(ToolCallError::Failed(format!(
                 "{name} is turned off in the IDE's Settings › Agents › MCP › IDE Server › Exposed IDE Tools"

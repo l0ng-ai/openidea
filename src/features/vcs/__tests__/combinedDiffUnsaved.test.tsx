@@ -37,6 +37,8 @@ import { _emitEditorEvent, _provideDocumentAttacher } from "@/editor/api";
 import { createMemoryBackend } from "@/editor/core/backend";
 import { attachDocument } from "@/editor/core/model/attachment";
 import { DocumentManager, useDocMeta } from "@/editor/core/model/document";
+import { registerEditorActions } from "@/editor/core/actions";
+import { executeAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { CombinedDiffTab } from "../CombinedDiff";
 import { combinedDiffInput, type DiffData } from "../diffInput";
@@ -123,6 +125,27 @@ describe("the all-in-one diff, autosave off", () => {
     const again = await editablePane(paths[0]!);
     expect(again.state.doc.toString()).toBe("EDIT one\ntwo\n");
     expect(manager.byPath.get(paths[0]!)?.getMeta().dirty).toBe(true);
+  });
+});
+
+describe("the all-in-one diff, sides swapped", () => {
+  it("keeps the files as they are on Split Line while the list has the focus", async () => {
+    const dispose = registerEditorActions();
+    try {
+      const swapped = items.map((item) => ({ ...item, left: item.right, right: item.left }));
+      render(<CombinedDiffTab input={combinedDiffInput({ items: swapped })} />);
+      const view = await editableSide(paths[0]!, "a");
+      const list = document.querySelector<HTMLElement>("[data-combined-scroll]")!;
+      act(() => list.focus());
+      await act(() => executeAction("code.splitLine"));
+      expect(view.state.doc.toString()).toBe("one\ntwo\n");
+
+      act(() => view.focus());
+      await act(() => executeAction("code.splitLine"));
+      expect(view.state.doc.toString()).toBe("\none\ntwo\n");
+    } finally {
+      dispose();
+    }
   });
 });
 

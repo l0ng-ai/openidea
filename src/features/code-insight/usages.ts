@@ -245,6 +245,8 @@ export function closeUsageTab(id: number) {
   }
 }
 
+export const usagesTreeActions: { setAll: ((collapse: boolean) => void) | null } = { setAll: null };
+
 /** Rerun of the selected tab (⌘R in the Find Usages tool window). */
 export function rerunActiveUsages() {
   activeUsageSearch(useUsages.getState())?.rerun?.();

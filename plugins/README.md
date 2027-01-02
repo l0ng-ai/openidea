@@ -496,8 +496,8 @@ machine. Users can revoke optional capabilities in Settings › Plugins.
 | `net:<host>`             | medium | `host::fetch` over HTTPS (also loopback HTTP); `*.example.com` matches subdomains                                                                                                                                                      |
 | `net:ask`                | medium | Ask the user at the first request to an HTTPS (or loopback) host that is not declared; one answer per host, revocable; API 1.5                                                                                                         |
 | `net.http:<host>`        | medium | Unencrypted HTTP to that host; API 1.4, same wildcard rules as `net:`                                                                                                                                                                  |
-| `net:setting:<key>`      | medium | API 1.18: the host of the plugin's `string` setting `<key>` over HTTPS (also loopback HTTP), approved when the user applies the value in Settings; bare host or URL                                                                    |
-| `net.http:setting:<key>` | medium | API 1.18: the same setting's host over unencrypted HTTP, approved the same way                                                                                                                                                         |
+| `net:setting:<key>`      | medium | API 1.18: the hosts of the plugin's `string` setting `<key>` (API 1.28: or `array`) over HTTPS (also loopback HTTP), approved when the user applies the value in Settings                                                              |
+| `net.http:setting:<key>` | medium | API 1.18: the same setting's hosts over unencrypted HTTP, approved the same way                                                                                                                                                        |
 | `ipc:<path>`             | high   | Local Unix sockets or Windows named pipes on the project machine; API 1.4                                                                                                                                                              |
 | `secrets`                | medium | `{{secret:<name>}}` in request headers, `host::secret_is_set`, `secret_set`, `secret_delete`                                                                                                                                           |
 | `clipboard`              | medium | `host::copy_to_clipboard` and the clipboard API in the plugin's web views                                                                                                                                                              |
@@ -565,6 +565,22 @@ are always available. Calling a gated function without its capability returns
 
 ### API 1.28
 
+A `hover` provider can [show a picture of the project](#hover) below its text:
+override `HoverProvider::hover_image` and register `hover_image`.
+
+A `definition` provider can name the ⌘-hover source range (API 1.28). Override
+`Providers::definition_origin` and register `definition_origin`. When `origin`
+is set, the underline and ⌘-click hit area use that range, and moving the
+pointer inside it does not ask the plugin again. Omit the export to keep the
+editor's word tokenization. Find Usages and Rename are unchanged.
+
+```rust
+fn definition_origin(&mut self, doc: &Document, at: Position) -> DefinitionOrigin {
+    DefinitionOrigin { targets: self.definition(doc, at), origin: class_range(doc, at) }
+}
+register_plugin!(MyPlugin, providers, definition_origin);
+```
+
 Plugins can add [settings actions](#settings-actions-api-128) to a single schema
 and place buttons beside individual fields on any settings page.
 
@@ -594,6 +610,14 @@ diagram) runs the command; **Edit source** stays available. The menu needs
 Set `dismissOnOutsideClick = true` on `[[contributes.dialogs]]` (API 1.28) to let a modal
 dialog close when the user clicks outside it in the IDE window without closing when the
 application loses focus (unlike `popup = true`). Cannot be combined with `modeless = true`.
+
+`host::language_for_path(path)` (`editor.language-for-path`, API 1.28) resolves the language id
+the IDE would assign to a path by file name and extension only: `site.yml` → `yaml`,
+`app.service` → `ini`, `Cargo.lock` → `toml`, and plugin-contributed languages are included.
+Names match as they do for the editor. It includes the user's File Types associations, never reads the
+file or touches the filesystem, and returns `None` for plain text and unknown paths. It needs
+no capability and works from providers, commands, activation and background/timer calls. See
+_Embedded languages_ for using it to choose an injection's language.
 
 ### API 1.27
 
@@ -1513,6 +1537,7 @@ then run `openidea-plugin check`.
 | `McpProvider::call(tool, arguments, ctx)`                                                                      | export `mcp-provider.call`                   | API 1.4: declared tools under plugin grants and command budget. See _Plugin MCP tools_.                                                                                                                                                                                                                                                                                                                                                     |
 | `host::open_editors()`                                                                                         | `editor.open-editors`                        | API 1.4: invoking window's path/language/dirty/active snapshots; requires `editor.read`. Commands/events of a window only.                                                                                                                                                                                                                                                                                                                  |
 | `host::open_editor(path, selection)`                                                                           | `editor.open`                                | API 1.4: open/select a project file (`project.read`), plugin-dir file, or install-directory file (read-only); same path rules as `views.open-location`. Commands/events of a window only.                                                                                                                                                                                                                                                   |
+| `host::language_for_path(path)`                                                                                | `editor.language-for-path`                   | API 1.28: language id for an arbitrary path by file name and extension only, or `None` for plain text and unknown paths. Includes user file type associations and languages from enabled plugins; never reads the file, touches the filesystem or requires trust. Available from any call, including providers, activation and timers. No capability.                                                                                       |
 | `Project::refresh_line_markers(path)`                                                                          | `editor.refresh-line-markers`                | API 1.24: ask again for line markers in a trusted project, for a project-relative file or all declared languages (`None`). No extra capability.                                                                                                                                                                                                                                                                                             |
 | `Project::refresh_rendered_docs(path)`                                                                         | `editor.refresh-rendered-docs`               | API 1.25: ask again for rendered documentation in a trusted project, for a project-relative file or all open editors of the declared languages (`None`). No extra capability; requires a `rendered-doc` provider declaration.                                                                                                                                                                                                               |
 | `Project::refresh_inlay_hints(path)`                                                                           | `editor.refresh-inlay-hints`                 | API 1.27: ask again for inlay hints in a trusted project, for a project-relative file or all open editors of the declared languages (`None`). No extra capability; requires an `inlay-hints` provider declaration.                                                                                                                                                                                                                          |
@@ -1583,6 +1608,7 @@ then run `openidea-plugin check`.
 | `host::publish_diagnostics(path, items)`                                                                       | `diagnostics.publish`                        | Replaces this plugin's problems for the file (editor squiggles and the Problems view); an empty list clears them.                                                                                                                                                                                                                                                                                                                           |
 | `host::fetch(request)` → `{status, headers, body}`                                                             | `net.fetch`                                  | See _Network_.                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `host::start_fetch(request, timer)` → `PendingResponse`                                                        | `net.start`                                  | API 1.26: `id()`, `poll()`, `cancel()`; the plugin keeps serving calls while the request is in flight. See _Network_.                                                                                                                                                                                                                                                                                                                       |
+| `host::fetch_with_options(request, options)`                                                                   | `net.fetch-with-options`                     | API 1.28: `HttpOptions::follow_redirects(false)` returns a `3xx` instead of following it; also `fetch_stream_with_options` and `start_fetch_with_options`. See _Network_.                                                                                                                                                                                                                                                                   |
 | `host::program_state(program, project)` → `ProgramState`                                                       | `process.program-state`                      | API 1.26. Check the effective `process:` approval without starting anything or prompting.                                                                                                                                                                                                                                                                                                                                                   |
 | `host::approve_program(program)` → `ProgramState`                                                              | `process.approve-program`                    | API 1.26. Ask the user to approve a newly installed executable for an already granted permission.                                                                                                                                                                                                                                                                                                                                           |
 | `Project::run_process(program, args, stdin)` → `{code, stdout, stderr}`                                        | `process.run`                                | Only the pinned program of a `process:` grant; runs in the project root of a trusted project; up to 16 MiB of stdout (fails if exceeded); killed when the call is cancelled or times out.                                                                                                                                                                                                                                                   |
@@ -2672,6 +2698,37 @@ string argument:
   opened via `host::open_url` go directly to the browser without invoking
   handlers.
 
+#### Open a link from another application
+
+An external tool can offer **Open in OpenIDEA** alongside a web link. Send a
+GET to the desktop built-in server on its configured loopback port (default
+`63342`), with one percent-encoded HTTPS URL and no credentials. For example
+
+```text
+http://127.0.0.1:63342/api/open-url?url=https%3A%2F%2Fcodeup.aliyun.com%2Fexample%2Fteam%2Fdemo%2Fchange%2F42
+```
+
+OpenIDEA asks for confirmation on every request that matches a handler,
+even for a link opened before. The dialog shows the full destination and
+lets the user choose a trusted local project and handler. **Cancel** has
+focus by default.
+
+To disable the endpoint for all projects, turn off **Allow external
+applications to open links** in **Settings → Build, Execution, Deployment
+→ Debugger → Built-in Server** and apply the change. This cancels pending
+prompts and returns HTTP 403 for subsequent valid requests. File links,
+previews and links clicked inside the IDE are unaffected.
+
+The same `urlHandlers` declaration,
+`when` condition and `url.handle:<host>` grant apply. Only the selected
+handler receives the full URL. It should return `unhandled` if the resource
+doesn't belong to that project.
+
+The server returns 200 when handled, 403 on cancellation, 404 if no handler
+accepts the link, 409 while another request is pending and 504 on timeout.
+It never redirects the browser. HEAD and recognized prefetch requests
+return 204 without prompting.
+
 ### Providers
 
 Declare what the plugin provides in the editor; only plugins whose
@@ -2682,6 +2739,22 @@ declaration matches the file's language are called (and loaded):
 kinds = ["definition", "line-markers", "completion"]  # also "inline-completion", "code-actions", "semantic-tokens", "hover", "inlay-hints", "diagnostics"
 languages = ["java", "xml"]                           # editor language ids; "*" for any
 ```
+
+Completion providers can open the lookup on extra characters with `triggerCharacters` (API 1.28):
+
+```toml
+[[contributes.providers]]
+kinds = ["completion"]
+languages = ["xidl"]
+triggerCharacters = ['"']          # up to 16 single ASCII punctuation characters
+```
+
+Each entry is one ASCII punctuation character other than `_` or `$`; letters, digits and whitespace are
+rejected. The editor adds them to the characters a language server declares for completion and asks
+for them in the languages where it already consults declared extra triggers (for example Lua's `:`).
+The character only starts the completion request: the plugin's `completion` result still decides
+whether any item appears at the caret. Characters that an older IDE does not recognize make the
+manifest invalid, so a plugin using this field needs `engines.openidea = "^1.28"`.
 
 Completion built from what has been typed (GORM's dynamic finders:
 `findByTitle`, `findByTitleAndAuthor`, …) can't be listed up front. With API
@@ -2851,6 +2924,29 @@ The host asks the language server and the plugins together, under the
 edit-path budget, and shows the server's hover first, then each plugin's
 below a rule. `range`, when given, is the text the hover describes (used when
 the server names none). At most 64 KiB of Markdown per plugin.
+
+A hover can also show a picture of the project below its text (API 1.28), such
+as the file an image path names. Override `hover_image` and register it:
+
+```rust
+impl HoverProvider for MyPlugin {
+    fn hover(&mut self, doc: &Document, at: Position) -> Option<Hover> {
+        self.hover_image(doc, at).map(|h| h.hover)
+    }
+    fn hover_image(&mut self, doc: &Document, at: Position) -> Option<ImageHover> {
+        Some(Hover::new("**logo.png**").image("assets/logo.png"))
+    }
+}
+register_plugin!(MyPlugin, hover_image);
+```
+
+The path is absolute or relative to the project root. The IDE reads the file and
+shows a thumbnail; the plugin returns no HTML, and URLs are not fetched. It needs
+the `project.read` capability and a trusted project. PNG, JPEG, GIF and WebP files
+up to 10 MiB and 32 megapixels are shown. Without the grant, in Restricted Mode,
+and for a file that is outside the project (also through `..` or a link), missing,
+of another format or over a limit, only the text shows. When several plugins name
+a picture, the first usable one shows. See the `hover-image` fixture.
 
 #### Deferred mouse-hover documentation
 
@@ -3184,6 +3280,18 @@ host-document UTF-16 coordinates. The editor refreshes them after edits
 (300 ms debounce) and highlights each slice using the embedded language's
 CodeMirror parser and current color scheme, over the host tokens.
 
+To choose an embedded language from a template's target file name (API 1.28), strip the
+template suffix and ask the host with `host::language_for_path`, instead of keeping a
+hardcoded extension map:
+
+```rust
+let base = doc.path.strip_suffix(".j2").unwrap_or(&doc.path);
+let Some(language) = openidea_plugin::host::language_for_path(base) else {
+    return vec![];
+};
+// use `language` for Injection { range, language }
+```
+
 Completion, hover, diagnostics and additional language features use embedded
 languages' **plugin** providers. A virtual document keeps the original path,
 version and newlines, replaces text outside all ranges of that language with
@@ -3299,7 +3407,9 @@ path = "snippets/sql.json"
 `prefix` and `body` each accept a string or an array of strings (body lines
 join with newlines). Numbered `$1`, `${1:default}` and final `$0` placeholders
 use the existing linked live-template fields, in numeric tab order; `\$`
-escapes a literal dollar. They appear in completion, Tab expansion and
+escapes a literal dollar. VS Code's file, clipboard and date variables
+(`$TM_FILENAME_BASE`, `$CLIPBOARD`, `$CURRENT_YEAR`…) are filled in; other names
+and transforms stay as written. They appear in completion, Tab expansion and
 Settings › Editor › Live Templates, grouped by the plugin name and read-only.
 Disabling or removing the plugin removes them. Plugin locales translate
 `description`; prefixes and bodies remain code. Installation and
@@ -3351,6 +3461,18 @@ the plugin; keep it in the plugin's state until it is polled. In tests,
 `MockHost::finish_fetches()` finishes the started requests and returns the
 timer events to deliver.
 
+Redirects can be turned off for one request (API 1.28), so that its credentials and
+data stay within the endpoint it names:
+`host::fetch_with_options(request, &HttpOptions::default().follow_redirects(false))`,
+and likewise `host::fetch_stream_with_options` and `host::start_fetch_with_options`
+(`net.fetch-with-options`, `net.fetch-stream-with-options`, `net.start-with-options`).
+The first response is then the outcome: a `3xx` arrives with its status, headers and
+body, and its `location` is not contacted, even on the same origin. Secrets echoed in
+it are replaced by their placeholders as in any response. The functions without
+options follow redirects as before. In tests, `MockHost::request_options()` returns
+the options of each request. The sample is
+`crates/ide-plugin/tests/fixtures/net-redirects`.
+
 A plugin with `net:ask` (API 1.5) may reach an HTTPS (or loopback) host that is
 not in the manifest: the first request asks the user, naming the plugin and the
 full host, with **Allow once**, **Always allow** and **Deny**. "Always" is
@@ -3363,23 +3485,27 @@ so the plugin should tell the user to run the action once interactively. Plain H
 to other hosts never goes through this flow: declare `net.http:<host>`. A
 manifest using `net:ask` declares `engines.openidea = "^1.5"`.
 
-A setting-derived grant, `net:setting:<key>` (API 1.18), names a `string` setting of
-the plugin's own schema instead of a host; `net.http:setting:<key>` is the same
-over plain HTTP. The key is checked at install like the other manifest checks, and
-the manifest declares `engines.openidea = "^1.18"`. When the user applies the
-setting's value in Settings, separate bare hosts or HTTP(S) URLs with whitespace
-(spaces or newlines). An invalid item rejects the whole value. Each transport's
-dialog lists the distinct pending hosts and states plainly that a `net.http:` connection
-is unencrypted. **Deny is the default**: only an explicit approval materializes the
-host, which then behaves exactly like a `net:<host>` (or `net.http:<host>`) grant —
-all ports, no subdomains, `*` refused, redirects unchanged. A value that reaches the
-plugin any other way (a hand-edited settings file, a project settings file, a value
-written by the plugin itself) is not approved: the plugin's permissions show the host
-as pending with an **Approve** action. Reordering addresses or editing paths retains approvals.
-Removing a host drops its approval; adding it back requires new consent. The approved hosts are
-listed next to the `net:ask` ones and revocable. Unattended calls to a pending or
-revoked host return `denied` without a dialog, like `net:ask`; on remote hosts the
-approval is kept for the session only.
+A setting-derived grant, `net:setting:<key>` (API 1.18), names a `string` or
+`array` setting of the plugin's own schema instead of a host; `net.http:setting:<key>`
+is the same over plain HTTP. The key is checked at install like the other manifest
+checks, and the manifest declares `engines.openidea = "^1.18"`, or `"^1.28"` for an `array`. A `string` setting
+lists bare hosts or HTTP(S) URLs separated by whitespace (spaces or newlines). A
+string array parses each item as one host. An object table takes hosts only from
+columns whose schema is `"format": "uri"`; username, password and other columns
+are never hosts. An array table with no such column fails the install check. An
+invalid item rejects the whole value. Each transport's dialog lists the distinct
+pending hosts and states plainly that a `net.http:` connection is unencrypted.
+**Deny is the default**: only an explicit approval materializes the host, which
+then behaves exactly like a `net:<host>` (or `net.http:<host>`) grant — all ports,
+no subdomains, `*` refused, redirects unchanged. A value that reaches the plugin
+any other way (a hand-edited settings file, a project settings file, a value
+written by the plugin itself) is not approved: the plugin's permissions show the
+host as pending with an **Approve** action. Reordering addresses or rows, editing
+paths, or changing a non-URI column retains approvals. Removing a host drops its
+approval; adding it back requires new consent. The approved hosts are listed next
+to the `net:ask` ones and revocable. Unattended calls to a pending or revoked host
+return `denied` without a dialog, like `net:ask`; on remote hosts the approval is
+kept for the session only.
 
 A host answer covers all ports of that host, like `net:<host>`, and never
 covers subdomains or wildcard patterns. IDNs are shown in ASCII (punycode);
@@ -4140,6 +4266,10 @@ web = "web/index.html"
 frames = ["https://play.example.com"]
 ```
 
+For local servers with dynamic ports, use `http://localhost:*` or
+`http://127.0.0.1:*` with the corresponding `net:localhost` or `net:127.0.0.1`
+capability. Wildcard ports are not supported for other origins.
+
 The HTML files under that page's directory are served with `frame-src` set to
 the declared origins whose capability the user granted (`frame-src 'none'`
 when none is), and are revalidated rather than cached, so declining or
@@ -4783,6 +4913,31 @@ register_plugin!(Functions, launch_configurations);
 A component exporting both uses `launch-configurations`. Plugins that call
 `run.start(config, args, true)` on such a configuration get the same Debug.
 
+For a native executable produced by a separate compiler, use
+`Debugger::LaunchBuilt` (API 1.28):
+
+```rust
+debugger: Some(Debugger::LaunchBuilt {
+    build: DebugBuildCommand {
+        program: "c3c".into(),
+        args: vec!["build".into(), "app".into()],
+    },
+    program: "build/app".into(),
+    args: vec![],
+}),
+```
+
+Run still starts the configuration's own command (for example, `c3c run app`).
+Debug first runs the build command in the Run window, using the plugin's
+approved `process:` grant, and only launches the executable under CodeLLDB
+if the build succeeds. The executable path is relative to the project root
+(not the configuration's working directory), including any platform-specific
+suffix or custom output name. Paths escaping the root, including through
+symlinks created by the build, are rejected. The project must be trusted.
+The SDK encodes this as `debugger.other` with kind `launch-built` and data
+`{"build":{"program":"c3c","args":["build","app"]},"program":"build/app","args":[],"debugger":"native"}`;
+an older host ignores the unknown extension kind.
+
 #### Output transport: pipes or PTY (API 1.18)
 
 Plugins targeting API 1.18+ can request either piped console output (`Pipes`, the
@@ -5195,9 +5350,11 @@ For a model-profile table, use:
 
 Table cells support scalar types, including enums. Rows edit inline; new rows
 use each column's default. Nested collections are unsupported. Arrays default
-to `[]` and contain at most 1,000 entries. A plugin can declare at most 32 pages,
-200 settings across pages, and 32 actions per page. Field and table-column order
-follows the schema; duplicate property keys are rejected, including table columns.
+to `[]` and contain at most 1,000 entries. A string column may set
+`"format": "uri"` (API 1.28) so a `net:setting:` grant can take hosts from that column.
+A plugin can declare at most 32 pages, 200 settings across pages, and 32
+actions per page. Field and table-column order follows the schema; duplicate
+property keys are rejected, including table columns.
 
 Edits use the normal Apply/OK/Cancel flow. Reset discards only the current page’s
 edits, including when several pages edit one plugin. Invalid collection edits

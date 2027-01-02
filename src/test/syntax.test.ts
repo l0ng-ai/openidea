@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { EditorSelection, EditorState } from "@codemirror/state";
-import { syntaxTree } from "@codemirror/language";
+import { Language, defineLanguageFacet, ensureSyntaxTree, syntaxTree } from "@codemirror/language";
+import { NodeType, Parser, Tree, type Input, type PartialParse } from "@lezer/common";
 import { classHighlighter, highlightTree } from "@lezer/highlight";
 import { findLanguageDescription, loadSupport } from "@/editor/core/cm/languages";
 import { completedSyntaxState, completedSyntaxTree } from "./syntax";
@@ -74,6 +75,53 @@ it.each(cases)(
     }
   },
 );
+
+/** Takes 5 ms for every `step` characters. */
+class SlowParser extends Parser {
+  constructor(private step: number) {
+    super();
+  }
+
+  createParse(input: Input): PartialParse {
+    const { step } = this;
+    let pos = 0;
+    let stop: number | null = null;
+    return {
+      get parsedPos() {
+        return pos;
+      },
+      get stoppedAt() {
+        return stop;
+      },
+      stopAt(at) {
+        stop = at;
+      },
+      advance() {
+        const end = stop ?? input.length;
+        if (pos >= end) return new Tree(NodeType.none, [], [], end);
+        const started = performance.now();
+        while (performance.now() - started < 5);
+        pos += step;
+        return null;
+      },
+    };
+  }
+}
+
+it("finishes the parse of a new or changed state on a slow machine", () => {
+  const slow = new Language(defineLanguageFacet(), new SlowParser(1));
+  const state = EditorState.create({ doc: "one two", extensions: [slow] });
+  expect(syntaxTree(state).length).toBe(7);
+  const changed = state.update({ changes: { from: 7, insert: " three" } }).state;
+  expect(syntaxTree(changed).length).toBe(13);
+});
+
+it("keeps the time limit of code that asks for the tree itself", () => {
+  const slow = new Language(defineLanguageFacet(), new SlowParser(1000));
+  const state = EditorState.create({ doc: "x".repeat(100_000), extensions: [slow] });
+  expect(syntaxTree(state).length).toBe(3000);
+  expect(ensureSyntaxTree(state, state.doc.length, 20)).toBeNull();
+});
 
 it("preserves states without a language for lexical fallback tests", () => {
   const state = EditorState.create({ doc: "f(a[b])" });

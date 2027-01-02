@@ -357,6 +357,8 @@ web = "web/index.html"
 frames = ["https://play.example.com"]   # 最多 16 个来源
 ```
 
+本地服务器使用动态端口时，可以声明 `http://localhost:*` 或 `http://127.0.0.1:*`，并申请对应的 `net:<host>` 权限。
+
 该目录下的页面获得的 `frame-src` 只包含用户已授权的声明来源；权限被拒绝或撤销的来源会被去掉，不声明 `frames`
 的页面不能嵌入任何内容。被嵌入的页面保留框架的沙箱（可运行脚本、不透明源、没有 cookie 和存储），拿不到
 `window.openidea`，插件页面自身仍然没有网络。拒绝被嵌入的站点（`X-Frame-Options`、`frame-ancestors`）会显示为空白。

@@ -407,8 +407,8 @@ function builtinTestsConfig(config: RunConfig, paths: string[][], name: string):
       args = [...config.args.filter((a) => !a.startsWith("-only-testing:")), ...xcodeOnlyTesting(paths)];
       break;
     case "unity": {
-      const filter = unityTestFilterForPaths(paths);
-      if (!filter) return null;
+      const filter = unityTestFilterForPaths(paths, config.params?.filter);
+      if (filter === null) return null;
       return { ...config, params: { ...config.params, filter }, name, detected: true, env: { ...config.env } };
     }
     default:

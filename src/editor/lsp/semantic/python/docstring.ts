@@ -30,7 +30,7 @@ export function stringExpression(node: SyntaxNode, text: Text): boolean {
     return /^(?:r|u|ru|ur)?$/i.test(prefix);
   }
   const parts: SyntaxNode[] = [];
-  for (let child = node.firstChild; child; child = child.nextSibling) parts.push(child);
+  for (let child = node.firstChild; child; child = child.nextSibling) if (child.name !== "Comment") parts.push(child);
   if (node.name === "ContinuedString") return parts.length > 0 && parts.every((part) => stringExpression(part, text));
   if (node.name === "ParenthesizedExpression") {
     const expressions = parts.filter((child) => child.name !== "(" && child.name !== ")");
@@ -49,14 +49,12 @@ function functionNamedAt(node: SyntaxNode | null, head: number): SyntaxNode | nu
   return null;
 }
 
-/** The function whose name contains the caret, unless its first statement is already a docstring. */
-function functionAtCaret(view: EditorView): FunctionTarget | null {
+/** The function whose name contains `head`, unless its first statement is already a docstring. */
+function functionAt(view: EditorView, head: number): FunctionTarget | null {
   const state = view.state;
   const doc = docOf(view);
-  const selection = state.selection.main;
-  if (doc?.uiMode !== "Python" || doc.readOnly || state.readOnly || !selection.empty) return null;
-  const head = selection.head;
-  // Most lookups aren't on a function name, so check around the caret before parsing the rest.
+  if (doc?.uiMode !== "Python" || doc.readOnly || state.readOnly) return null;
+  // Most lookups aren't on a function name, so check around it before parsing the rest.
   const nearby = ensureSyntaxTree(state, Math.min(state.doc.length, head + 1), 50) ?? syntaxTree(state);
   if (!functionNamedAt(nearby.resolveInner(head, -1), head)) return null;
   const tree = pythonSyntax(state);
@@ -93,9 +91,10 @@ function docstringIndent(view: EditorView, target: FunctionTarget): string {
   return base + (state.facet(indentUnit) || "    ");
 }
 
-function insertPythonDocstring(view: EditorView): void {
+/** Inserts a docstring stub into the function whose name contains `head`. */
+export function insertPythonDocstring(view: EditorView, head: number): void {
   // Re-resolve after the popup was opened: a stale action must not edit a different function.
-  const target = functionAtCaret(view);
+  const target = functionAt(view, head);
   if (!target) return;
   const state = view.state;
   const indent = docstringIndent(view, target);
@@ -128,13 +127,17 @@ function insertPythonDocstring(view: EditorView): void {
 
 /** The local intention, available with the caret on a function name and no language server required. */
 export function pythonDocstringIntentions(view: EditorView): ContributedIntention[] {
-  if (!functionAtCaret(view)) return [];
+  const { empty, head } = view.state.selection.main;
+  if (!empty || !functionAt(view, head)) return [];
   return [
     {
       id: "python.insertDocstring",
       label: tx`Insert a documentation string stub`,
       icon: "bulb",
-      run: () => insertPythonDocstring(view),
+      run: () => {
+        const selection = view.state.selection.main;
+        if (selection.empty) insertPythonDocstring(view, selection.head);
+      },
     },
   ];
 }

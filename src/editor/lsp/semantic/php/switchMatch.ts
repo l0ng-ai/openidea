@@ -37,6 +37,7 @@ import { useProject } from "@/platform/project";
 import { holdFileDiagnostics, setFileDiagnostics } from "../../diagnostics";
 import { debounce, docOf } from "../../lsp";
 import { offsetsToRange } from "../../positions";
+import { tokens } from "./modernCalls";
 
 const INTENTION_ID = "php.replaceSwitchWithMatch";
 const INSPECT_DELAY = 300;
@@ -76,15 +77,6 @@ function hasCommentOrError(node: SyntaxNode): boolean {
 }
 
 const text = (doc: Text, node: SyntaxNode) => doc.sliceString(node.from, node.to);
-
-/** The leaf tokens of `node`, so that `$a[ 'k' ]` and `$a['k']` compare equal. */
-function tokens(node: SyntaxNode, doc: Text): string {
-  const out: string[] = [];
-  node.cursor().iterate((ref) => {
-    if (!ref.node.firstChild) out.push(doc.sliceString(ref.from, ref.to));
-  });
-  return out.join(" ");
-}
 
 /** PHP's own functions that return a boolean, with the `isset` and `empty` constructs. */
 const BOOLEAN_CALL = new RegExp(

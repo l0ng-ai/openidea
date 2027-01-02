@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { confirm } from "@/workbench/messages";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { executeAction, getAction, isActionEnabled, registerActions } from "@/platform/actions";
 import { clearContext, getContext, setContext } from "@/platform/context";
@@ -51,6 +52,11 @@ import {
   type BuildBackend,
   type BuildState,
 } from "./store";
+
+vi.mock("@/workbench/messages", async (original) => ({
+  ...(await original<typeof import("@/workbench/messages")>()),
+  confirm: vi.fn(async () => false),
+}));
 
 const err = (path: string | null, line: number, text = "cannot find symbol"): BuildMessage => ({
   severity: "error",
@@ -247,7 +253,8 @@ describe("build store batch flush", () => {
 type Note = Parameters<NotificationService["notify"]>[0];
 
 class FakeBackend implements BuildBackend {
-  calls: Array<{ kind: string; file: string | null; clear: string[]; cmake?: string }> = [];
+  calls: Array<{ kind: string; file: string | null; clear: string[]; cmake?: string; allowEngineChanges?: boolean }> =
+    [];
   cancelled: number[] = [];
   private finish?: (r: BuildResult) => void;
   private fail?: (e: unknown) => void;
@@ -259,8 +266,15 @@ class FakeBackend implements BuildBackend {
     clear: string[],
     onEvent: (e: BuildEvent) => void,
     cmake: string | null,
+    allowEngineChanges: boolean,
   ) {
-    this.calls.push({ kind, file, clear, ...(cmake ? { cmake } : {}) });
+    this.calls.push({
+      kind,
+      file,
+      clear,
+      ...(cmake ? { cmake } : {}),
+      ...(allowEngineChanges ? { allowEngineChanges } : {}),
+    });
     this.emit = onEvent;
     return new Promise<BuildResult>((resolve, reject) => {
       this.finish = resolve;
@@ -305,6 +319,9 @@ class FakeBackend implements BuildBackend {
       this.finish = resolve;
       this.fail = reject;
     });
+  }
+  unrealClean(dir: string, allow: boolean, _request: number, clear: string[], onEvent: (e: BuildEvent) => void) {
+    return this.run("clean", dir, _request, clear, onEvent, null, allow);
   }
   dotnetEf(
     file: string,
@@ -393,6 +410,55 @@ describe("build feature", () => {
     setContext("build.maven", false);
     setContext("build.gradle", false);
     clearContext("editorPath");
+  });
+
+  describe("a build that would change the Unreal Engine", () => {
+    const changes = { deletes: true, count: 7620, files: ["D:\\UE\\UnrealEditor.exe"], editor: true };
+    const stopped = { ...result([], false), system: "unreal" as const, engineChanges: changes };
+    const calls = () => fake.calls.map((c) => [c.kind, !!c.allowEngineChanges]);
+
+    it("asks, and does nothing more without a yes", async () => {
+      vi.mocked(confirm).mockResolvedValueOnce(false);
+      const done = startBuild("rebuild");
+      await act(async () => {});
+      fake.resolve(stopped);
+      await act(() => done);
+      expect(vi.mocked(confirm).mock.lastCall?.[0]).toMatchObject({ ok: "Delete and Rebuild", focusCancel: true });
+      const { message } = vi.mocked(confirm).mock.lastCall![0];
+      expect(message).toContain("This also rebuilds the Unreal Engine");
+      expect(message).not.toContain("UnrealEditor.exe");
+      expect(calls()).toEqual([["rebuild", false]]);
+      expect(getContext()["build.lastStatus"]).toBe("cancelled");
+      expect(notes).toEqual([]);
+    });
+
+    it("runs again with the change allowed after a yes", async () => {
+      vi.mocked(confirm).mockResolvedValueOnce(true);
+      const done = startBuild("rebuild");
+      await act(async () => {});
+      fake.resolve(stopped);
+      await vi.waitFor(() => expect(calls()).toHaveLength(2));
+      fake.resolve({ ...result([], true), system: "unreal" });
+      await act(() => done);
+      expect(calls()).toEqual([
+        ["rebuild", false],
+        ["rebuild", true],
+      ]);
+      expect(getContext()["build.lastStatus"]).toBe("success");
+    });
+
+    it("cleans only an Unreal Engine project, asking the same way", async () => {
+      expect(isActionEnabled(getAction("build.cleanProject")!)).toBe(false);
+      useProject.setState({ project: { root: "/p", name: "demo", unreal: {} } as never });
+      expect(isActionEnabled(getAction("build.cleanProject")!)).toBe(true);
+      vi.mocked(confirm).mockResolvedValueOnce(false);
+      void executeAction("build.cleanProject");
+      await act(async () => {});
+      fake.resolve(stopped);
+      await vi.waitFor(() => expect(getContext()["build.lastStatus"]).toBe("cancelled"));
+      expect(vi.mocked(confirm).mock.lastCall?.[0]).toMatchObject({ ok: "Delete" });
+      expect(calls()).toEqual([["clean", false]]);
+    });
   });
 
   it("shows dotnet format in the Build window, reruns it and publishes no build completion", async () => {

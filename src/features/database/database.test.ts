@@ -11,6 +11,7 @@ import {
   hasEdits,
   idleTargets,
   matchesPattern,
+  parseDelimited,
   parseGridPaste,
   parseSourceUrl,
   schemaSwitchable,
@@ -20,6 +21,7 @@ import {
   sshLabel,
   targetOf,
   toCsv,
+  toSeparated,
   toTsv,
 } from "./model";
 import { OUTPUT_TAB, closeResult, listsDatabases, pageable, useDatabase, type ResultTab } from "./store";
@@ -74,6 +76,12 @@ describe("clipboard formats", () => {
         ],
       ),
     ).toBe('id,note\r\n1,"say ""hi"", ok"\r\n2,');
+  });
+
+  it.each(["|", ";"])("reads a lone CR and a leading U+FEFF back from text separated by %s", (separator) => {
+    const roundTrip = (rows: string[][]) => parseDelimited(toSeparated(separator, null, rows), separator);
+    expect(roundTrip([["a\rb", "c"]])).toEqual([["a\rb", "c"]]);
+    expect(roundTrip([["\uFEFFa", "b"]])).toEqual([["\uFEFFa", "b"]]);
   });
 });
 

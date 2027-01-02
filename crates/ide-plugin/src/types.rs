@@ -1001,6 +1001,8 @@ pub struct HttpRequest {
     pub timeout: Duration,
     /// Grants checked again before following a redirect.
     pub grants: Vec<ide_extension::Capability>,
+    /// When false, the first response is the outcome, also when it is a redirect.
+    pub follow_redirects: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1209,6 +1211,8 @@ pub struct SemanticToken {
 pub struct PluginHover {
     pub markdown: String,
     pub range: Option<ide_core::Range>,
+    /// The project picture the plugin named, as it wrote it: not checked yet.
+    pub image: Option<String>,
 }
 
 /// The optional rename policy's decision for one anchor and proposed name.

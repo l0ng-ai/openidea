@@ -470,7 +470,12 @@ export function ProblemsView() {
             shortcut: shortcutLabel("code.showIntentions") ?? undefined,
             run: () => void showQuickFixes(t.path, t.d),
           },
-          { id: "jump", label: "Jump to Source", shortcut: "F4", run: () => void open(t.path, t.d) },
+          {
+            id: "jump",
+            label: "Jump to Source",
+            shortcut: shortcutLabel("view.jumpToSource", "F4"),
+            run: () => void open(t.path, t.d),
+          },
           { kind: "separator" },
           {
             id: "copy",

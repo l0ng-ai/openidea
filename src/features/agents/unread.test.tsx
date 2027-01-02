@@ -357,7 +357,7 @@ describe("agent unread activity", () => {
     try {
       withMuted([]);
       finished();
-      expect(playSound).toHaveBeenCalledExactlyOnceWith("chime");
+      expect(playSound).toHaveBeenCalledExactlyOnceWith("chime", 50);
       expect(backend.notify).toHaveBeenLastCalledWith(expect.objectContaining({ silent: true }));
 
       emit({ type: "attention", task: "one", eventId: "one:input:1", reason: "input" });

@@ -10,6 +10,7 @@ import { EditorView } from "@codemirror/view";
 import { DataView } from "./DataView";
 import { boundRange, Grid, gridRowHeight } from "./Grid";
 import { useProject } from "@/platform/project";
+import { notifications, provideNotificationService } from "@/workbench/contributions";
 import { CELL_PREVIEW_LIMIT, cellPreview } from "./cellPreview";
 import { exportData } from "./export";
 import { installCellActions } from "./cellActions";
@@ -2117,6 +2118,7 @@ describe("the data view's context menu (DataGrip)", () => {
 
   it.each([
     ["sql", "INSERT INTO cities (id, city) VALUES (2, 'Beijing');"],
+    ["sqlMultirow", "INSERT INTO cities (id, city)\nVALUES  (2, 'Beijing');"],
     ["sqlUpdates", "UPDATE cities SET city = 'Beijing' WHERE id = 2;"],
     ["sqlDeletes", "DELETE FROM cities WHERE id = 2;"],
   ] as const)("copies selected rows with the %s extractor on plain ⌘C", async (format, expected) => {
@@ -2245,6 +2247,7 @@ describe("the data view's context menu (DataGrip)", () => {
     ["markdown", "| city |\n| --- |\n| Beijing |"],
     ["csvHeader", "city\r\nBeijing"],
     ["tsvHeader", "city\nBeijing"],
+    ["semicolon", "Beijing\n"],
     ["html", "<table>\n<thead><tr><th>city</th></tr></thead>\n<tbody>\n<tr><td>Beijing</td></tr>\n</tbody>\n</table>"],
   ] as const)("copies only selected cells as %s on Ctrl+C", async (format, expected) => {
     const writeText = vi.fn().mockResolvedValue(undefined);
@@ -2265,6 +2268,106 @@ describe("the data view's context menu (DataGrip)", () => {
     fireEvent.keyDown(screen.getByRole("grid"), { key: "c", ctrlKey: true });
     await waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith(expected));
     expect(table).not.toHaveBeenCalled();
+  });
+
+  it("says so when a copy is longer than a text can be", async () => {
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const previousNotifications = notifications();
+    const notify = vi.fn();
+    provideNotificationService({ notify });
+    // One text of 64 MiB in nine rows: more than the 512 MiB the engine can put in one string.
+    const note = "x".repeat(2 ** 26);
+    render(
+      <DataView
+        columns={[{ name: "note", type: "text" }]}
+        rowCount={9}
+        value={() => note}
+        panel={null}
+        onPanelChange={() => {}}
+        extractor={{ value: "pretty", onChange: () => {}, table: () => null }}
+      />,
+    );
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "a", ctrlKey: true });
+    await act(async () => fireEvent.keyDown(screen.getByRole("grid"), { key: "c", ctrlKey: true }));
+    expect(notify.mock.calls).toEqual([
+      [{ level: "error", title: "Cannot export data", body: "Invalid string length" }],
+    ]);
+    expect(writeText).not.toHaveBeenCalled();
+    provideNotificationService(previousNotifications);
+  });
+
+  it("keeps the clipboard and says why when two columns to copy as an INSERT share a name", async () => {
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const previousNotifications = notifications();
+    const notify = vi.fn();
+    provideNotificationService({ notify });
+    const joined = [
+      { name: "name", type: "text" },
+      { name: "name", type: "text" },
+    ];
+    render(
+      <DataView
+        columns={joined}
+        rowCount={2}
+        value={value}
+        panel={null}
+        onPanelChange={() => {}}
+        extractor={{
+          value: "sql",
+          onChange: () => {},
+          table: () => ({ columns: joined, rows: data, table: "cities", driver: "sqlite" }),
+        }}
+      />,
+    );
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "a", ctrlKey: true });
+    await act(async () => fireEvent.keyDown(screen.getByRole("grid"), { key: "c", ctrlKey: true }));
+    expect(notify.mock.calls).toEqual([
+      [
+        {
+          level: "error",
+          title: "Cannot export data",
+          body: "More than one column is named 'name', and an INSERT sets a column only once. Rename them in the query with AS.",
+        },
+      ],
+    ]);
+    expect(writeText).not.toHaveBeenCalled();
+    provideNotificationService(previousNotifications);
+  });
+
+  it("names the grid's row when a cell to copy cannot be written as XML", async () => {
+    const writeText = vi.fn();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    const previousNotifications = notifications();
+    const notify = vi.fn();
+    provideNotificationService({ notify });
+    const notes = ["one", "a\u0001b"];
+    render(
+      <DataView
+        columns={[{ name: "note", type: "text" }]}
+        rowCount={2}
+        value={(row) => notes[row]!}
+        firstRowNumber={501}
+        panel={null}
+        onPanelChange={() => {}}
+        extractor={{ value: "xml", onChange: () => {}, table: () => null }}
+      />,
+    );
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[1]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    await act(async () => fireEvent.keyDown(screen.getByRole("grid"), { key: "c", ctrlKey: true }));
+    expect(notify.mock.calls).toEqual([
+      [
+        {
+          level: "error",
+          title: "Cannot export data",
+          body: "Row 502, column 'note' holds a character that XML cannot contain (U+0001).",
+        },
+      ],
+    ]);
+    expect(writeText).not.toHaveBeenCalled();
+    provideNotificationService(previousNotifications);
   });
 
   it("keeps non-SQL extractors working from the context menu Copy item", async () => {

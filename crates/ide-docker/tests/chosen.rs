@@ -51,6 +51,7 @@ fn own_process(test: &str, body: impl FnOnce(&Path)) {
         .args(["--exact", test, "--nocapture"])
         .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
         .env("OPENIDEA_TEST_ENGINES", dir.path())
+        .env("XDG_CONFIG_HOME", dir.path())
         .env_remove("OPENIDEA_DOCKER")
         .status();
     assert!(run.unwrap().success());
@@ -180,6 +181,68 @@ fn podman_with_its_machine_off_is_not_running() {
         assert_eq!(binary(&DEFAULT).unwrap(), dir.join("podman"));
         script(&dir.join("podman"), PODMAN);
         assert_eq!(test_cli(&settings(ContainerEngine::Podman, "")).unwrap(), "Podman 5.7.0");
+    });
+}
+
+/// What Podman 5.7 prints while the machine at port 36565 is off.
+const UNREACHABLE: &str = "Cannot connect to Podman. Please verify your connection to the Linux system using `podman system connection list`, or try `podman machine init` and `podman machine start` to manage a new Linux VM
+Error: unable to connect to Podman socket: failed to connect: dial tcp 127.0.0.1:36565: connect: connection refused: ssh://core@127.0.0.1:36565/run/user/1000/podman/podman.sock";
+
+/// Podman as on macOS and Windows: it reaches its engine only through the machine `work`, which is off.
+fn podman_with_a_stopped_machine(dir: &Path) {
+    std::fs::write(dir.join("said"), UNREACHABLE).unwrap();
+    std::fs::write(dir.join("list"), "0").unwrap();
+    let podman = format!(
+        r#"case "$*" in
+"machine list --format json") echo '[{{"Name":"work","Running":false,"Starting":false,"Port":36565}}]'; exit $(cat '{0}/list');;
+version\ *|*\ version\ *|container\ stop*) cat '{0}/said' >&2; exit 125;;
+esac
+{PODMAN}"#,
+        dir.display()
+    );
+    script(&dir.join("podman"), &podman);
+}
+
+fn machine_calls(dir: &Path) -> Vec<String> {
+    let calls = std::fs::read_to_string(dir.join("podman.calls")).unwrap_or_default();
+    calls.lines().filter(|call| call.starts_with("machine")).map(str::to_owned).collect()
+}
+
+#[test]
+fn a_stopped_podman_machine_is_named_whoever_asks() {
+    own_process("a_stopped_podman_machine_is_named_whoever_asks", |dir| {
+        let machines = dir.join("containers/podman/machine/qemu");
+        std::fs::create_dir_all(&machines).unwrap();
+        std::fs::write(machines.join("work.json"), "{}").unwrap();
+        podman_with_a_stopped_machine(dir);
+        start(&settings(ContainerEngine::Podman, ""));
+        let off = "The Podman machine 'work' is not running";
+        assert_eq!(availability(&DEFAULT), DockerAvailability::Unusable { message: off.into() });
+        let stop = ide_docker::container_op(&DEFAULT, &["web".into()], ide_docker::ContainerOp::Stop);
+        assert_eq!(stop.unwrap_err().message, off);
+        assert!(machine_calls(dir).iter().all(|call| call == "machine list --format json"), "started unasked");
+        // A list that failed names nothing, whatever it printed.
+        std::fs::write(dir.join("list"), "125").unwrap();
+        assert!(matches!(availability(&DEFAULT), DockerAvailability::DaemonDown { .. }));
+        let stop = ide_docker::container_op(&DEFAULT, &["web".into()], ide_docker::ContainerOp::Stop);
+        assert_eq!(stop.unwrap_err().message, UNREACHABLE);
+    });
+}
+
+/// Also when Podman left a lock or a folder where a machine was.
+#[test]
+fn without_a_machine_nothing_changes() {
+    own_process("without_a_machine_nothing_changes", |dir| {
+        std::fs::create_dir_all(dir.join("containers/podman/machine/qemu/old.json")).unwrap();
+        std::fs::write(dir.join("containers/podman/machine/qemu/old.lock"), "").unwrap();
+        podman_with_a_stopped_machine(dir);
+        start(&settings(ContainerEngine::Podman, ""));
+        let first = UNREACHABLE.lines().next().unwrap().to_owned();
+        assert_eq!(availability(&DEFAULT), DockerAvailability::DaemonDown { message: first, context: None });
+        let stop = ide_docker::container_op(&DEFAULT, &["web".into()], ide_docker::ContainerOp::Stop);
+        assert_eq!(stop.unwrap_err().message, UNREACHABLE);
+        assert!(run_env(&DEFAULT).is_ok() && devcontainer_cli().is_ok());
+        assert_eq!(machine_calls(dir), [""; 0]);
     });
 }
 

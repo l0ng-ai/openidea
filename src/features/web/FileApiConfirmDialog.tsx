@@ -11,6 +11,12 @@ export function FileApiConfirmHost() {
 
 function FileApiConfirmDialog({ prompt: p }: { prompt: FileApiConfirmPrompt }) {
   const tx = useTx();
+  const source =
+    p.source === "an external web page"
+      ? tx("an external web page")
+      : p.source === "an app on this computer"
+        ? tx("an app on this computer")
+        : p.source;
   const target = p.line != null ? `${p.path}:${p.line}` : p.path;
   const cancel = () => answerFileApiConfirm(p, false);
   const open = () => answerFileApiConfirm(p, true);
@@ -28,7 +34,7 @@ function FileApiConfirmDialog({ prompt: p }: { prompt: FileApiConfirmPrompt }) {
       ]}
     >
       <div className={styles.confirmBody}>
-        <div>{tx`An external request from ${p.source} wants to open:`}</div>
+        <div>{tx`An external request from ${source} wants to open:`}</div>
         <div className={styles.confirmPath}>{target}</div>
         <div>{tx("Allow opening files from this source?")}</div>
       </div>

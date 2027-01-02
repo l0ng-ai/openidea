@@ -33,8 +33,8 @@ import {
   DataView,
   ExtractorSelect,
   PanelToggle,
-  type ExtractorFormat,
   exportMenu,
+  useExtractor,
   type DataPanel,
 } from "./DataView";
 import { queryTable, type ExportData } from "./export";
@@ -61,7 +61,7 @@ import {
 } from "./resultEditing";
 import { ALL_ROWS, formatElapsed, pageWindow, supportsAllRows } from "./resultView";
 import { resultTabMenu } from "./resultTabActions";
-import { nameMatcher } from "./sql/dialect";
+import { columnKey } from "./sql/dialect";
 import {
   OUTPUT_TAB,
   activeResultFor,
@@ -90,6 +90,7 @@ import {
   type ResultTab,
 } from "./store";
 import { EditButtons } from "./EditButtons";
+import { StatementButton } from "./StatementPopup";
 import styles from "./Database.module.css";
 import { registerTableEditor, tableEditorChanged, type TableEditorHandle } from "./tableEditorFocus";
 import { tx, txNumber } from "@/platform/i18n";
@@ -320,7 +321,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
   const [view, setView] = useState<"table" | "chart">("table");
   const [panel, setPanel] = useState<DataPanel | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [extractor, setExtractor] = useState<ExtractorFormat>("csv");
+  const [extractor, setExtractor] = useExtractor();
   const r = tab.outcome.result;
   const columns = useMemo(() => (r ? r.columns.map((c) => ({ name: c.name, type: c.typeName })) : []), [r]);
   const source = useDatabase((s) => s.sources.find((source) => source.id === splitTarget(tab.sourceId).id));
@@ -331,10 +332,10 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
   const text = tab.outcome.statement.text;
   const editability = useMemo(() => resultEditability(text, driver), [text, driver]);
   const model = useDatabase((s) => s.completion[tab.sourceId]) ?? null;
-  const target = useMemo(
-    () => (editability.kind === "editable" ? resolveTarget(editability, model, tab.schema) : null),
-    [editability, model, tab.schema],
-  );
+  const target = useMemo(() => {
+    if (editability.kind !== "editable" || tab.sessionTables === "all") return null;
+    return resolveTarget(editability, model, tab.sessionTables === "unqualified" ? "" : tab.schema);
+  }, [editability, model, tab.schema, tab.sessionTables]);
   const queryExport = useMemo(() => {
     const exported = queryTable(text, driver, tab.schema, model);
     return { ...exported, target: exported.target ?? quoteIdent(exported.table, driver) };
@@ -356,10 +357,8 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
   };
   const resultNames = useMemo(() => r?.columns.map((c) => c.name) ?? [], [r]);
   const eq = useMemo(
-    () =>
-      driver === "postgres" || driver === "oracle" || driver === "sqlServer" || driver === "snowflake"
-        ? (a: string | null | undefined, b: string | null | undefined) => !!a && a === b
-        : nameMatcher(driver),
+    () => (a: string | null | undefined, b: string | null | undefined) =>
+      !!a && !!b && columnKey(a, driver) === columnKey(b, driver),
     [driver],
   );
   const sources = useMemo(
@@ -391,6 +390,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
           primaryKey: !!pk?.includes(c.name),
           nullable: d?.nullable,
           default: d?.default ?? null,
+          generation: d?.generation,
         };
       }),
     [columns, pk, detailsValue, sources, eq],
@@ -451,11 +451,14 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     }
   };
 
+  /** Whether an edit can write this column: one of the table, and not one the database computes. */
+  const writable = (col: number) => !!sources[col] && gridColumns[col]!.generation !== "computed";
+
   const editRows = (left: number, rows: GridEditRow[]) => {
     if (!editable || busy || !r) return;
     const columnName = (displayCol: number) => {
       const col = order?.[displayCol] ?? displayCol;
-      return sources[col] ? resultNames[col]! : null;
+      return writable(col) ? resultNames[col]! : null;
     };
     setEdits((e) =>
       stageGridEdits(e, loaded, left, rows, columnName, (row, col) => cellOf(r, row, order?.[col] ?? col)),
@@ -485,7 +488,9 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
   // Duplicate Row selects the first copy, scrolling to it: the copies go to the end of the page.
   const [revealCell, setRevealCell] = useState<{ row: number; col: number } | null>(null);
   const duplicateSelected = async (rows: number[]) => {
-    const copy = resultNames.flatMap((name, index) => (sources[index] && !pk?.includes(name) ? [{ name, index }] : []));
+    const copy = resultNames.flatMap((name, index) =>
+      writable(index) && !pk?.includes(name) ? [{ name, index }] : [],
+    );
     if (!rows.length || !r) return;
     // The page carries only the start of a long value, and a copy of that would be submitted.
     const cut = rows.flatMap((row) =>
@@ -569,6 +574,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     }
   };
 
+  const firstRowNumber = (tab.page ?? 0) * (tab.pageSize ?? 0) + 1;
   /** The result to export or copy: the whole values, not the starts the page carries. */
   const exportSource = async (): Promise<ExportData | null> => {
     if (!r) return null;
@@ -586,9 +592,10 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
       }
     }
     return {
-      columns: displayColumns.map((c) => ({ name: c.name, type: c.type, primaryKey: c.primaryKey })),
+      columns: displayColumns.map(({ name, type, primaryKey, generation }) => ({ name, type, primaryKey, generation })),
       rows: order ? rowsOf(r).map((row) => order.map((i) => row[i]!)) : rowsOf(r),
       driver,
+      rowNumber: (row) => firstRowNumber + row,
       ...queryExport,
     };
   };
@@ -690,6 +697,12 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
     else if (driver === "clickhouse") notice = tx("Use the query console to change ClickHouse data.");
     else if (readOnlySource) notice = tx("Read-only data source.");
     else if (editability.kind === "readonly") notice = readonlyNotice(editability.reason);
+    else if (tab.sessionTables === "all")
+      notice = tx("Read-only: USE or a temporary table in this console may have changed which table the query reads.");
+    else if (!target && tab.sessionTables)
+      notice = tx(
+        "Read-only: this console changed its schema or created a temporary table. To edit, write the table name with its schema.",
+      );
     else if (!target) notice = tx("Read-only: the table schema could not be identified in the result database.");
     else if (detailsValue && tablePkCount > 0 && duplicateNames)
       notice = tx("Read-only: the result has several columns with the same name.");
@@ -746,6 +759,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
           onClick={(e) => void showExport({ x: e.clientX, y: e.clientY })}
         />
         {view === "table" && <PanelToggle panel={panel} onChange={setPanel} />}
+        <StatementButton tab={tab} busy={busy} onExecute={rerun} />
         {view === "table" && <TableColoringMenu />}
         {onClose && <IconButton icon="close" title="Close" onClick={onClose} />}
       </Toolbar>
@@ -780,7 +794,7 @@ export function Result({ tab, onClose }: { tab: ResultTab; onClose?: () => void 
               extractor={{ value: extractor, onChange: setExtractor, table: exportSource }}
               searchOpen={searchOpen}
               onSearchOpenChange={setSearchOpen}
-              firstRowNumber={(tab.page ?? 0) * (tab.pageSize ?? 0) + 1}
+              firstRowNumber={firstRowNumber}
               pager={<Pager tab={tab} disabled={busy} />}
               aria-label={tab.title}
               rowState={(row) => (row >= loaded ? "inserted" : edits.deletes.has(row) ? "deleted" : null)}

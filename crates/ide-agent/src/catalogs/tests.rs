@@ -530,6 +530,7 @@ async fn an_aged_catalog_reuses_its_discovery_session_for_refresh_and_one_new_ta
         created_ms: None,
         in_use: false,
         forkable: false,
+        parent_session_id: None,
         worktree: None,
     });
     let import = manager.import_session(PROVIDER, "discovery-only");
