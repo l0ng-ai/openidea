@@ -210,7 +210,7 @@ impl Container {
         let mut cmd = Command::new(program);
         let home = self.0.path();
         cmd.env_clear().current_dir(folder).env("HOME", home).env("PATH", std::env::var_os("PATH").unwrap());
-        cmd.env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null());
+        cmd.env("GIT_TERMINAL_PROMPT", "0").env("GIT_CONFIG_NOSYSTEM", "1").stdin(Stdio::null());
         cmd
     }
 
@@ -224,15 +224,16 @@ impl Container {
     /// Opens it as the window `client`; not as a `dev_container` of the desktop's, it gets no logins.
     async fn open_as(&self, client: &str, name: &str, desktop: Arc<Desktop>, dev_container: bool) -> Peer {
         let (home, folder) = (self.0.path().to_str().unwrap(), self.folder(name));
-        let custom = format!("{home}/custom");
+        let (custom, system) = (format!("{home}/custom"), format!("{home}/system"));
         let env = [
             ("HOME", home),
             ("XDG_CONFIG_HOME", &format!("{home}/.config")),
             ("OPENIDEA_SERVER_HOME", &format!("{home}/s")),
             (if dev_container { "OPENIDEA_LIFECYCLE_DONE" } else { "OTHER" }, "1"),
             ("OPENIDEA_SKIP_SHELL_ENV", "1"),
-            ("GIT_CONFIG_NOSYSTEM", "0"),
-            ("GIT_CONFIG_SYSTEM", &format!("{home}/system")),
+            // Apple's Git has a system configuration of its own, with a credential helper.
+            ("GIT_CONFIG_NOSYSTEM", if Path::new(&system).exists() { "0" } else { "1" }),
+            ("GIT_CONFIG_SYSTEM", &system),
             (if Path::new(&custom).exists() { "GIT_CONFIG_GLOBAL" } else { "OTHER" }, &custom),
             ("OPENIDEA_SERVER_IDLE_TIMEOUT_SECONDS", "60"),
             ("OPENIDEA_TRUSTED_ROOT", folder.to_str().unwrap()),
