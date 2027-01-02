@@ -5770,6 +5770,8 @@
   "Read-only: the result is aggregated (DISTINCT, GROUP BY or an aggregate function).": "Read-only: the result is aggregated (DISTINCT, GROUP BY or an aggregate function).",
   "Read-only: the result is not a plain select from a single table.": "Read-only: the result is not a plain select from a single table.",
   "Read-only: the table has no primary key to identify rows.": "Read-only: the table has no primary key to identify rows.",
+  "Read-only: this console changed its schema or created a temporary table. To edit, write the table name with its schema.": "Read-only: this console changed its schema or created a temporary table. To edit, write the table name with its schema.",
+  "Read-only: USE or a temporary table in this console may have changed which table the query reads.": "Read-only: USE or a temporary table in this console may have changed which table the query reads.",
   "Read-only: the table schema could not be identified in the result database.": "Read-only: the table schema could not be identified in the result database.",
   "Reading .NET projects": "Reading .NET projects",
   "Reading Unity project…": "Reading Unity project…",

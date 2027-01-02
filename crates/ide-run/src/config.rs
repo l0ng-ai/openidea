@@ -162,7 +162,14 @@ fn read_doc(path: &Path) -> IdeResult<Option<FileDoc>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
-    toml::from_str(&text).map(Some).map_err(|e| IdeError::invalid(format!("{}: {}", path.display(), e.message())))
+    parse_doc(path, &text).map(Some)
+}
+
+fn parse_doc(path: &Path, text: &str) -> IdeResult<FileDoc> {
+    toml::from_str(text).map_err(|e| {
+        let line = e.span().map_or(1, |span| text.as_bytes()[..span.start].iter().filter(|&&b| b == b'\n').count() + 1);
+        IdeError::invalid(format!("{}:{line}: {}", path.display(), e.message()))
+    })
 }
 
 fn non_empty(s: Option<String>) -> Option<String> {
@@ -363,8 +370,15 @@ fn write_array(path: &Path, key: &str, configs: &[&RunConfig], suppressed: Optio
     if existing.is_none() && configs.is_empty() && suppressed.is_none_or(|ids| ids.is_empty()) {
         return Ok(());
     }
-    // A file we cannot parse is replaced.
-    let mut doc = existing.as_deref().and_then(|t| t.parse::<DocumentMut>().ok()).unwrap_or_default();
+    let mut doc = match &existing {
+        Some(text) => {
+            // Valid TOML can still have field types that prevented loading the configurations.
+            parse_doc(path, text)?;
+            text.parse::<DocumentMut>()
+                .map_err(|e| IdeError::invalid(format!("{}: {}", path.display(), e.message())))?
+        }
+        None => DocumentMut::new(),
+    };
     if configs.is_empty() {
         doc.remove(key);
     } else {

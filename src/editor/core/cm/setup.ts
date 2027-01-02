@@ -62,6 +62,7 @@ import { jsxCodeComments } from "./comments";
 import { bracketSyntax, commentTokens } from "./languages";
 import { multiCaretMouse } from "./multiCaret";
 import { columnModeExtension } from "./columnMode";
+import { statementSelect } from "./statementSelect";
 import { bracketBlockSelect } from "./bracketBlockSelect";
 import { visibleGoalColumns } from "./verticalMotion";
 import { deletePairBackward, tabKeymap } from "./smartKeys";
@@ -460,6 +461,7 @@ export function baseExtensions(o: SetupOptions): Extension {
     multiCaretMouse,
     columnModeExtension,
     bracketBlockSelect,
+    statementSelect,
     visibleGoalColumns,
     occurrenceSearch,
     overwriteField,

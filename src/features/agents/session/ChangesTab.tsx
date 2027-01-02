@@ -15,7 +15,7 @@ import { useFormFactor } from "@/platform/formFactor";
 import { writeClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
 import { call, commands, onIdeEvent } from "@/platform/ipc";
-import { isMacHost, macStroke, normalizeBinding, shortcutLabel, strokeOf } from "@/platform/keymap";
+import { isJumpToSourceKey, macStroke, normalizeBinding, shortcutLabel, strokeOf } from "@/platform/keymap";
 import { isSameOrInside } from "@/platform/paths";
 import { basename, dirname, relativeDir, useProject } from "@/platform/project";
 import {
@@ -800,7 +800,7 @@ function TaskChanges({ task, tabKey }: { task: AgentTask; tabKey: string }) {
                   id: "jump-to-source",
                   label: "Jump to Source",
                   icon: "edit-source",
-                  shortcut: "F4",
+                  shortcut: shortcutLabel("view.jumpToSource", "F4"),
                   disabled: sources.length === 0,
                   run: () => {
                     for (const path of sources) void editorService().openFile(path, { focus: true });
@@ -1766,8 +1766,7 @@ export function ComparisonChangesView({
           copyPaths([matrixRowTarget(row).path], copy === "Meta+C" ? "name" : "absolute");
           return;
         }
-        const jumpKey = e.key === "F4" || (isMacHost() && e.metaKey && e.key === "ArrowDown");
-        if (jumpKey && !e.altKey && !e.shiftKey && !e.ctrlKey) {
+        if (isJumpToSourceKey(e)) {
           const target = matrixRowTarget(row);
           if (!target.deleted) {
             e.preventDefault();
@@ -1815,7 +1814,7 @@ export function ComparisonChangesView({
                   id: "jump-to-source",
                   label: "Jump to Source",
                   icon: "edit-source",
-                  shortcut: "F4",
+                  shortcut: shortcutLabel("view.jumpToSource", "F4"),
                   disabled: isDeleted,
                   run: () => void editorService().openFile(absPath, { focus: true }),
                 },
