@@ -84,7 +84,7 @@ import { installFileConfirmations } from "./confirmations";
 import { installIgnoredAdditions } from "./ignoredAdditions";
 import { installIncomingCheck } from "./incoming";
 import { closeLogTab, installGitLog, selectGitTab, useGitLog } from "./logStore";
-import { installSvnToolWindow } from "./svnDetection";
+import { installSvnOnFirstUse } from "./svnOnFirstUse";
 import {
   currentRepoRoot,
   annotateLabel,
@@ -437,7 +437,7 @@ export function activate(): () => void {
     installMergeTabSync(),
     installRootSync(),
     installGitLog(),
-    installSvnToolWindow(),
+    installSvnOnFirstUse(),
     installDiagnosticsTracking(),
     installCommitChecks(),
     useTodoSettings.subscribe(() => {
