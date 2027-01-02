@@ -448,7 +448,7 @@ export const indentGuides: Extension = [
         let built: BuildResult | null = null;
         if (mustBuild) {
           built = build(u.view, scanner, this.brackets, this.lineVars);
-        } else if (u.selectionSet && !u.geometryChanged) {
+        } else if (u.selectionSet) {
           // A selection-only update that leaves the caret and brace guides where they were draws
           // the same guides: keep the previous decoration set instead of scanning every visible line.
           const state = u.state;

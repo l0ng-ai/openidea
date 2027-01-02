@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
-import { EditorView, ViewPlugin, type DecorationSet } from "@codemirror/view";
+import { Compartment, EditorState, StateField, type Extension } from "@codemirror/state";
+import { Decoration, EditorView, WidgetType, type DecorationSet, type ViewPlugin } from "@codemirror/view";
 import { indentUnit } from "@codemirror/language";
 import { codeLenses } from "@/editor/api";
 import type { EditorSettings } from "@/bindings";
@@ -575,6 +575,15 @@ describe("rainbow guides of bracket blocks", () => {
   });
 });
 
+class TallRow extends WidgetType {
+  toDOM() {
+    return document.createElement("div");
+  }
+  override get estimatedHeight() {
+    return 400;
+  }
+}
+
 describe("selection-only guide updates", () => {
   const plugin = (v: EditorView) => v.plugin(guidePlugin)!;
   const bracket = (n: number) => `var(--openidea-guide-bracket-${n})`;
@@ -641,4 +650,17 @@ describe("selection-only guide updates", () => {
     expect(plugin(v).decorations).toBe(before);
     expect(images(lens())).toBe("var(--openidea-guide)");
   });
+});
+
+it("moves the caret guide when the update also changes the height of the content", () => {
+  const v = mount(SOURCE, [
+    StateField.define<DecorationSet>({
+      create: () => Decoration.none,
+      update: (deco, tr) =>
+        tr.selection ? Decoration.set(Decoration.widget({ widget: new TallRow(), block: true }).range(0)) : deco,
+      provide: (f) => EditorView.decorations.from(f),
+    }),
+  ]);
+  v.dispatch({ selection: { anchor: v.state.doc.line(4).from + 4 } });
+  expect(images(line(v, 2))).toBe("var(--openidea-guide-active)");
 });
