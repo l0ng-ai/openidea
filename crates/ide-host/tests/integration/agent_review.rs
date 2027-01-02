@@ -1356,7 +1356,7 @@ async fn agent_review_ide_created_files_are_not_the_agents() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn agent_review_unconfirmed_marks_new_files_no_edit_names() {
+async fn agent_review_unconfirmed_marks_files_no_edit_names() {
     let f = Fixture::new();
     fs::write(f.tmp.path().join("late"), "").unwrap();
     f.write("a", "committed\n");
@@ -1367,7 +1367,7 @@ async fn agent_review_unconfirmed_marks_new_files_no_edit_names() {
     f.notify(&[made.clone(), named.clone(), f.root.join("a")]);
     let files = f.finish(&id).await;
     let unconfirmed: Vec<_> = files.iter().filter(|x| x.unconfirmed).map(|x| &x.path.0).collect();
-    assert_eq!(unconfirmed, [&made]);
+    assert_eq!(unconfirmed, [&f.root.join("a"), &made]);
     // Renaming it in the IDE does not vouch for it.
     let moved = f.root.join("moved");
     fs_rename(&f.host, "main", made, moved.clone()).await.unwrap();

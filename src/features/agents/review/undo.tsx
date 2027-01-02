@@ -117,6 +117,7 @@ function Confirmation({ files }: { files: readonly AgentReviewFile[] }) {
   const root = useProject((s) => s.project?.root) ?? "";
   const made = files.filter((f) => f.newFile && !f.unconfirmed);
   const unsure = files.filter((f) => f.newFile && f.unconfirmed);
+  const changed = files.filter((f) => !f.newFile && f.unconfirmed);
   const list = (of: readonly AgentReviewFile[]) => (
     <ul>
       {of.map((f) => (
@@ -129,6 +130,12 @@ function Confirmation({ files }: { files: readonly AgentReviewFile[] }) {
       {/* Nothing goes back when every file is only deleted. */}
       {files.some((f) => !f.newFile) && (
         <p>{tx("The files go back to what they held before the agent. Your changes beside them stay.")}</p>
+      )}
+      {changed.length > 0 && (
+        <>
+          <p>{tx("OpenIDEA does not know whether the agent changed these files. Their changes will be undone too:")}</p>
+          {list(changed)}
+        </>
       )}
       {made.length > 0 && (
         <>

@@ -7612,6 +7612,7 @@
   "This change is no longer the same; review it again": "Это изменение уже не то, что было; проверьте его ещё раз",
   "The encoding, BOM or line endings changed, or the earlier text can't be read in full": "Изменилась кодировка, BOM или окончания строк либо прежний текст не удаётся прочитать целиком",
   "The files go back to what they held before the agent. Your changes beside them stay.": "Файлы вернутся к содержимому, которое было до агента. Ваши собственные изменения рядом сохранятся.",
+  "OpenIDEA does not know whether the agent changed these files. Their changes will be undone too:": "Неизвестно, менял ли эти файлы агент. Изменения в них тоже будут отменены:",
   "These files the agent created will be deleted:": "Эти файлы создал агент, они будут удалены:",
   "OpenIDEA does not know whether the agent made these files. They will be deleted too:": "Неизвестно, создал ли эти файлы агент. Они тоже будут удалены:",
   "Undo All Agent Changes": "Отменить все изменения агентов",
