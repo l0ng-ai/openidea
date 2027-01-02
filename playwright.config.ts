@@ -36,6 +36,7 @@ export default defineConfig({
         "commitTreeScrollbar.spec.ts",
         "paneHighlightDrag.spec.ts",
         "softWrapLongLine.spec.ts",
+        "longLineScroll.spec.ts",
         "customEditorTabSplit.spec.ts",
         "markdownLazyImages.spec.ts",
         "markdownPreviewSelection.spec.ts",
