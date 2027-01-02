@@ -235,6 +235,13 @@ describe("changes left out of a commit (#1539)", () => {
       expect(commit.mock.calls[0]?.[2].partial[0].hunks).toMatchObject([{ start: 5 }]);
     });
 
+    it("commits the other blocks after the excluded one was changed back", async () => {
+      readText.mockResolvedValue({ status: "ok", data: disk.replace("line 3 EDIT", "line 3") });
+      diffHunks.mockResolvedValue([hunks[0]!, hunks[2]!]);
+      expect(await commitChanges()).toHaveLength(1);
+      expect(commit.mock.calls[0]?.[2].stage).toEqual([file.path]);
+    });
+
     it("stops when an excluded block cannot be matched", async () => {
       useCommit.setState({ excludedHunks: new Map([[file.path, new Set(["gone"])]]) });
       expect(await commitChanges()).toBeUndefined();

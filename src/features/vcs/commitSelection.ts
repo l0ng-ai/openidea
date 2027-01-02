@@ -24,7 +24,7 @@ import { dialogListChecks, useChangelists } from "./changelists";
 import { protectedAmendBranches } from "./amendTargets";
 import { inclusionChecks, stagedRepositories, stagedRepositoryScope, stagingAreaOn, statusForCommit } from "./staging";
 import { sameCommitDraft, setAmend, useCommit } from "./commitStore";
-import { currentHunkText, hunkKeys, lineStarts, resolveHunkExclusions } from "./hunks";
+import { currentHunkText, hunkKeys, hunkReverted, lineStarts, resolveHunkExclusions } from "./hunks";
 import { baseName, rootOf, stripSlash } from "./model";
 import { saveAll } from "./ops";
 import { currentRepo, refreshNow, useVcs, vcsKindOf, type VcsState } from "./store";
@@ -265,7 +265,8 @@ export function currentPlan(press?: CommitPress): PlannedCommit {
 
 /**
  * The included blocks of files committed partially, as hunk ranges against HEAD of the
- * text on disk (saved just before). Unmatched exclusions require a fresh selection.
+ * text on disk (saved just before). Exclusions of blocks changed back since are dropped; any other
+ * that matches no block stops the commit.
  */
 export async function partialCommitFiles(
   paths: readonly string[],
@@ -287,7 +288,9 @@ export async function partialCommitFiles(
       excludedHunkLines.get(path) ?? excludedHunkLines.get(`${path}/`),
     );
     const known = new Set(keys);
-    if ([...(excluded ?? []), ...(linesByHunk?.keys() ?? [])].some((key) => !known.has(key))) throw staleDiff();
+    const unmatched = [...(excluded ?? []), ...(linesByHunk?.keys() ?? [])].filter((key) => !known.has(key));
+    const headText = unmatched.length ? (head ?? "").replace(/\r\n?/g, "\n") : "";
+    if (!unmatched.every((key) => hunkReverted(key, headText, hunks))) throw staleDiff();
     const lineHunks: PartialCommitHunk[] = [];
     const chosen = hunks.flatMap((h, i) => {
       const key = keys[i]!;
