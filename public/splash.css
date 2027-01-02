@@ -16,7 +16,7 @@ body {
 .splash {
   --splash-frame: var(--bg-frame, var(--boot-frame, #e9eaee));
   --splash-frame-tint: var(--splash-frame);
-  --splash-fg: var(--fg-strong, var(--boot-fg-strong, var(--boot-fg, #6c707e)));
+  --splash-fg: var(--fg-muted, var(--boot-fg, #6c707e));
   --splash-border-size: var(--h-titlebar, 40px);
   --splash-island-radius: var(--island-radius, 10px);
   --splash-image-tint: color-mix(
@@ -88,9 +88,15 @@ body {
   z-index: calc(var(--z-dialog, 900) - 1);
 }
 :root[data-theme^="dark"] .splash {
+  --splash-fg: var(--fg-muted, var(--boot-fg, #8c8f95));
+}
+:root[data-splash-image] .splash {
+  --splash-fg: var(--fg-strong, var(--boot-fg-strong, var(--boot-fg, #6c707e)));
+}
+:root[data-theme^="dark"][data-splash-image] .splash {
   --splash-fg: var(--fg-strong, var(--boot-fg-strong, var(--boot-fg, #8c8f95)));
 }
-:root[data-compact] .splash {
+:root[data-compact][data-splash-image] .splash {
   --splash-border-size: var(--h-titlebar, 32px);
   --splash-island-radius: var(--island-radius, 8px);
 }

@@ -119,12 +119,23 @@ describe("glass appearance", () => {
     expect(localStorage.getItem(STARTUP_APPEARANCE_KEY)).toBeNull();
   });
 
-  it("remembers compact mode for the start-up splash", () => {
+  it("remembers compact mode for the start-up splash only with a background image", () => {
     localStorage.removeItem(STARTUP_APPEARANCE_KEY);
     const root = document.createElement("div");
     applyAppearanceOptions(validateSettings({ appearance: { compactMode: true } }), root);
-    expect(JSON.parse(localStorage.getItem(STARTUP_APPEARANCE_KEY)!)).toEqual({ compact: true });
-    applyAppearanceOptions(validateSettings({}), root);
+    expect(localStorage.getItem(STARTUP_APPEARANCE_KEY)).toBeNull();
+    applyThemeAppearance(
+      validateSettings({
+        appearance: { compactMode: true, backgroundImage: { path: "/pics/bg.jpg", opacity: 40 } },
+      }),
+      undefined,
+      root,
+    );
+    expect(JSON.parse(localStorage.getItem(STARTUP_APPEARANCE_KEY)!)).toMatchObject({
+      path: "/pics/bg.jpg",
+      compact: true,
+    });
+    applyThemeAppearance(validateSettings({ appearance: { compactMode: true } }), undefined, root);
     expect(localStorage.getItem(STARTUP_APPEARANCE_KEY)).toBeNull();
   });
 });

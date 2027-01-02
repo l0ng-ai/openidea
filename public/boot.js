@@ -105,6 +105,7 @@
       actions.append(copy, retry, report);
       panel.append(title, hint, details, actions, status);
       document.getElementById("splash")?.remove();
+      window.dispatchEvent(new Event("openidea:splash-removed"));
       document.body.appendChild(panel);
       copy.focus();
     };
@@ -255,8 +256,8 @@ try {
 try {
   const saved = JSON.parse(localStorage.getItem("openidea.startupAppearance") ?? "null");
   const root = document.documentElement;
-  if (saved?.compact === true) root.dataset.compact = "";
   if (saved && typeof saved.path === "string" && saved.path) {
+    if (saved.compact === true) root.dataset.compact = "";
     const fills = { scale: ["cover", "no-repeat"], plain: ["auto", "no-repeat"], tile: ["auto", "repeat"] };
     const anchors = [
       "top-left",
@@ -288,9 +289,30 @@ try {
     }
     const internals = window.__TAURI_INTERNALS__;
     if (typeof internals?.invoke === "function") {
+      let splashImageUrl = "";
+      let splashRemoved = false;
+      const releaseSplashImage = () => {
+        splashRemoved = true;
+        if (splashImageUrl) URL.revokeObjectURL(splashImageUrl);
+        splashImageUrl = "";
+        root.style.removeProperty("--splash-background-image");
+        delete root.dataset.splashImage;
+        window.removeEventListener("openidea:boot-ready", releaseSplashImage);
+        window.removeEventListener("openidea:splash-removed", releaseSplashImage);
+      };
+      window.addEventListener("openidea:boot-ready", releaseSplashImage);
+      window.addEventListener("openidea:splash-removed", releaseSplashImage);
+      // Base64-to-blob conversion runs on the main thread: a 7 MB 4K PNG added ~150 ms to
+      // startup, while a 4K JPEG (~0.8 MB) added ~15 ms. Skip images that large on the splash.
+      const MAX_SPLASH_IMAGE_BYTES = 4 * 1024 * 1024;
       Promise.resolve()
-        .then(() => internals.invoke("fs_read_image", { path: saved.path }))
+        .then(() => internals.invoke("fs_probe", { path: saved.path }).catch(() => null))
+        .then((probe) => {
+          if (probe && typeof probe.size === "number" && probe.size > MAX_SPLASH_IMAGE_BYTES) return null;
+          return internals.invoke("fs_read_image", { path: saved.path });
+        })
         .then((dataUrl) => {
+          if (splashRemoved) return;
           if (typeof dataUrl !== "string" || !dataUrl.startsWith("data:")) return;
           const comma = dataUrl.indexOf(",");
           if (comma < 0) return;
@@ -306,6 +328,7 @@ try {
             bytes = new TextEncoder().encode(decodeURIComponent(body));
           }
           const url = URL.createObjectURL(new Blob([bytes], { type }));
+          splashImageUrl = url;
           root.style.setProperty("--splash-background-image", `url("${url}")`);
           root.dataset.splashImage = "";
         })

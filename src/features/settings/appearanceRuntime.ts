@@ -84,12 +84,11 @@ export const STARTUP_APPEARANCE_KEY = "openidea.startupAppearance";
 
 function rememberStartupAppearance(image: BackgroundImageValid, glass: GlassSettingsValid, root: HTMLElement): void {
   try {
-    const compact = root.dataset.compact !== undefined;
     if (!image.path || image.opacity === 0) {
-      if (compact) localStorage.setItem(STARTUP_APPEARANCE_KEY, JSON.stringify({ compact: true }));
-      else localStorage.removeItem(STARTUP_APPEARANCE_KEY);
+      localStorage.removeItem(STARTUP_APPEARANCE_KEY);
       return;
     }
+    const compact = root.dataset.compact !== undefined;
     localStorage.setItem(
       STARTUP_APPEARANCE_KEY,
       JSON.stringify({

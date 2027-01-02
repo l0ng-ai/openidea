@@ -44,6 +44,22 @@ it("stays up, under dialogs, until a question asked while the window opens is an
   }
 });
 
+it("announces when the splash is removed so resources can be released", async () => {
+  const events: string[] = [];
+  const record = (e: Event) => events.push(e.type);
+  window.addEventListener("openidea:splash-removed", record);
+  window.addEventListener("openidea:boot-ready", record);
+  try {
+    const { hideSplash } = await import("./splash");
+    hideSplash();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(events).toEqual(["openidea:splash-removed", "openidea:boot-ready"]);
+  } finally {
+    window.removeEventListener("openidea:splash-removed", record);
+    window.removeEventListener("openidea:boot-ready", record);
+  }
+});
+
 it("leaves a page without a splash alone", async () => {
   document.body.innerHTML = "";
   const { askOverSplash } = await import("./splash");
