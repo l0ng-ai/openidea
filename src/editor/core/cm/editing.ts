@@ -8,6 +8,7 @@ import {
   StateEffect,
   StateField,
   countColumn,
+  findColumn,
   type ChangeSet,
   type ChangeSpec,
   type EditorState,
@@ -224,6 +225,11 @@ export function visualLineSpan(state: EditorState, from: number, to: number): { 
 
 /** Visual line spans of the selection ranges, merged; `null` when no fold is involved. */
 function foldedLineSpans(state: EditorState): Array<{ from: number; to: number }> | null {
+  const { spans, folds } = visualLineSpans(state);
+  return folds ? spans : null;
+}
+
+function visualLineSpans(state: EditorState) {
   const spans: Array<{ from: number; to: number }> = [];
   let folds = false;
   for (const r of state.selection.ranges) {
@@ -234,7 +240,7 @@ function foldedLineSpans(state: EditorState): Array<{ from: number; to: number }
     if (last && span.from <= last.to + 1) last.to = Math.max(last.to, span.to);
     else spans.push(span);
   }
-  return folds ? spans : null;
+  return { spans, folds };
 }
 
 /** ⌘D: duplicate the line (caret moves to the copy) or the selection (copy selected). */
@@ -303,17 +309,22 @@ export const deleteLine: Command = (view) => {
 function deleteLines(view: EditorView): boolean {
   const { state } = view;
   if (state.readOnly) return false;
-  const spans = foldedLineSpans(state);
-  if (!spans) return deleteDocLine(view);
+  const { spans, folds } = visualLineSpans(state);
+  // CodeMirror moves the caret one line down from where it is: the line after the block only when the
+  // block is the caret's line.
+  const onItsLine = (r: SelectionRange) =>
+    spans.some((s) => s.from <= r.head && r.head <= s.to && state.doc.lineAt(s.from).to === s.to);
+  if (!folds && state.selection.ranges.every(onItsLine)) return deleteDocLine(view);
   const len = state.doc.length;
   const changes = state.changes(
     spans.map((s) => (s.to < len ? { from: s.from, to: s.to + 1 } : { from: Math.max(0, s.from - 1), to: s.to })),
   );
   const doc = changes.apply(state.doc);
   const ranges = state.selection.ranges.map((r) => {
-    const col = r.head - state.doc.lineAt(r.head).from;
+    const head = state.doc.lineAt(r.head);
+    const col = countColumn(head.text, state.tabSize, r.head - head.from);
     const line = doc.lineAt(changes.mapPos(r.head, -1));
-    return EditorSelection.cursor(line.from + Math.min(col, line.length));
+    return EditorSelection.cursor(line.from + findColumn(line.text, col, state.tabSize));
   });
   view.dispatch({
     changes,
