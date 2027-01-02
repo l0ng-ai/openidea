@@ -29,6 +29,10 @@ export interface Annotation {
 }
 
 export interface Param {
+  /** Kotlin primary constructor parameters without val or var are initialization inputs only. Omit them from JSON. */
+  constructorOnly?: boolean;
+  /** Whether the Kotlin property is annotated with @Transient. */
+  isTransient?: boolean;
   name: string;
   /** Type as written, without spaces (`List<String>`); "" when unknown. */
   type: string;
@@ -99,7 +103,7 @@ export interface SourceFile {
 const ID_START = /[A-Za-z_$]/;
 const ID_PART = /[\w$]/;
 
-export function tokenize(text: string): Tok[] {
+export function tokenize(text: string, kotlin = false): Tok[] {
   const out: Tok[] = [];
   let i = 0;
   let nl = false;
@@ -120,10 +124,21 @@ export function tokenize(text: string): Tok[] {
       continue;
     }
     if (c === "/" && text[i + 1] === "*") {
-      const close = text.indexOf("*/", i + 2);
-      const end = close < 0 ? n : close + 2;
-      if (text.slice(i, end).includes("\n")) nl = true;
-      i = end;
+      // Only Kotlin permits nested block comments. Java stops at the first closing delimiter.
+      i += 2;
+      let depth = 1;
+      while (i < n && depth > 0) {
+        if (text.startsWith("*/", i)) {
+          depth--;
+          i += 2;
+        } else if (kotlin && text.startsWith("/*", i)) {
+          depth++;
+          i += 2;
+        } else {
+          if (text[i] === "\n") nl = true;
+          i++;
+        }
+      }
       continue;
     }
     const start = i;
@@ -359,7 +374,7 @@ class Reader {
     return parts.filter((p, idx) => p.length || idx < parts.length - 1);
   }
 
-  params(open: number): Param[] {
+  params(open: number, primaryConstructor = false): Param[] {
     const close = this.match[open]!;
     const out: Param[] = [];
     for (const part of this.split(open + 1, close)) {
@@ -376,12 +391,18 @@ class Reader {
       const colon = rest.findIndex((t) => t.kind === "p" && t.text === ":");
       if (colon >= 0) {
         // Kotlin `name: Type = default`.
-        const head = rest
-          .slice(0, colon)
-          .filter((t) => t.kind === "id" && !MODIFIERS.has(t.text) && t.text !== "vararg");
+        // The identifier before the colon names the parameter, even for soft keywords such as value.
+        const name = rest[colon - 1];
+        if (name?.kind !== "id") continue;
         const eq = rest.findIndex((t, k) => k > colon && t.kind === "p" && t.text === "=");
-        const name = head[head.length - 1]?.text;
-        if (name) out.push({ name, type: joined(rest.slice(colon + 1, eq < 0 ? undefined : eq)), annotations });
+        const type = joined(rest.slice(colon + 1, eq < 0 ? undefined : eq));
+        const param: Param = { name: name.text, type, annotations };
+        if (primaryConstructor) {
+          const property = rest.slice(0, colon - 1).some((t) => t.text === "val" || t.text === "var");
+          if (!property) param.constructorOnly = true;
+          if (annotations.some((a) => a.name === "Transient")) param.isTransient = true;
+        }
+        out.push(param);
       } else {
         const toks = rest.filter((t) => !(t.kind === "id" && t.text === "final"));
         const last = toks[toks.length - 1];
@@ -447,6 +468,8 @@ class Reader {
             name: name.text,
             type: colon >= 0 ? joined(header.slice(colon + 1)) : "",
             isStatic,
+            annotations,
+            isTransient: annotations.some((a) => a.name === "Transient"),
             init,
           });
       } else {
@@ -523,7 +546,7 @@ class Reader {
           else break;
         }
         if (this.is(j, "(")) {
-          cls.ctorParams = this.params(j);
+          cls.ctorParams = this.params(j, true);
           j = this.match[j]! + 1;
         }
         let inSupertypes = false;
@@ -705,8 +728,8 @@ function javaReturnType(header: Tok[]): string | undefined {
   return type || undefined;
 }
 
-export function parseSource(text: string): SourceFile {
-  const toks = tokenize(text);
+export function parseSource(text: string, kotlin = false): SourceFile {
+  const toks = tokenize(text, kotlin);
   const r = new Reader(toks);
   let packageName = "";
   const imports: string[] = [];

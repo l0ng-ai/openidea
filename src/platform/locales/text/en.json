@@ -13,6 +13,7 @@
   "Preview bell": "Preview bell",
   "Generate JSON": "Generate JSON",
   "JSON copied to clipboard": "JSON copied to clipboard",
+  "Cannot find the selected Kotlin class": "Cannot find the selected Kotlin class",
   "Cannot find the selected Java class": "Cannot find the selected Java class",
   "Cannot generate or copy JSON": "Cannot generate or copy JSON",
   "Overwrite Existing Files": "Overwrite Existing Files",

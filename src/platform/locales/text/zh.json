@@ -14,6 +14,7 @@
   "Output filters": "输出过滤器",
   "Generate JSON": "生成 JSON",
   "JSON copied to clipboard": "JSON 已复制到剪贴板",
+  "Cannot find the selected Kotlin class": "找不到所选 Kotlin 类",
   "Cannot find the selected Java class": "找不到所选 Java 类",
   "Cannot generate or copy JSON": "无法生成或复制 JSON",
   "Overwrite Existing Files": "覆盖现有文件",
