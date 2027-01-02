@@ -1,5 +1,5 @@
-//! What a background subagent writes once its agent's turn is over, and what it must not be
-//! mistaken for. The agent says exactly what the test puts in `say`, whenever it does.
+//! What an agent writes outside the turns a message starts: its background subagents after the
+//! turn, and itself in a turn it began on its own. And what that must not be mistaken for. The agent says exactly what the test puts in `say`, whenever it does.
 use crate::common;
 use ide_agent::{
     AgentConfigChoice, AgentPrompt, AgentStatus, Isolation, NewAgentTask,
@@ -73,6 +73,10 @@ async fn until(what: &str, mut condition: impl FnMut() -> bool) {
         }
     };
     assert!(tokio::time::timeout(Duration::from_secs(20), wait).await.is_ok(), "timed out: {what}");
+}
+
+fn session_state(state: &str) -> Value {
+    json!({ "sessionUpdate": "openidea_session_state", "state": state })
 }
 
 fn edit_done(id: &str) -> Value {
@@ -209,11 +213,23 @@ impl Fixture {
 
     async fn end_turn(&self) {
         fs::write(self.base.join("finish"), "").unwrap();
+        self.status(AgentStatus::Ready).await;
+    }
+
+    /// Claude Code wakes itself to report its subagent: a turn of its own, without a message.
+    async fn wakes(&self) {
+        self.say(&[("review", session_state("running"))]).await;
+        self.status(AgentStatus::Running).await;
+    }
+
+    async fn rests(&self) {
+        self.say(&[("review", session_state("idle"))]).await;
+        self.status(AgentStatus::Ready).await;
+    }
+
+    async fn status(&self, status: AgentStatus) {
         let project = self.host.project("main").unwrap();
-        until("the turn ends", || {
-            project.agents.task_snapshot(&self.id).is_some_and(|t| t.status == AgentStatus::Ready)
-        })
-        .await;
+        until("the task's status", || project.agents.task_snapshot(&self.id).is_some_and(|t| t.status == status)).await;
     }
 
     /// The queue once the two seconds a write may wait for its author are over.
@@ -454,4 +470,129 @@ async fn a_background_subagent_follows_the_mode_and_the_setting() {
     switch(false).await.unwrap();
     f.edit("child", "c", "one\nTWO\nthree\n").await;
     assert_eq!(f.queued().await, ["b"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_agents_edit_in_a_turn_it_started_itself_waits_for_review() {
+    let f = Fixture::start().await;
+    f.launch_subagent().await;
+    f.end_turn().await;
+    f.subagent_ends("review", "child", "end_turn").await;
+    f.background(&[]).await;
+    f.wakes().await;
+    f.edit("review", "a", "one\nTWO\nthree\n").await;
+    f.edit("review", "made", "new\n").await;
+    assert_eq!(f.queued().await, ["a", "made"]);
+    f.rests().await;
+    assert_eq!(f.queued().await, ["a", "made"]);
+    f.undo_all().await;
+    assert_eq!(f.read("a"), "one\ntwo\nthree\n");
+    assert!(!f.root.join("made").exists());
+}
+
+/// Measured from where that turn began: what others wrote before it or beside it is theirs.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_others_write_around_a_turn_the_agent_started_itself_is_not_reviewed() {
+    let f = Fixture::start().await;
+    f.edit("review", "b", "ONE\ntwo\nthree\n").await;
+    f.end_turn().await;
+    f.write("a", "one\ntwo\nmine\n");
+    f.write("c", "one\nmine\nthree\n");
+    f.wakes().await;
+    f.edit("review", "a", "ONE\ntwo\nmine\n").await;
+    // Named by the turn before, not by this one.
+    f.write("b", "ONE\ntwo\nmine\n");
+    assert_eq!(f.queued().await, ["a", "b"]);
+    f.rests().await;
+    f.write("made", "mine\n");
+    assert_eq!(f.queued().await, ["a", "b"]);
+    for name in ["a", "b"] {
+        assert_eq!(f.waiting(name).await, ["one\n"], "{name}");
+    }
+    f.undo_all().await;
+    assert_eq!(f.read("a"), "one\ntwo\nmine\n");
+    assert_eq!(f.read("b"), "one\ntwo\nmine\n");
+    assert_eq!(f.read("c"), "one\nmine\nthree\n");
+}
+
+/// A message sent during it waits for its end and starts an ordinary turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn edits_of_a_turn_the_agent_started_itself_wait_across_the_next_message() {
+    let f = Fixture::start().await;
+    f.end_turn().await;
+    // Not committed: the text to go back to is only in the copies made as that turn began.
+    f.user_edits("a", 2, "mine\n").await;
+    f.user_edits("b", 2, "mine\n").await;
+    f.wakes().await;
+    f.edit("review", "a", "ONE\ntwo\nmine\n").await;
+    f.prompt().await;
+    f.edit("review", "b", "ONE\ntwo\nmine\n").await;
+    f.say(&[("review", session_state("idle"))]).await;
+    f.prompted().await;
+    f.edit("review", "a", "ONE\nTWO\nmine\n").await;
+    f.end_turn().await;
+    assert_eq!(f.queued().await, ["a", "b"]);
+    f.undo_all().await;
+    assert_eq!(f.read("a"), "one\ntwo\nmine\n");
+    assert_eq!(f.read("b"), "one\ntwo\nmine\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn edits_of_a_stopped_turn_the_agent_started_itself_wait() {
+    let f = Fixture::start().await;
+    f.end_turn().await;
+    f.wakes().await;
+    f.edit("review", "a", "one\nTWO\nthree\n").await;
+    agent_cancel(&f.host, "main", f.id.clone(), None).unwrap();
+    f.rests().await;
+    f.write("b", "one\nmine\nthree\n");
+    assert_eq!(f.queued().await, ["a"]);
+    // That turn over, a commit made outside the IDE is the user's.
+    git(&f.root, &["commit", "-qam", "user"]);
+    assert!(f.queued().await.is_empty());
+}
+
+/// It can begin while the turn before it still settles.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_the_agent_starts_as_another_ends_is_reviewed() {
+    let f = Fixture::start().await;
+    f.say(&[("review", session_state("running"))]).await;
+    fs::write(f.base.join("finish"), "").unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    f.status(AgentStatus::Running).await;
+    f.edit("review", "a", "one\nTWO\nthree\n").await;
+    assert_eq!(f.queued().await, ["a"]);
+    f.rests().await;
+    f.undo_all().await;
+    assert_eq!(f.read("a"), "one\ntwo\nthree\n");
+}
+
+/// A subagent it starts, or resumes, goes on after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subagent_of_a_turn_the_agent_started_itself_is_reviewed_after_it() {
+    let f = Fixture::start().await;
+    f.launch_subagent().await;
+    f.subagent_ends("review", "child", "end_turn").await;
+    f.end_turn().await;
+    f.wakes().await;
+    f.subagent_runs("review", "child").await;
+    f.rests().await;
+    f.edit("child", "a", "one\nTWO\nthree\n").await;
+    f.write("b", "one\nmine\nthree\n");
+    assert_eq!(f.queued().await, ["a"]);
+    f.undo_all().await;
+    assert_eq!(f.read("a"), "one\ntwo\nthree\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_the_agent_started_itself_follows_the_mode_and_the_setting() {
+    for (mode, review) in [("default", true), ("bypassPermissions", false)] {
+        let f = Fixture::start_as(mode, review).await;
+        f.end_turn().await;
+        f.wakes().await;
+        f.edit("review", "a", "one\nTWO\nthree\n").await;
+        assert!(f.queued().await.is_empty(), "{mode}");
+        f.rests().await;
+        assert!(f.queued().await.is_empty(), "{mode}");
+    }
 }

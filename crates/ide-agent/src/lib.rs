@@ -8352,7 +8352,9 @@ impl Task {
             return;
         }
         let fs_seq_before = self.shared.fs_changes.lock().seq;
-        let kept = earlier.clone();
+        let mut kept = earlier.clone();
+        // A turn the agent began itself is recorded in no message's place.
+        kept.push(self.review_start());
         let cancel_for_work = cancel.clone();
         let turn = match checkout(&self.shared, cwd.clone(), move |wc| {
             let turn = match wc {
@@ -9184,7 +9186,11 @@ impl Task {
             }
             self.persist_for_epoch(epoch);
             self.emit_task();
+            self.review_own_turn(true);
             return;
+        }
+        if self.state.lock().autonomous == AutonomousTurn::Running {
+            self.review_own_turn(false);
         }
         let (dirty, stopped, next) = {
             let mut s = self.state.lock();
@@ -10182,6 +10188,8 @@ impl Task {
                         if explicit_stop {
                             self.explicit_stop.store(true, Ordering::Release);
                         }
+                        drop(s);
+                        self.review_own_turn(true);
                         return;
                     }
                     s.autonomous = AutonomousTurn::Idle;
