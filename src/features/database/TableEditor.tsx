@@ -30,8 +30,8 @@ import {
   DataView,
   ExtractorSelect,
   PanelToggle,
-  type ExtractorFormat,
   exportMenu,
+  useExtractor,
   type DataPanel,
 } from "./DataView";
 import { tableTarget, type ExportData } from "./export";
@@ -164,7 +164,7 @@ export function TableEditor({ input }: { input: EditorInput }) {
   const [edits, setEdits] = useState<PendingEdits>(emptyEdits);
   const [panel, setPanel] = useState<DataPanel | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [extractor, setExtractor] = useState<ExtractorFormat>("csv");
+  const [extractor, setExtractor] = useExtractor();
   // The ORDER BY field while it's being edited; it shows the sort otherwise.
   const [orderDraft, setOrderDraft] = useState<string | null>(null);
   const [whereHistory, setWhereHistory] = useState<string[]>(() => historyEntries(ref, "where"));
