@@ -202,6 +202,9 @@ pub struct PluginInfo {
     /// Setting-derived readable folders (`fs.read:setting:`), approved in Settings.
     #[serde(default)]
     pub fs_read_settings: Vec<PluginFsReadSetting>,
+    /// Saved SSH hosts the user allowed per host for `ssh.sftp` / `ssh.exec`.
+    #[serde(default)]
+    pub ssh_hosts: Vec<PluginSshHostGrant>,
     /// What it contributes while live (point + label).
     pub contributions: Vec<ContributionInfo>,
     /// `activation` events of the manifest.
@@ -220,6 +223,17 @@ pub struct PluginInfo {
     pub dependents: Vec<DependentInfo>,
     /// `[[extension-points]]` this plugin declares while it is live.
     pub extension_points: Vec<ExtensionPointInfo>,
+}
+
+/// A saved SSH configuration allowed per host for this plugin (`ssh.sftp` / `ssh.exec`, API 1.28).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginSshHostGrant {
+    pub id: String,
+    pub name: String,
+    pub label: String,
+    /// True if the SSH configuration has since been deleted from Settings.
+    pub missing: bool,
 }
 
 /// A plugin another one requires.
@@ -392,6 +406,9 @@ pub enum PluginEvent {
     /// Open the IDE's native table data grid in the invoking window (API 1.21).
     #[serde(rename_all = "camelCase")]
     OpenDatabaseTable { plugin_id: String, source_id: String, catalog: Option<String>, schema: String, table: String },
+    /// Open the IDE's native SSH terminal tab in the invoking window (API 1.28).
+    #[serde(rename_all = "camelCase")]
+    OpenSshTerminal { plugin_id: String, host_id: String, directory: Option<String> },
     /// Open a plugin-started task in the invoking window's Agents window (API 1.21):
     /// created unsent, with `prompt` in its message field for the user to review and send.
     #[serde(rename_all = "camelCase")]
@@ -632,6 +649,7 @@ impl PluginEvent {
             | Self::ConsoleRulesChanged { plugin_id, .. }
             | Self::OpenDatabaseConsole { plugin_id, .. }
             | Self::OpenDatabaseTable { plugin_id, .. }
+            | Self::OpenSshTerminal { plugin_id, .. }
             | Self::ConsoleLinksChanged { plugin_id, .. }
             | Self::OutputChanged { plugin_id, .. }
             | Self::RevealOutput { plugin_id, .. }

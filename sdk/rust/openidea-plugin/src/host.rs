@@ -1415,6 +1415,103 @@ mod imp {
         )
         .map_err(error)
     }
+    fn ssh_remote_entry(e: wit::ssh::RemoteEntry) -> SshRemoteEntry {
+        SshRemoteEntry {
+            name: e.name,
+            path: e.path,
+            is_dir: e.is_dir,
+            is_symlink: e.is_symlink,
+            size: e.size,
+            mtime: e.mtime,
+            permissions: e.permissions,
+        }
+    }
+    pub fn ssh_list_hosts(project: &ProjectRes) -> Result<Vec<SshHostInfo>, Error> {
+        let hosts = wit::ssh::list_hosts(project).map_err(error)?;
+        Ok(hosts
+            .into_iter()
+            .map(|h| SshHostInfo {
+                id: h.id,
+                name: h.name,
+                label: h.label,
+                host: h.host,
+                port: h.port,
+                user: h.user,
+                auth: match h.auth {
+                    wit::ssh::AuthKind::Password => SshAuthKind::Password,
+                    wit::ssh::AuthKind::KeyPair => SshAuthKind::KeyPair,
+                    wit::ssh::AuthKind::OpenSsh => SshAuthKind::OpenSsh,
+                },
+                start_directory: h.start_directory,
+                has_proxy: h.has_proxy,
+            })
+            .collect())
+    }
+    pub fn ssh_upload_file(project: &ProjectRes, req: &SshUploadRequest) -> Result<SshTransferResult, Error> {
+        let r = wit::ssh::upload_file(
+            project,
+            &wit::ssh::UploadRequest {
+                host_id: req.host_id.clone(),
+                local_path: req.local_path.clone(),
+                remote_path: req.remote_path.clone(),
+                preserve_mtime: req.preserve_mtime,
+                timeout_ms: req.timeout_ms,
+            },
+        )
+        .map_err(error)?;
+        Ok(SshTransferResult { remote_path: r.remote_path, bytes: r.bytes, elapsed_ms: r.elapsed_ms })
+    }
+    pub fn ssh_download_file(project: &ProjectRes, req: &SshDownloadRequest) -> Result<SshTransferResult, Error> {
+        let r = wit::ssh::download_file(
+            project,
+            &wit::ssh::DownloadRequest {
+                host_id: req.host_id.clone(),
+                remote_path: req.remote_path.clone(),
+                local_path: req.local_path.clone(),
+                timeout_ms: req.timeout_ms,
+            },
+        )
+        .map_err(error)?;
+        Ok(SshTransferResult { remote_path: r.remote_path, bytes: r.bytes, elapsed_ms: r.elapsed_ms })
+    }
+    pub fn ssh_stat(project: &ProjectRes, host_id: &str, remote_path: &str) -> Result<Option<SshRemoteEntry>, Error> {
+        let entry = wit::ssh::stat(project, host_id, remote_path).map_err(error)?;
+        Ok(entry.map(ssh_remote_entry))
+    }
+    pub fn ssh_list_dir(project: &ProjectRes, host_id: &str, remote_path: &str) -> Result<Vec<SshRemoteEntry>, Error> {
+        let entries = wit::ssh::list_dir(project, host_id, remote_path).map_err(error)?;
+        Ok(entries.into_iter().map(ssh_remote_entry).collect())
+    }
+    pub fn ssh_mkdir(project: &ProjectRes, host_id: &str, remote_path: &str) -> Result<(), Error> {
+        wit::ssh::mkdir(project, host_id, remote_path).map_err(error)
+    }
+    pub fn ssh_remove(project: &ProjectRes, host_id: &str, remote_path: &str) -> Result<(), Error> {
+        wit::ssh::remove(project, host_id, remote_path).map_err(error)
+    }
+    pub fn ssh_exec(project: &ProjectRes, req: &SshExecRequest) -> Result<SshExecResult, Error> {
+        let r = wit::ssh::exec(
+            project,
+            &wit::ssh::ExecRequest {
+                host_id: req.host_id.clone(),
+                command: req.command.clone(),
+                cwd: req.cwd.clone(),
+                stdin: req.stdin.clone(),
+                timeout_ms: req.timeout_ms,
+                raw: req.raw,
+            },
+        )
+        .map_err(error)?;
+        Ok(SshExecResult {
+            exit_code: r.exit_code,
+            stdout: r.stdout,
+            stderr: r.stderr,
+            truncated: r.truncated,
+            elapsed_ms: r.elapsed_ms,
+        })
+    }
+    pub fn ssh_open_terminal(project: &ProjectRes, host_id: &str, directory: Option<&str>) -> Result<(), Error> {
+        wit::ssh::open_terminal(project, host_id, directory).map_err(error)
+    }
     pub fn lsp_request(
         project: &ProjectRes,
         server: &str,
@@ -2264,6 +2361,43 @@ impl Project {
     /// Opens the IDE's native table data grid for `table` in the invoking window (API 1.21).
     pub fn database_open_table_data(&self, table: &DatabaseTableRef) -> Result<(), Error> {
         imp::database_open_table_data(&self.inner, table)
+    }
+
+    /// Lists saved SSH configurations without credentials (`ssh.read`, trusted projects, API 1.28).
+    pub fn ssh_hosts(&self) -> Result<Vec<SshHostInfo>, Error> {
+        imp::ssh_list_hosts(&self.inner)
+    }
+    /// Uploads a local file atomically via SFTP (`ssh.sftp` + per-host approval, trusted projects, API 1.28).
+    pub fn ssh_upload_file(&self, req: &SshUploadRequest) -> Result<SshTransferResult, Error> {
+        imp::ssh_upload_file(&self.inner, req)
+    }
+    /// Downloads a remote file atomically via SFTP (`ssh.sftp` + per-host approval, trusted projects, API 1.28).
+    pub fn ssh_download_file(&self, req: &SshDownloadRequest) -> Result<SshTransferResult, Error> {
+        imp::ssh_download_file(&self.inner, req)
+    }
+    /// Inspects metadata of a remote path via SFTP (`ssh.sftp` + per-host approval, trusted projects, API 1.28).
+    pub fn ssh_stat(&self, host_id: &str, remote_path: &str) -> Result<Option<SshRemoteEntry>, Error> {
+        imp::ssh_stat(&self.inner, host_id, remote_path)
+    }
+    /// Lists entries of a remote directory via SFTP (`ssh.sftp` + per-host approval, trusted projects, API 1.28).
+    pub fn ssh_list_dir(&self, host_id: &str, remote_path: &str) -> Result<Vec<SshRemoteEntry>, Error> {
+        imp::ssh_list_dir(&self.inner, host_id, remote_path)
+    }
+    /// Creates a remote directory and missing parents via SFTP (`ssh.sftp` + per-host approval, trusted projects, API 1.28).
+    pub fn ssh_mkdir(&self, host_id: &str, remote_path: &str) -> Result<(), Error> {
+        imp::ssh_mkdir(&self.inner, host_id, remote_path)
+    }
+    /// Removes a remote file or directory via SFTP (`ssh.sftp` + per-host approval, trusted projects, API 1.28).
+    pub fn ssh_remove(&self, host_id: &str, remote_path: &str) -> Result<(), Error> {
+        imp::ssh_remove(&self.inner, host_id, remote_path)
+    }
+    /// Executes a command on a saved SSH host (`ssh.exec` + per-host approval, trusted projects, API 1.28).
+    pub fn ssh_exec(&self, req: &SshExecRequest) -> Result<SshExecResult, Error> {
+        imp::ssh_exec(&self.inner, req)
+    }
+    /// Opens the IDE's native SSH terminal tab for `host_id` (`ssh.read`, trusted projects, interactive window, API 1.28).
+    pub fn ssh_open_terminal(&self, host_id: &str, directory: Option<&str>) -> Result<(), Error> {
+        imp::ssh_open_terminal(&self.inner, host_id, directory)
     }
 
     /// Queries declaration targets at `at` through running language servers (`code.semantics`, API 1.21).

@@ -10830,7 +10830,6 @@
   "html": "html",
   "Show return values": "Show return values",
   "Show the returned value as a (return) variable in the caller's locals after stepping over or out of a call.": "Show the returned value as a (return) variable in the caller's locals after stepping over or out of a call.",
-  "8000": "8000",
   "127.0.0.1": "127.0.0.1",
   "Run a Django application with manage.py runserver": "Run a Django application with manage.py runserver",
   "Django server": "Django server",
@@ -11083,5 +11082,16 @@
   "Uploaded: {n}": "Uploaded: {n}",
   "Skipped (unchanged): {n}": "Skipped (unchanged): {n}",
   "Skipped for other reasons: {n}": "Skipped for other reasons: {n}",
-  "To send unchanged files too, turn on “Overwrite up-to-date files” in the Deployment options.": "To send unchanged files too, turn on “Overwrite up-to-date files” in the Deployment options."
+  "To send unchanged files too, turn on “Overwrite up-to-date files” in the Deployment options.": "To send unchanged files too, turn on “Overwrite up-to-date files” in the Deployment options.",
+  "This SSH configuration was removed from Settings. Remove this entry to revoke it.": "This SSH configuration was removed from Settings. Remove this entry to revoke it.",
+  "Allowed when the plugin asked to use this SSH host. Remove it to be asked again.": "Allowed when the plugin asked to use this SSH host. Remove it to be asked again.",
+  "List saved SSH configurations in trusted projects, without passwords or keys, and open SSH terminal tabs": "List saved SSH configurations in trusted projects, without passwords or keys, and open SSH terminal tabs",
+  "Transfer and manage files over SFTP on saved SSH hosts you allow per host, in trusted projects": "Transfer and manage files over SFTP on saved SSH hosts you allow per host, in trusted projects",
+  "Run commands on saved SSH hosts you allow per host, in trusted projects": "Run commands on saved SSH hosts you allow per host, in trusted projects",
+  "This allows the plugin to run commands and transfer files over SFTP on this host.": "This allows the plugin to run commands and transfer files over SFTP on this host.",
+  "This allows the plugin to run commands on this host.": "This allows the plugin to run commands on this host.",
+  "This allows the plugin to transfer and manage files over SFTP on this host.": "This allows the plugin to transfer and manage files over SFTP on this host.",
+  "Allow {name} to use SSH host {target}?": "Allow {name} to use SSH host {target}?",
+  "OpenIDEA uses your saved SSH configuration and keychain without sharing passwords or private keys with the plugin.": "OpenIDEA uses your saved SSH configuration and keychain without sharing passwords or private keys with the plugin.",
+  "Could not revoke SSH host {target} for {name}": "Could not revoke SSH host {target} for {name}"
 }

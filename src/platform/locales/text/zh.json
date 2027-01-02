@@ -17538,7 +17538,6 @@
   "html": "html",
   "Show return values": "显示返回值",
   "Show the returned value as a (return) variable in the caller's locals after stepping over or out of a call.": "单步越过或跳出函数调用后，在调用方的局部变量中以 (return) 变量显示返回值。",
-  "8000": "8000",
   "127.0.0.1": "127.0.0.1",
   "Run a Django application with manage.py runserver": "使用 manage.py runserver 运行 Django 应用",
   "Django server": "Django 服务器",
@@ -17797,5 +17796,16 @@
   "Uploaded: {n}": "已上传：{n}",
   "Skipped (unchanged): {n}": "已跳过（未变更）：{n}",
   "Skipped for other reasons: {n}": "因其他原因跳过：{n}",
-  "To send unchanged files too, turn on “Overwrite up-to-date files” in the Deployment options.": "要同时发送未变更的文件，请在“部署”选项中开启“覆盖最新文件”。"
+  "To send unchanged files too, turn on “Overwrite up-to-date files” in the Deployment options.": "要同时发送未变更的文件，请在“部署”选项中开启“覆盖最新文件”。",
+  "This SSH configuration was removed from Settings. Remove this entry to revoke it.": "该 SSH 配置已从设置中移除。移除此条目以撤销授权。",
+  "Allowed when the plugin asked to use this SSH host. Remove it to be asked again.": "在插件请求使用该 SSH 主机时允许。移除后下次会再次询问。",
+  "List saved SSH configurations in trusted projects, without passwords or keys, and open SSH terminal tabs": "在受信任项目中列出已保存的 SSH 配置（不含密码或私钥），并打开 SSH 终端页签",
+  "Transfer and manage files over SFTP on saved SSH hosts you allow per host, in trusted projects": "在受信任项目中，在您按主机单独允许的已保存 SSH 主机上通过 SFTP 传输和管理文件",
+  "Run commands on saved SSH hosts you allow per host, in trusted projects": "在受信任项目中，在您按主机单独允许的已保存 SSH 主机上执行命令",
+  "This allows the plugin to run commands and transfer files over SFTP on this host.": "这将允许插件在此主机上执行命令并通过 SFTP 传输文件。",
+  "This allows the plugin to run commands on this host.": "这将允许插件在此主机上执行命令。",
+  "This allows the plugin to transfer and manage files over SFTP on this host.": "这将允许插件在此主机上通过 SFTP 传输和管理文件。",
+  "Allow {name} to use SSH host {target}?": "允许 {name} 使用 SSH 主机 {target}？",
+  "OpenIDEA uses your saved SSH configuration and keychain without sharing passwords or private keys with the plugin.": "OpenIDEA 会使用您已保存的 SSH 配置与系统钥匙串，不会向插件透露密码或私钥。",
+  "Could not revoke SSH host {target} for {name}": "无法为 {name} 撤销 SSH 主机 {target} 的授权"
 }

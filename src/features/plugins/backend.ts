@@ -84,6 +84,7 @@ export interface PluginsBackend {
   pickProgram(): Promise<string | null>;
   setCapability(id: string, capability: string, granted: boolean): Promise<PluginInfo>;
   revokeNetHost(id: string, host: string): Promise<PluginInfo>;
+  revokeSshHost(id: string, hostId: string): Promise<PluginInfo>;
   /** The host a `net:setting:` grant derives from `value` (a bare host or a URL); an error refuses it. */
   netSettingHost(id: string, setting: string, value: string): Promise<string>;
   /** Approves `host` for a `net:setting:` grant; refused when the setting no longer holds it. */
@@ -326,6 +327,7 @@ export const tauriPluginsBackend: PluginsBackend = {
   pickProgram: () => choosePath({ directory: false, title: tx("Choose plugin executable") }),
   setCapability: (id, capability, granted) => call(commands.pluginSetCapability(id, capability, granted)),
   revokeNetHost: (id, host) => call(commands.pluginRevokeNetHost(id, host)),
+  revokeSshHost: (id, hostId) => call(commands.pluginRevokeSshHost(id, hostId)),
   netSettingHost: (id, setting, value) => call(commands.pluginNetSettingHost(id, setting, value)),
   approveNetSetting: (id, setting, http, host) => call(commands.pluginApproveNetSetting(id, setting, http, host)),
   // The bare key clears all approvals. Neither a key nor an exact host can contain a colon.
@@ -638,6 +640,7 @@ function samplePlugins(): PluginInfo[] {
     netHosts: [],
     netSettings: [],
     fsReadSettings: [],
+    sshHosts: [],
     contributions: [],
     activation: [],
     warnings: [],
@@ -863,8 +866,17 @@ export function createMemoryPluginsBackend(
     pickProgram: async () => null,
     setCapability: async (id, capability, granted) => {
       const p = find(id);
+      const hadSshExec = p.capabilities.some((c) => c.id === "ssh.exec" && c.granted);
       p.capabilities = p.capabilities.map((c) => (c.id === capability ? { ...c, granted } : c));
       if (!granted && capability === "net:ask") p.netHosts = [];
+      if (
+        (!granted &&
+          (capability === "ssh.sftp" || capability === "ssh.exec") &&
+          !p.capabilities.some((c) => (c.id === "ssh.sftp" || c.id === "ssh.exec") && c.granted)) ||
+        (granted && capability === "ssh.exec" && !hadSshExec)
+      ) {
+        p.sshHosts = [];
+      }
       if (!granted && p.capabilities.some((c) => c.id === capability && !c.optional)) p.status = "needsConsent";
       emit({ type: "commandsChanged" });
       return { ...p };
@@ -872,6 +884,12 @@ export function createMemoryPluginsBackend(
     revokeNetHost: async (id, host) => {
       const p = find(id);
       p.netHosts = p.netHosts.filter((h) => h !== host);
+      emit({ type: "commandsChanged" });
+      return { ...p };
+    },
+    revokeSshHost: async (id, hostId) => {
+      const p = find(id);
+      p.sshHosts = (p.sshHosts ?? []).filter((h) => h.id !== hostId);
       emit({ type: "commandsChanged" });
       return { ...p };
     },

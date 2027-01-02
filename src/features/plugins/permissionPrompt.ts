@@ -64,7 +64,7 @@ export async function confirmProgramChange(name: string, change: ProgramChange, 
 /** Resolves with the host's answer key, or null when refused. */
 export async function askPluginPermission(
   pluginId: string,
-  prompt: Extract<Prompt, { kind: "netPermission" | "programPermission" | "programChanged" }>,
+  prompt: Extract<Prompt, { kind: "netPermission" | "sshPermission" | "programPermission" | "programChanged" }>,
   signal: AbortSignal,
 ): Promise<string[] | null> {
   if (document.visibilityState === "hidden") return null;
@@ -83,6 +83,44 @@ export async function askPluginPermission(
     }
     if (prompt.kind === "programPermission") {
       return (await confirmProgram(name, prompt.path, controller.signal)) ? ["allow"] : null;
+    }
+    if (prompt.kind === "sshPermission") {
+      const target = prompt.label && prompt.label !== prompt.name ? `${prompt.name} (${prompt.label})` : prompt.name;
+      const scope =
+        prompt.allowExec && prompt.allowSftp
+          ? tx("This allows the plugin to run commands and transfer files over SFTP on this host.")
+          : prompt.allowExec
+            ? tx("This allows the plugin to run commands on this host.")
+            : tx("This allows the plugin to transfer and manage files over SFTP on this host.");
+      const r = await ask({
+        title: tx`Allow ${name} to use SSH host ${target}?`,
+        body: [
+          scope,
+          " ",
+          tx(
+            "OpenIDEA uses your saved SSH configuration and keychain without sharing passwords or private keys with the plugin.",
+          ),
+          " ",
+          prompt.sessionOnly
+            ? tx`This allows ${target} until the remote session ends.`
+            : tx`"Always allow" remembers ${target}; revoke it any time in the plugin's permissions.`,
+        ],
+        buttons: prompt.sessionOnly
+          ? [
+              { id: "session", label: tx("Allow for this session") },
+              { id: "deny", label: tx("Deny"), primary: true },
+            ]
+          : [
+              { id: "once", label: tx("Allow once") },
+              { id: "always", label: tx("Always allow") },
+              { id: "deny", label: tx("Deny"), primary: true },
+            ],
+        focusCancel: true,
+        cancel: false,
+        icon: "warning",
+        signal: controller.signal,
+      });
+      return r.button === "session" || r.button === "once" || r.button === "always" ? [r.button] : null;
     }
     const { host, sessionOnly } = prompt;
     const r = await ask({

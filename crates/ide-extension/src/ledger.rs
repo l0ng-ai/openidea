@@ -104,6 +104,9 @@ pub struct Grant {
     /// Exact hosts approved through `net:ask`, separate from manifest grants.
     #[serde(default)]
     pub net_hosts: BTreeSet<String>,
+    /// Saved SSH configuration ids approved per host for `ssh.sftp` / `ssh.exec`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub ssh_hosts: BTreeSet<String>,
     /// Hosts approved for `net:setting:<key>` / `net.http:setting:<key>`
     /// grants, keyed by the grant: the user approved the value in Settings.
     #[serde(default, deserialize_with = "read_setting_hosts")]
@@ -287,6 +290,12 @@ impl Ledger {
             grant.net_hosts.clear();
             changed = true;
         }
+        if !grant.ssh_hosts.is_empty()
+            && !req.required.iter().chain(&req.optional).any(|c| matches!(c, Capability::SshSftp | Capability::SshExec))
+        {
+            grant.ssh_hosts.clear();
+            changed = true;
+        }
         if retain_setting_hosts(grant, req) {
             changed = true;
         }
@@ -319,8 +328,12 @@ impl Ledger {
         binaries: BTreeMap<String, BinaryGrant>,
     ) {
         let grant = self.grants.entry(req.subject.clone()).or_default();
+        let had_ssh_exec = grant.has(&Capability::SshExec);
         if !req.required.iter().chain(&req.optional).any(|c| c == &Capability::NetAsk) {
             grant.net_hosts.clear();
+        }
+        if !req.required.iter().chain(&req.optional).any(|c| matches!(c, Capability::SshSftp | Capability::SshExec)) {
+            grant.ssh_hosts.clear();
         }
         retain_setting_hosts(grant, req);
         retain_setting_fs_paths(grant, req);
@@ -336,6 +349,10 @@ impl Ledger {
             {
                 grant.apis.insert(id.clone(), terms.clone());
             }
+        }
+        // Newly granting `ssh.exec` must not inherit hosts previously approved only for SFTP.
+        if !had_ssh_exec && grant.has(&Capability::SshExec) {
+            grant.ssh_hosts.clear();
         }
         for cap in &req.optional {
             let s = cap.to_string();
@@ -354,8 +371,14 @@ impl Ledger {
         let Some(grant) = self.grants.get_mut(subject) else { return false };
         let s = cap.to_string();
         if granted {
+            let had_ssh_exec = grant.has(&Capability::SshExec);
             grant.declined.remove(&s);
-            grant.granted.insert(s)
+            let inserted = grant.granted.insert(s);
+            // Newly enabling `ssh.exec` requires re-confirming each host.
+            if !had_ssh_exec && cap == &Capability::SshExec {
+                grant.ssh_hosts.clear();
+            }
+            inserted
         } else {
             if matches!(cap, Capability::PluginApi(_)) {
                 // An answer: it is not asked for again.
@@ -383,6 +406,22 @@ impl Ledger {
 
     pub fn forget_net_host(&mut self, subject: &Subject, host: &str) -> bool {
         self.grants.get_mut(subject).is_some_and(|g| g.net_hosts.remove(host))
+    }
+
+    /// Remembers one saved SSH configuration id approved for this plugin.
+    pub fn remember_ssh_host(&mut self, subject: &Subject, host_id: &str) -> bool {
+        let Some(grant) = self.grants.get_mut(subject) else { return false };
+        if !grant.confirmed
+            || host_id.is_empty()
+            || !(grant.has(&Capability::SshSftp) || grant.has(&Capability::SshExec))
+        {
+            return false;
+        }
+        grant.ssh_hosts.insert(host_id.to_owned())
+    }
+
+    pub fn forget_ssh_host(&mut self, subject: &Subject, host_id: &str) -> bool {
+        self.grants.get_mut(subject).is_some_and(|g| g.ssh_hosts.remove(host_id))
     }
 
     /// Remembers the host the user approved for a `net:setting:` grant: it
@@ -558,7 +597,14 @@ fn revoke_capability(grant: &mut Grant, cap: &Capability) -> bool {
             binaries.remove(&s);
         }
     }
-    grant.granted.remove(&s)
+    let removed = grant.granted.remove(&s);
+    if matches!(cap, Capability::SshSftp | Capability::SshExec)
+        && !grant.has(&Capability::SshSftp)
+        && !grant.has(&Capability::SshExec)
+    {
+        grant.ssh_hosts.clear();
+    }
+    removed
 }
 
 fn retain_setting_hosts(grant: &mut Grant, req: &Request<'_>) -> bool {
@@ -1095,6 +1141,33 @@ mod tests {
         assert!(grant.net_hosts.is_empty());
         assert!(grant.setting_hosts.is_empty());
         assert!(grant.binaries.is_empty());
+    }
+
+    #[test]
+    fn ssh_hosts_remember_revoke_and_clear_on_exec_escalation() {
+        let mut l = Ledger::in_memory();
+        let sftp = Capability::SshSftp;
+        let exec = Capability::SshExec;
+        let r = req("1.0.0", "h1", &["ssh.sftp"], &["ssh.exec"]);
+        l.confirm(&r, &[], BTreeMap::new());
+        assert!(l.remember_ssh_host(&r.subject, "prod-1"));
+        assert!(l.get(&r.subject).unwrap().ssh_hosts.contains("prod-1"));
+
+        // Enabling `ssh.exec` on a plugin that previously only had `ssh.sftp` clears saved hosts
+        // so the user must re-confirm each host for remote command execution.
+        assert!(l.set(&r.subject, &exec, true));
+        assert!(l.get(&r.subject).unwrap().ssh_hosts.is_empty());
+
+        // Re-approving a host works when `ssh.exec` is granted; revoking one capability keeps
+        // the host while the other remains granted, and revoking both clears it.
+        assert!(l.remember_ssh_host(&r.subject, "prod-1"));
+        assert!(l.set(&r.subject, &sftp, false));
+        assert!(l.get(&r.subject).unwrap().ssh_hosts.contains("prod-1"));
+        assert!(l.set(&r.subject, &exec, false));
+        assert!(l.get(&r.subject).unwrap().ssh_hosts.is_empty());
+
+        // Cannot remember hosts without `ssh.sftp` or `ssh.exec`.
+        assert!(!l.remember_ssh_host(&r.subject, "prod-1"));
     }
 
     #[test]

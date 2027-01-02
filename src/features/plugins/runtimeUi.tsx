@@ -945,6 +945,7 @@ async function askUser(
       return result.button === "ok" ? [] : null;
     }
     case "netPermission":
+    case "sshPermission":
     case "programChanged":
     case "programPermission":
       return askPluginPermission(pluginId, prompt, signal);
@@ -1153,6 +1154,9 @@ export function handleRuntimeEvent(e: PluginEvent): boolean {
       return true;
     case "openDatabaseTable":
       maybeDatabaseService()?.openTableData(e.sourceId, e.schema, e.table, e.catalog ?? undefined);
+      return true;
+    case "openSshTerminal":
+      void executeAction("ssh.startSession", { id: e.hostId, cwd: e.directory ?? null });
       return true;
     case "openAgentTask":
       maybeAgentsService()?.openTaskWithPrompt(e.taskId, e.prompt);

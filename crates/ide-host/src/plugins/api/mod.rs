@@ -1235,9 +1235,13 @@ pub(super) struct Shared {
     pub(super) prompts_blocked: Mutex<BTreeSet<String>>,
     /// One network question per plugin; refusals throttle all hosts for 30 seconds.
     net_prompts: Mutex<HashMap<String, Option<Instant>>>,
+    /// One SSH host question per plugin; refusals throttle prompts for 30 seconds.
+    ssh_prompts: Mutex<HashMap<String, Option<Instant>>>,
     program_reviews: Mutex<HashMap<ReviewKey, ReviewGate>>,
     pub net_hosts_session_only: AtomicBool,
     session_net_hosts: Mutex<HashMap<String, BTreeSet<String>>>,
+    /// Saved SSH host ids approved for the current session only (remote hosts).
+    pub(super) session_ssh_hosts: Mutex<HashMap<String, BTreeSet<String>>>,
     /// Setting-derived approvals kept for the session only (remote hosts),
     /// plugin → `net:setting:` grant → its approved hosts.
     pub(super) session_setting_hosts: Mutex<HashMap<String, BTreeMap<String, BTreeSet<String>>>>,
@@ -1541,9 +1545,11 @@ impl Shared {
             prompts: Mutex::default(),
             prompts_blocked: Mutex::default(),
             net_prompts: Mutex::default(),
+            ssh_prompts: Mutex::default(),
             program_reviews: Mutex::default(),
             net_hosts_session_only: AtomicBool::new(false),
             session_net_hosts: Mutex::default(),
+            session_ssh_hosts: Mutex::default(),
             session_setting_hosts: Mutex::default(),
             session_setting_fs_paths: Mutex::default(),
             next_prompt: AtomicU64::new(1),
@@ -1887,8 +1893,10 @@ impl Shared {
         }
         self.withdraw_prompts(plugin);
         self.net_prompts.lock().remove(plugin);
+        self.ssh_prompts.lock().remove(plugin);
         self.program_reviews.lock().retain(|(id, _, _), _| id != plugin);
         self.session_net_hosts.lock().remove(plugin);
+        self.session_ssh_hosts.lock().remove(plugin);
         self.session_setting_hosts.lock().remove(plugin);
         self.session_setting_fs_paths.lock().remove(plugin);
         let removed: Vec<(Option<String>, String)> = {
@@ -3055,6 +3063,238 @@ impl HostApi for PluginApi {
                 catalog: table.catalog.clone(),
                 schema: table.schema.clone(),
                 table: table.table.clone(),
+            },
+        );
+        Ok(())
+    }
+    fn ssh_list_hosts(
+        &self,
+        root: &Path,
+        client: Option<&str>,
+    ) -> Result<Vec<ide_plugin::PluginSshHostInfo>, HostError> {
+        self.require_api("ssh", 28)?;
+        let host = self.ssh_host(root, client)?;
+        Ok(host.ssh.configs().iter().map(super::ssh::host_info).collect())
+    }
+    fn ssh_ask_host(
+        &self,
+        subject: &Subject,
+        root: &Path,
+        client: Option<&str>,
+        host_id: &str,
+        cap: Capability,
+        cancel: &CancellationToken,
+    ) -> Result<Option<bool>, HostError> {
+        if cancel.is_cancelled() {
+            return Err(HostError::Cancelled);
+        }
+        self.require_api("ssh", 28)?;
+        super::ssh::validate_host_id(host_id)?;
+        if !matches!(cap, Capability::SshSftp | Capability::SshExec) {
+            return Err(HostError::Invalid("invalid SSH capability".into()));
+        }
+        if !self.pkg.manifest.declares(&cap) {
+            return Ok(None);
+        }
+        let host = self.ssh_host(root, client)?;
+        let config = host.ssh.config(host_id).map_err(super::ssh::error)?;
+        let (allow_sftp, allow_exec) = {
+            let ledger = self.shared.ledger.lock();
+            let Some(grant) = ledger.get(subject) else { return Ok(None) };
+            if !grant.confirmed || !grant.has(&cap) {
+                return Ok(None);
+            }
+            if grant.ssh_hosts.contains(host_id) {
+                return Ok(Some(true));
+            }
+            (grant.has(&Capability::SshSftp), grant.has(&Capability::SshExec))
+        };
+        if self.shared.session_ssh_hosts.lock().get(self.id()).is_some_and(|hosts| hosts.contains(host_id)) {
+            return Ok(Some(true));
+        }
+        let Some(client) = client else { return Ok(None) };
+        {
+            let closed = self.shared.closed_clients.lock();
+            if closed.contains(client) {
+                return Ok(None);
+            }
+        }
+        if self.shared.prompts_blocked.lock().contains(self.id()) {
+            return Ok(None);
+        }
+        {
+            let mut prompts = self.shared.ssh_prompts.lock();
+            if prompts.get(self.id()).is_some_and(|until| until.is_none_or(|until| until > Instant::now())) {
+                return Ok(None);
+            }
+            prompts.insert(self.id().to_owned(), None);
+        }
+        let session_only = self.shared.net_hosts_session_only.load(Ordering::Relaxed);
+        let name = if config.name.trim().is_empty() { config.label() } else { config.name.clone() };
+        let label = config.label();
+        let answer = self.ask(
+            Some(client),
+            Prompt::SshPermission { host_id: host_id.to_owned(), name, label, allow_sftp, allow_exec, session_only },
+            cancel,
+        );
+        let result = match answer {
+            Ok(Some(keys)) if keys == ["session"] || keys == ["always"] => {
+                let mut ledger = self.shared.ledger.lock();
+                if cancel.is_cancelled() {
+                    Err(HostError::Cancelled)
+                } else if ledger.get(subject).is_some_and(|g| g.confirmed && g.has(&cap)) {
+                    if session_only || keys == ["session"] {
+                        self.shared
+                            .session_ssh_hosts
+                            .lock()
+                            .entry(self.id().into())
+                            .or_default()
+                            .insert(host_id.to_owned());
+                    } else {
+                        ledger.remember_ssh_host(subject, host_id);
+                        if let Err(e) = ledger.save() {
+                            tracing::warn!("saving plugin grants: {e}");
+                        }
+                    }
+                    drop(ledger);
+                    self.shared.sink.emit(None, PluginEvent::CommandsChanged);
+                    Ok(Some(true))
+                } else {
+                    Ok(None)
+                }
+            }
+            Ok(Some(keys)) if keys == ["once"] => Ok(Some(false)),
+            Ok(_) => Ok(None),
+            Err(e) => Err(e),
+        };
+        let mut prompts = self.shared.ssh_prompts.lock();
+        if matches!(result, Ok(Some(_))) {
+            prompts.remove(self.id());
+        } else {
+            prompts.insert(self.id().to_owned(), Some(Instant::now() + Duration::from_secs(30)));
+        }
+        result
+    }
+    fn ssh_upload_file(
+        &self,
+        root: &Path,
+        client: Option<&str>,
+        host_id: &str,
+        local_path: &Path,
+        remote_path: &str,
+        preserve_mtime: bool,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<ide_plugin::PluginSshTransferResult, HostError> {
+        self.require_api("ssh", 28)?;
+        let host = self.ssh_host(root, client)?;
+        host.runtime.block_on(super::ssh::upload_file(
+            &host.ssh,
+            host_id,
+            local_path,
+            remote_path,
+            preserve_mtime,
+            cancel,
+            timeout,
+        ))
+    }
+    fn ssh_download_file(
+        &self,
+        root: &Path,
+        client: Option<&str>,
+        host_id: &str,
+        remote_path: &str,
+        local_path: &Path,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<ide_plugin::PluginSshTransferResult, HostError> {
+        self.require_api("ssh", 28)?;
+        let host = self.ssh_host(root, client)?;
+        self.check_file_write(local_path)?;
+        host.runtime.block_on(super::ssh::download_file(&host.ssh, host_id, remote_path, local_path, cancel, timeout))
+    }
+    fn ssh_stat(
+        &self,
+        root: &Path,
+        client: Option<&str>,
+        host_id: &str,
+        remote_path: &str,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<Option<ide_plugin::PluginSshRemoteEntry>, HostError> {
+        self.require_api("ssh", 28)?;
+        let host = self.ssh_host(root, client)?;
+        host.runtime.block_on(super::ssh::stat(&host.ssh, host_id, remote_path, cancel, timeout))
+    }
+    fn ssh_list_dir(
+        &self,
+        root: &Path,
+        client: Option<&str>,
+        host_id: &str,
+        remote_path: &str,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<Vec<ide_plugin::PluginSshRemoteEntry>, HostError> {
+        self.require_api("ssh", 28)?;
+        let host = self.ssh_host(root, client)?;
+        host.runtime.block_on(super::ssh::list_dir(&host.ssh, host_id, remote_path, cancel, timeout))
+    }
+    fn ssh_mkdir(
+        &self,
+        root: &Path,
+        client: Option<&str>,
+        host_id: &str,
+        remote_path: &str,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<(), HostError> {
+        self.require_api("ssh", 28)?;
+        let host = self.ssh_host(root, client)?;
+        host.runtime.block_on(super::ssh::mkdir(&host.ssh, host_id, remote_path, cancel, timeout))
+    }
+    fn ssh_remove(
+        &self,
+        root: &Path,
+        client: Option<&str>,
+        host_id: &str,
+        remote_path: &str,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<(), HostError> {
+        self.require_api("ssh", 28)?;
+        let host = self.ssh_host(root, client)?;
+        host.runtime.block_on(super::ssh::remove(&host.ssh, host_id, remote_path, cancel, timeout))
+    }
+    fn ssh_exec(
+        &self,
+        root: &Path,
+        client: Option<&str>,
+        req: &ide_plugin::PluginSshExecRequest,
+        cancel: &CancellationToken,
+        timeout: Duration,
+    ) -> Result<ide_plugin::PluginSshExecResult, HostError> {
+        self.require_api("ssh", 28)?;
+        let host = self.ssh_host(root, client)?;
+        host.runtime.block_on(super::ssh::exec(&host.ssh, req, cancel, timeout))
+    }
+    fn ssh_open_terminal(
+        &self,
+        root: &Path,
+        client: &str,
+        host_id: &str,
+        directory: Option<&str>,
+    ) -> Result<(), HostError> {
+        self.require_api("ssh", 28)?;
+        super::ssh::validate_host_id(host_id)?;
+        let directory = super::ssh::validate_optional_dir(directory)?;
+        let host = self.ssh_host(root, Some(client))?;
+        host.ssh.config(host_id).map_err(super::ssh::error)?;
+        self.shared.sink.emit(
+            Some(client),
+            PluginEvent::OpenSshTerminal {
+                plugin_id: self.id().to_owned(),
+                host_id: host_id.to_owned(),
+                directory: directory.map(str::to_owned),
             },
         );
         Ok(())
