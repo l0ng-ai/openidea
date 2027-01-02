@@ -284,7 +284,9 @@ it("ignores old provider-wide effort choices and refreshes unsupported per-model
 });
 
 it.each([
-  [undefined, "ask", "full-access"],
+  [undefined, "ask", "ask"],
+  [undefined, "full-access", "ask"],
+  ["bypass", "ask", "full-access"],
   ["ask", "ask", "ask"],
   ["ask", "full-access", "ask"],
 ] as const)(
@@ -381,7 +383,7 @@ it("switches Cursor per-model context and fast options cleanly without sending s
   expect(backend.create.mock.calls[0]![0].config).toEqual([
     { id: "mode", value: "agent" },
     { id: "model", value: "gemini-4-neon" },
-    { id: "openidea.cursor.approval", value: "bypass" },
+    { id: "openidea.cursor.approval", value: "ask" },
     { id: "reasoning_effort", value: "high" },
     { id: "context", value: "300k" },
   ]);

@@ -1951,8 +1951,8 @@ describe("the agent list", () => {
       },
     ];
     await open(commands, new FakeBackend(), "Cursor");
-    // Policy-overridden defaults say "Default (...)" rather than claiming to be the agent's own default.
-    expect(screen.getByRole("button", { name: "Approvals" })).toHaveTextContent("Default (Bypass approvals)");
+    // Ask matches Cursor's own default; the fast mode below is policy-overridden.
+    expect(screen.getByRole("button", { name: "Approvals" })).toHaveTextContent("Agent's default (Ask for approval)");
     expect(screen.getByRole("button", { name: "Fast" })).toHaveTextContent("Default (Off)");
     expect(screen.getByRole("button", { name: "Context" })).toHaveTextContent("Agent's default (256K)");
 

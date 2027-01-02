@@ -53,8 +53,13 @@ async fn new_tasks_start_asking_for_approval_when_the_user_chose_so() {
     host.project("main").unwrap().settings.reload();
     assert_eq!(codex_mode(&host).await.as_deref(), Some("auto-review"));
 
-    // The default keeps starting new tasks without approvals.
-    std::fs::remove_file(config.join("settings.toml")).unwrap();
+    // Explicit Bypass still starts new tasks without approvals.
+    std::fs::write(config.join("settings.toml"), "[agents]\nnewTaskApprovals = \"bypass\"\n").unwrap();
     host.project("main").unwrap().settings.reload();
     assert_eq!(codex_mode(&host).await.as_deref(), Some("full-access"));
+
+    // Removing the global preference restores Ask, even with the project override.
+    std::fs::remove_file(config.join("settings.toml")).unwrap();
+    host.project("main").unwrap().settings.reload();
+    assert_eq!(codex_mode(&host).await.as_deref(), Some("ask"));
 }
