@@ -28,7 +28,7 @@ struct RestoreConflicts {
     stages: BTreeSet<String>,
 }
 
-fn unmerged_stages(repo: &Repo) -> IdeResult<BTreeSet<String>> {
+pub(crate) fn unmerged_stages(repo: &Repo) -> IdeResult<BTreeSet<String>> {
     let index = run(repo.root(), &["ls-files", "--unmerged", "-z"], None)?;
     Ok(index
         .stdout
