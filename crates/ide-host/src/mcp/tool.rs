@@ -324,6 +324,10 @@ impl Tool {
         self.metadata.read_only = false;
         self
     }
+    pub fn destructive(mut self) -> Self {
+        self.metadata.destructive = true;
+        self
+    }
     pub fn param(mut self, param: Param) -> Self {
         let mut schema = match param.kind {
             ParamType::String => json!({"type":"string"}),

@@ -1334,6 +1334,172 @@ impl DbManager {
         Ok(())
     }
 
+    /// Atomically loads, mutates and persists either the project data sources (`global = false`)
+    /// or the app-wide global data sources (`global = true`) under `plugin::EDIT`, preserving
+    /// entries in the other scope (including global entries whose id is shadowed by a project
+    /// entry). Disconnects and cleans up removed or changed connections afterwards.
+    pub async fn mutate_scoped_sources<F, T>(&self, global: bool, mutate: F) -> IdeResult<T>
+    where
+        F: FnOnce(&mut Vec<DataSource>) -> IdeResult<T>,
+    {
+        let (out, old, updated) = {
+            let _guard = plugin::EDIT.lock();
+            let mut list = if global {
+                let Some((dir, _)) = &self.global else {
+                    return Err(IdeError::invalid("global data sources are not available here"));
+                };
+                source::load_global(dir)?
+            } else {
+                source::load(&self.root)?
+            };
+            let old = list.clone();
+            let out = mutate(&mut list)?;
+            for source in &list {
+                source.validate_pgpass()?;
+                source.validate_duck_lake()?;
+                if source.global != global {
+                    return Err(IdeError::invalid("data source scope mismatch"));
+                }
+                if source.global && source.plugin_owner.is_some() {
+                    return Err(IdeError::invalid("plugin-owned data sources must stay project-scoped"));
+                }
+            }
+            if global {
+                let (dir, _) = self.global.as_ref().expect("checked above");
+                source::save_global(dir, &list)?;
+            } else {
+                source::save(&self.root, &list)?;
+            }
+            let removed: std::collections::HashSet<String> = old
+                .iter()
+                .map(|source| source.id.clone())
+                .filter(|id| list.iter().all(|source| &source.id != id))
+                .collect();
+            if !removed.is_empty() {
+                if global {
+                    if let Some((dir, _)) = &self.global
+                        && let Ok(mut folders) = source::load_global_folders(dir)
+                    {
+                        let mut changed = false;
+                        for folder in &mut folders {
+                            let before = folder.sources.len();
+                            folder.sources.retain(|id| !removed.contains(id.as_str()));
+                            changed |= folder.sources.len() != before;
+                        }
+                        if changed {
+                            source::save_global_folders(dir, &folders)?;
+                        }
+                    }
+                } else if let Ok(mut folders) = source::load_folders(&self.root) {
+                    let mut changed = false;
+                    for folder in &mut folders {
+                        let before = folder.sources.len();
+                        folder.sources.retain(|id| !removed.contains(id.as_str()));
+                        changed |= folder.sources.len() != before;
+                    }
+                    if changed {
+                        source::save_folders(&self.root, &folders)?;
+                    }
+                }
+            }
+            (out, old, list)
+        };
+        for o in old {
+            match updated.iter().find(|s| s.id == o.id) {
+                Some(n) if o.same_connection(n) => {}
+                gone_or_changed => {
+                    if gone_or_changed.is_none() {
+                        self.catalogs.forget(&o.id);
+                        self.forget_credentials(&o.id, global).await;
+                    } else {
+                        self.disconnect_source(&o.id).await;
+                    }
+                }
+            }
+        }
+        if let Some(known) = self.on_disk.lock().as_mut()
+            && let Ok(current) = self.sources()
+        {
+            *known = current;
+        }
+        Ok(out)
+    }
+
+    fn store_for_scope(&self, global: bool) -> &SecretStore {
+        if global && let Some((_, store)) = &self.global {
+            return store;
+        }
+        &self.saved_passwords
+    }
+
+    /// Forgets every cached and persisted credential (password, JDBC password, SSH secret, SSO
+    /// token) associated with data source `id` in `global`/project scope and closes open pools.
+    pub async fn forget_credentials(&self, id: &str, global: bool) {
+        let keys = [id.to_owned(), secrets::jdbc_key(id), secrets::ssh_key(id), Self::sso_credential(id)];
+        let store = self.store_for_scope(global);
+        {
+            let mut session = self.session_passwords.lock();
+            for k in &keys {
+                session.remove(k);
+                store.delete(k);
+            }
+        }
+        self.disconnect_source(id).await;
+    }
+
+    /// Deletes only the persisted OS credential store copy for `id`, keeping any session password.
+    pub fn forget_saved_password(&self, id: &str, global: bool) {
+        self.store_for_scope(global).delete(id);
+    }
+
+    /// Drops in-memory session credentials for `id` and closes open pools on this manager without
+    /// touching the OS credential store (used to invalidate other open windows after a global update).
+    pub async fn clear_session_credentials(&self, id: &str) {
+        let keys = [id.to_owned(), secrets::jdbc_key(id), secrets::ssh_key(id), Self::sso_credential(id)];
+        {
+            let mut session = self.session_passwords.lock();
+            for k in &keys {
+                session.remove(k);
+            }
+        }
+        self.disconnect_source(id).await;
+    }
+
+    /// Sets the password for `id` in the explicit `global`/project scope and reports whether it
+    /// was actually persisted in the OS credential store (`true`) or kept in session memory only
+    /// (`false`, including when `save` was `true` and the OS store write failed).
+    pub async fn set_password_checked(
+        &self,
+        id: &str,
+        global: bool,
+        password: Option<String>,
+        save: bool,
+    ) -> IdeResult<bool> {
+        let key = id.to_owned();
+        let store = self.store_for_scope(global);
+        match &password {
+            Some(p) => {
+                self.session_passwords.lock().insert(key.clone(), p.clone());
+            }
+            None => {
+                self.session_passwords.lock().remove(&key);
+            }
+        }
+        match (password, save) {
+            (Some(p), true) => match store.set(&key, &p) {
+                Ok(()) => Ok(true),
+                Err(e) => {
+                    tracing::warn!("could not save the password: {}", e.message);
+                    Ok(false)
+                }
+            },
+            _ => {
+                store.delete(&key);
+                Ok(false)
+            }
+        }
+    }
+
     /// Updates one scope of a source's visibility against its latest saved rules.
     pub fn save_source_visibility(&self, id: &str, available: &[String], change: DbVisibilityChange) -> IdeResult<()> {
         let _guard = plugin::EDIT.lock();
@@ -1570,6 +1736,54 @@ impl DbManager {
             return Err(IdeError::invalid("Review the external tunnel in the local Test Connection dialog"));
         }
         self.test_connection(source, password, ssh_secret, route::RouteUse::Test).await
+    }
+
+    /// Like [`Self::test`], for MCP tools: refuses JDBC, DuckLake and external tunnels, and
+    /// redacts the effective password (whether supplied inline, held in session memory, saved in
+    /// the OS credential store, or embedded in a legacy URL) from both the version text and any
+    /// error before returning.
+    pub async fn test_redacting_password(&self, source: &DataSource, password: Option<String>) -> IdeResult<String> {
+        if source.external_tunnel.is_some() {
+            return Err(IdeError::invalid("Review the external tunnel in the local Test Connection dialog"));
+        }
+        if source.driver == DbDriver::Jdbc || source.duck_lake.is_some() {
+            return Err(IdeError::invalid(
+                "JDBC and DuckLake data sources cannot be tested through MCP; test them in the Database tool window",
+            ));
+        }
+        let resolved = source.resolved()?;
+        let effective = match password {
+            Some(p) => Some(p),
+            None => self.password(&resolved).await,
+        };
+        let redact = |mut text: String| {
+            let mut secrets = Vec::new();
+            if let Some(pw) = effective.as_deref()
+                && !pw.is_empty()
+            {
+                secrets.push(percent_encode_secret(pw));
+                secrets.push(pw.to_owned());
+            }
+            if let Some(url_pw) = resolved.url_password()
+                && !url_pw.is_empty()
+            {
+                secrets.push(percent_encode_secret(&url_pw));
+                secrets.push(url_pw);
+            }
+            secrets.sort_by_key(|a| std::cmp::Reverse(a.len()));
+            secrets.dedup();
+            for secret in secrets {
+                replace_secret_ascii_ci(&mut text, &secret);
+            }
+            text
+        };
+        match self.test_connection(&resolved, effective.clone(), None, route::RouteUse::Test).await {
+            Ok(version) => Ok(redact(version)),
+            Err(mut error) => {
+                error.message = redact(error.message);
+                Err(error)
+            }
+        }
     }
 
     pub async fn test_external_tunnel(&self, source: &DataSource, password: Option<String>) -> IdeResult<String> {
@@ -3634,6 +3848,32 @@ async fn cancellable<T>(
         biased;
         () = cancel.cancelled() => Err(IdeError::cancelled()),
         result = fut => result,
+    }
+}
+
+fn percent_encode_secret(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn replace_secret_ascii_ci(haystack: &mut String, needle: &str) {
+    if needle.is_empty() {
+        return;
+    }
+    let lowered = needle.to_ascii_lowercase();
+    let mut from = 0;
+    loop {
+        let Some(at) = haystack[from..].to_ascii_lowercase().find(&lowered) else { return };
+        let start = from + at;
+        haystack.replace_range(start..start + needle.len(), "<redacted>");
+        from = start + "<redacted>".len();
     }
 }
 
