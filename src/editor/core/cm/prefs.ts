@@ -6,6 +6,7 @@
 import {
   EditorSelection,
   EditorState,
+  Facet,
   Prec,
   RangeSetBuilder,
   StateEffect,
@@ -330,12 +331,25 @@ export function softWrapMargin(column: number): Extension {
 /** Lines (0-based) that start a function / method, from the document outline. */
 export const setMethodLines = StateEffect.define<number[]>();
 
+/**
+ * Whether method separators are enabled; gates the decoration provider so the default-off feature
+ * builds no RangeSets.
+ */
+const methodSeparatorsOn = Facet.define<boolean, boolean>({ combine: (v) => v.some(Boolean) });
+
 const separatorDeco = Decoration.line({ class: "cm-openidea-methodSeparator" });
 
 const methodLines = StateField.define<number[]>({
   create: () => [],
   update(lines, tr) {
-    for (const e of tr.effects) if (e.is(setMethodLines)) return e.value;
+    for (const e of tr.effects)
+      if (e.is(setMethodLines)) {
+        // A pure outline refresh with unchanged line numbers keeps the old reference (provider does
+        // not rebuild). Do not reuse on docChanged: line start offsets moved and the view does not
+        // map a compute-provider's cached DecorationSet.
+        if (!tr.docChanged && lines.length === e.value.length && lines.every((l, i) => l === e.value[i])) return lines;
+        return e.value;
+      }
     if (!tr.docChanged || !lines.length) return lines;
     const oldDoc = tr.startState.doc;
     return lines
@@ -343,9 +357,12 @@ const methodLines = StateField.define<number[]>({
       .map((l) => tr.state.doc.lineAt(tr.changes.mapPos(oldDoc.line(l + 1).from, 1)).number - 1);
   },
   provide: (f) =>
-    EditorView.decorations.compute([f], (state) => {
+    EditorView.decorations.compute([f, methodSeparatorsOn], (state) => {
+      if (!state.facet(methodSeparatorsOn)) return Decoration.none;
+      const lines = state.field(f);
+      if (!lines.length) return Decoration.none;
       const b = new RangeSetBuilder<Decoration>();
-      for (const l of [...new Set(state.field(f))].sort((a, c) => a - c))
+      for (const l of [...new Set(lines)].sort((a, c) => a - c))
         if (l > 0 && l + 1 <= state.doc.lines) {
           const line = state.doc.line(l + 1);
           b.add(line.from, line.from, separatorDeco);
@@ -1349,7 +1366,7 @@ export function prefsExtension(o: PrefsOptions): Extension[] {
     out.push(marginGuides([o.hardWrapAt, ...prefs.codeStyle.visualGuides]));
   if (g.softWrapAtMargin) out.push(softWrapMargin(o.hardWrapAt));
   if (prefs.appearance.methodSeparators)
-    out.push(EditorView.editorAttributes.of({ class: "cm-openidea-methodSeparators" }));
+    out.push(EditorView.editorAttributes.of({ class: "cm-openidea-methodSeparators" }), methodSeparatorsOn.of(true));
   if (o.renderedDocsOverride ?? prefs.appearance.renderDocComments) out.push(renderDocComments.of(true));
   if (prefs.appearance.colorPreviewBackground) out.push(colorPreviewBackground.of(true));
   const hidden = GUTTER_ICON_GROUPS.filter((grp) => !appearance.gutterIcons || !gutterIconGroupOn(prefs, grp.id));
