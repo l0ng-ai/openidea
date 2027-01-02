@@ -4042,10 +4042,22 @@ values (the body already uses the text colour, UI font and size):
 Every page of a web view, custom editor, web tab, overlay or dialog also gets
 `openidea.view`:
 
-| `openidea.view`  | What it does                                                                                                                                           |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `geometry()`     | `{ view, window, devicePixelRatio }`: the frame's rectangle relative to the IDE window's content area and the window's screen rectangle, in CSS pixels |
-| `onGeometry(fn)` | Called with `geometry()` when the frame moves or resizes (dock/tab switches, splits, window resize, scrolling layout), at most once a frame            |
+| `openidea.view`                                   | What it does                                                                                                                                           |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `geometry()`                                      | `{ view, window, devicePixelRatio }`: the frame's rectangle relative to the IDE window's content area and the window's screen rectangle, in CSS pixels |
+| `onGeometry(fn)`                                  | Called with `geometry()` when the frame moves or resizes (dock/tab switches, splits, window resize, scrolling layout), at most once a frame            |
+| `showPopup(id, rect, { showHeader = true } = {})` | Opens this plugin’s declared `popup = true` dialog below a rectangle inside the calling view (CSS pixels), flipping to fit the IDE window.             |
+
+```js
+const button = document.querySelector("#add");
+button.addEventListener("click", () => {
+  if (openidea.view?.showPopup) {
+    void openidea.view.showPopup("add-item", button.getBoundingClientRect(), { showHeader: false });
+  }
+});
+```
+
+The title remains the accessible name even without the header. The source must be a view, not an overlay or another dialog.
 
 The values are read-only and need no capability. Check `if (openidea.view)`
 when the page also runs in older hosts.

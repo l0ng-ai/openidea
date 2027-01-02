@@ -16,6 +16,7 @@ import {
   rememberedDialogSize,
   resizeDialog,
   resolveRevealAnchor,
+  showViewPopup,
   type DialogDecl,
 } from "../views/dialog";
 
@@ -51,6 +52,18 @@ function bridgeAt(search: string, doc: Record<string, unknown> = {}) {
 const decl: DialogDecl = { id: "preview", title: "SQL Preview", web: "web/preview.html", width: 900, height: 600 };
 const overlayId = "plugin.acme.sql.dialog.preview";
 const registered = () => useContributions.getState().overlays.get(overlayId);
+
+it("sends a view-local popup rectangle and defaults to a visible header", () => {
+  const { api, sent } = bridgeAt("");
+  const view = api.view as { showPopup(id: string, rect: object, options?: object): Promise<unknown> };
+  const rect = { x: 12, y: 24, width: 32, height: 16 };
+  void view.showPopup("preview", rect);
+  void view.showPopup("preview", rect, { showHeader: false });
+  expect(sent.map(({ op, args }) => [op, args])).toEqual([
+    ["view.showPopup", { id: "preview", ...rect, showHeader: true }],
+    ["view.showPopup", { id: "preview", ...rect, showHeader: false }],
+  ]);
+});
 
 describe("frame bridge: openidea.dialog", () => {
   it("exists only in dialog pages and asks the workbench to close or resize the dialog", () => {
@@ -159,6 +172,25 @@ describe("plugin dialogs", () => {
     });
     return { events, frame, dispose, result };
   }
+
+  it("keeps a headerless view popup named and rejects foreign or out-of-view anchors", async () => {
+    const { dispose } = await opened({ ...decl, popup: true });
+    try {
+      const source = document.createElement("iframe");
+      source.getBoundingClientRect = () => new DOMRect(30, 40, 200, 100);
+      const args = { id: "preview", x: 10, y: 5, width: 20, height: 20, showHeader: false };
+      expect(() => showViewPopup("other", source, args)).toThrow("declared popup");
+      expect(() => showViewPopup("acme.sql", source, { ...args, x: 190 })).toThrow("inside this view");
+      act(() => showViewPopup("acme.sql", source, args));
+      const popup = await screen.findByRole("dialog", { name: decl.title });
+      expect(popup).toHaveAttribute("data-popup", "");
+      expect(popup.querySelector("[data-popup-drag]")).toBeNull();
+      act(() => showViewPopup("acme.sql", source, { ...args, showHeader: true }));
+      expect(popup.querySelector("[data-popup-drag]")).toHaveTextContent(decl.title);
+    } finally {
+      dispose();
+    }
+  });
 
   it("closes on a click outside it only when it is a popup", async () => {
     const modal = await opened();
