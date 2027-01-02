@@ -41,6 +41,7 @@ import { startPluginRenderedDocs } from "./renderedDocs";
 import { startOneDarkNotice } from "./oneDarkNotice";
 import { startIndexedMarkers } from "./indexedMarkers";
 import { startPluginNavigation } from "./navigation";
+import { editorPromptExtension } from "./editorPrompt";
 import { startReviewNews } from "./reviewNews";
 import { startSearchPlugins } from "./searchPlugins";
 import { IntellijThemesDialogHost, registerPluginsPage } from "./settingsPages";
@@ -176,6 +177,7 @@ export function activate(): () => void {
     // Gutter icons from plugins' `line-markers` providers (next to the LSP ones).
     registerEditorContribution({ id: "plugins.languageFeatures", order: 58, extensions: pluginLanguageVisuals }),
     registerEditorContribution({ id: "plugins.lineMarkers", order: 57, extensions: pluginLineMarkerGutter }),
+    registerEditorContribution({ id: "plugins.editorPrompt", order: 58, extensions: () => editorPromptExtension() }),
     // Dev plugins (`<project>/.openidea/plugins`) depend on the open project.
     useProject.subscribe((s, prev) => {
       if (s.project?.root !== prev.project?.root || s.project?.trusted !== prev.project?.trusted) void refreshPlugins();

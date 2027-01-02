@@ -11048,6 +11048,7 @@
   "Indexing conversations…": "Indexing conversations…",
   "Indexing…": "Indexing…",
   "+{extraMatches} more": "+{extraMatches} more",
+  "Plugin prompt": "Plugin prompt",
   "Show the query that produced this result set": "Show the query that produced this result set",
   "Query actions": "Query actions",
   "Navigate to Source": "Navigate to Source",
