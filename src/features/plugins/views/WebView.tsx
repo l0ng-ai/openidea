@@ -788,6 +788,14 @@ export function WebView({
           webTab.close();
           return [null];
         }
+        case "view.showPopup": {
+          const source = frame.current;
+          if (!source || overlay || pluginDialog) throw new Error("expected a source view");
+          const { showViewPopup } = await import("./dialog");
+          if (frame.current !== source) throw new Error("view closed");
+          showViewPopup(pluginId, source, args);
+          return [null];
+        }
         case "view.geometry": {
           const value = geometry();
           if (!value) throw new Error("this view is not ready");

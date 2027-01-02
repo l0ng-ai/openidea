@@ -5,7 +5,12 @@ import {
   effectiveGlass,
   validateAppearanceExtras,
 } from "@/features/settings/model/behaviorSchema";
-import { applyGlassAppearance, applyThemeAppearance } from "../appearanceRuntime";
+import {
+  applyAppearanceOptions,
+  applyGlassAppearance,
+  applyThemeAppearance,
+  STARTUP_APPEARANCE_KEY,
+} from "../appearanceRuntime";
 import { validateSettings } from "../model/schema";
 
 const enabled = { enabled: true, uiSolidity: 25, popupSolidity: 75, blur: 20, saturation: 160 };
@@ -91,5 +96,46 @@ describe("glass appearance", () => {
     expect(clamped.popupSolidity).toBeGreaterThanOrEqual(0);
     expect(clamped.blur).toBeLessThanOrEqual(40);
     expect(clamped.saturation).toBeGreaterThanOrEqual(100);
+  });
+
+  it("remembers the image and glass for the start-up splash", () => {
+    localStorage.removeItem(STARTUP_APPEARANCE_KEY);
+    const root = document.createElement("div");
+    const settings = validateSettings({
+      appearance: {
+        backgroundImage: { path: "/pics/bg.jpg", opacity: 40, fill: "tile", anchor: "top-left" },
+        glass: enabled,
+      },
+    });
+    applyThemeAppearance(settings, undefined, root);
+    expect(JSON.parse(localStorage.getItem(STARTUP_APPEARANCE_KEY)!)).toEqual({
+      path: "/pics/bg.jpg",
+      opacity: 40,
+      fill: "tile",
+      anchor: "top-left",
+      glass: { enabled: true, uiSolidity: 25, popupSolidity: 75, blur: 20, saturation: 160 },
+    });
+    applyThemeAppearance(validateSettings({}), undefined, root);
+    expect(localStorage.getItem(STARTUP_APPEARANCE_KEY)).toBeNull();
+  });
+
+  it("remembers compact mode for the start-up splash only with a background image", () => {
+    localStorage.removeItem(STARTUP_APPEARANCE_KEY);
+    const root = document.createElement("div");
+    applyAppearanceOptions(validateSettings({ appearance: { compactMode: true } }), root);
+    expect(localStorage.getItem(STARTUP_APPEARANCE_KEY)).toBeNull();
+    applyThemeAppearance(
+      validateSettings({
+        appearance: { compactMode: true, backgroundImage: { path: "/pics/bg.jpg", opacity: 40 } },
+      }),
+      undefined,
+      root,
+    );
+    expect(JSON.parse(localStorage.getItem(STARTUP_APPEARANCE_KEY)!)).toMatchObject({
+      path: "/pics/bg.jpg",
+      compact: true,
+    });
+    applyThemeAppearance(validateSettings({ appearance: { compactMode: true } }), undefined, root);
+    expect(localStorage.getItem(STARTUP_APPEARANCE_KEY)).toBeNull();
   });
 });

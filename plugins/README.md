@@ -153,7 +153,7 @@ work), but 0.1 code no longer runs: rebuild it against the 1.0 SDK.
 | `editorPanels`      | `id`, `web`, `width` (pixels, 40–400), `when?`, `frames?` (API 1.16) — needs `editor.read` (API 1.9; _Editor panels_)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | no            |
 | `overlays`          | `id`, `web`, `width`, `height` (pixels, 40–800), `anchor?`, `when?`, `interactive?` — floats over the workbench, never takes the focus (API 1.18; _Overlays_)                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | no            |
 | `caretEffects`      | `id`, `web`, `when?` — draw carets in a transparent, sandboxed page per text editor (API 1.26, [Caret effects](#caret-effects))                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | no            |
-| `progressBar`       | `id`, `web`, `width` (40–400 px), `height` (4–32 px), `when?`, `surfaces?` — skins the status-bar task progress indicator (API 1.23; [Progress bar skins](#progress-bar-skins))                                                                                                                                                                                                                                                                                                                                                                                                                                                  | no            |
+| `progressBar`       | `id`, `web`, `width` (40–400 px), `height` (4–32 px), `when?`, `surfaces?` — skins background task progress indicators (API 1.23; `task-list` and `modal-dialog` in 1.28; [Progress bar skins](#progress-bar-skins))                                                                                                                                                                                                                                                                                                                                                                                                             | no            |
 | `runAnything`       | `prefix`, `title?` — Run Anything lines starting with `prefix`, answered by the `run-anything-provider` export (API 1.18; _Run Anything entries_)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | no            |
 | `dialogs`           | `id`, `title`, `web`, `width` (320–1600), `height` (200–1200) — a modal, resizable dialog opened by `views::reveal(id)` (API 1.18; _Dialogs_)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | no            |
 | `webTabs`           | `id`, `title`, `icon?`, `iconDark?`, `web`, `frames?`, `keepAlive?`, `restorable?`, `review?` — keyed web editor tabs opened via `views.open-web-tab` (API 1.23; _Web tabs_)                                                                                                                                                                                                                                                                                                                                                                                                                                                     | to open them  |
@@ -610,6 +610,12 @@ diagram) runs the command; **Edit source** stays available. The menu needs
 Set `dismissOnOutsideClick = true` on `[[contributes.dialogs]]` (API 1.28) to let a modal
 dialog close when the user clicks outside it in the IDE window without closing when the
 application loses focus (unlike `popup = true`). Cannot be combined with `modeless = true`.
+
+Include `"task-list"` and/or `"modal-dialog"` in `surfaces` on `[[contributes.progressBar]]`
+(API 1.28) to skin progress bars inside the Background Tasks popup and modal progress
+dialogs as well as (or instead of) `"status-bar"`. Up to four task-list rows run skin
+frames concurrently; extra rows and reduced-motion mode fall back to the native progress
+bar. See [Progress bar skins](#progress-bar-skins).
 
 `host::language_for_path(path)` (`editor.language-for-path`, API 1.28) resolves the language id
 the IDE would assign to a path by file name and extension only: `site.yml` → `yaml`,
@@ -4036,10 +4042,22 @@ values (the body already uses the text colour, UI font and size):
 Every page of a web view, custom editor, web tab, overlay or dialog also gets
 `openidea.view`:
 
-| `openidea.view`  | What it does                                                                                                                                           |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `geometry()`     | `{ view, window, devicePixelRatio }`: the frame's rectangle relative to the IDE window's content area and the window's screen rectangle, in CSS pixels |
-| `onGeometry(fn)` | Called with `geometry()` when the frame moves or resizes (dock/tab switches, splits, window resize, scrolling layout), at most once a frame            |
+| `openidea.view`                                  | What it does                                                                                                                                                                                                                                                                                           |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `geometry()`                                     | `{ view, window, devicePixelRatio }`: the frame's rectangle relative to the IDE window's content area and the window's screen rectangle, in CSS pixels                                                                                                                                                 |
+| `onGeometry(fn)`                                 | Called with `geometry()` when the frame moves or resizes (dock/tab switches, splits, window resize, scrolling layout), at most once a frame                                                                                                                                                            |
+| `showPopup(id, rect, { showHeader, side } = {})` | Opens this plugin’s declared `popup = true` dialog next to a rectangle inside the calling view (CSS pixels): `side` is `bottom` (default), `top`, `left` or `right`. It may cover other parts of the IDE, and flips to the other side to stay inside the window. `showHeader: false` hides the header. |
+
+```js
+const button = document.querySelector("#add");
+button.addEventListener("click", () => {
+  if (openidea.view?.showPopup) {
+    void openidea.view.showPopup("add-item", button.getBoundingClientRect(), { showHeader: false });
+  }
+});
+```
+
+The title remains the accessible name even without the header. The source must be a view, not an overlay or another dialog.
 
 The values are read-only and need no capability. Check `if (openidea.view)`
 when the page also runs in older hosts.
@@ -4488,44 +4506,50 @@ See [the example page](../crates/ide-plugin/tests/fixtures/caret-effect/web/inde
 
 #### Progress bar skins
 
-Declare a package web page to draw the progress bar in the status-bar background
-task widget (API 1.23):
+Declare a package web page to draw background task progress bars (API 1.23;
+`task-list` and `modal-dialog` in API 1.28):
 
 ```toml
-engines.openidea = "^1.23"
+engines.openidea = "^1.28"
 
 [[contributes.progressBar]]
 id = "indicator"
 web = "web/progress/index.html"
 width = 120
 height = 20
+surfaces = ["status-bar", "task-list", "modal-dialog"]
 # when = "plugin.example.skin.showing"
 ```
 
-Omit `surfaces` or set `surfaces = ["status-bar"]`. No other placement is supported.
+Omit `surfaces` or set `surfaces = ["status-bar"]` (API 1.23+) to skin only the
+status-bar indicator. Add `"task-list"` and/or `"modal-dialog"` (API 1.28+) to
+skin progress bars in the Background Tasks popup and modal operation dialogs
+(terminating processes, downloading a JDK, connecting to a remote host, cloning
+a repository). `surfaces` must be non-empty without duplicates.
 
 The package web-page rules apply. `width` is 40–400 px and `height` is 4–32 px;
-the host can constrain the available space. The task list, project-opening screen,
-startup splash, and Settings keep their native indicators. The skin page takes
-no focus or clicks. The IDE retains the widget's lifetime, labels, accessible
-progress value, and click and cancel behavior. The skin cannot control the task.
+the host constrains the available space (in `task-list` and `modal-dialog`, the
+frame stretches across the row's progress track up to row height, and at most four
+task-list rows run skin frames at once while any remaining rows use the native
+bar). The project-opening screen, startup splash, and Settings keep their native
+indicators. The skin page takes no focus or clicks. The IDE retains the widget's
+lifetime, labels, accessible progress value, and click and cancel behavior. The
+skin cannot control the task.
 
-The first registered skin whose optional `when` holds wins. The next eligible
-skin takes over if the winner becomes ineligible or is removed. The native
-indicator stays visible if the page fails to load and until the frame is loaded
-and calls `openidea.progress.ready()`. Call
+Per surface, the first registered skin whose optional `when` holds wins. The next
+eligible skin takes over if the winner becomes ineligible or is removed. The native
+indicator stays visible if reduced motion is enabled, if the page fails to load, and
+until the frame is loaded and calls `openidea.progress.ready()`. Call
 `openidea.progress.ready(false)` to restore the native indicator for that frame.
 No capability is required, but skins are not loaded in Restricted Mode.
 
 Each frame gets the read-only progress state for its own indicator through
 `openidea.progress`. `get()` resolves to `{ title, message, fraction, done }`
 or `null` if there is no current progress. `message` can be `null`; `fraction`
-is 0–1, `null` for indeterminate progress, or 1 when `done`. `onChange(fn)`
-delivers snapshots of the same shape at most once per animation frame and
-returns an unsubscribe function. Skins can read
-`openidea.theme.vars["--openidea-reduce-motion"]` (`"1"` when the IDE setting is
-on) and listen to `openidea.onThemeChange` for updates. Also honor the page's
-`prefers-reduced-motion` media query.
+is 0–1, `null` for indeterminate progress, or 1 when `done`. `onChange(fn)` delivers snapshots of the same shape at most once per animation
+frame and returns an unsubscribe function. When reduced motion is enabled (the
+IDE's Reduce Motion setting or `prefers-reduced-motion: reduce`), the host keeps
+its native indicator instead of running skin frames.
 
 ```js
 const progress = openidea.progress;

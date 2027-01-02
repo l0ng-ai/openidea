@@ -438,6 +438,8 @@ pub type RequestsBlockedFn = dyn Fn() -> bool + Send + Sync;
 /// Returns the active UI locale setting (`appearance.locale`, e.g. `"zh"` or `"en"`).
 pub type LocaleFn = dyn Fn() -> String + Send + Sync;
 
+pub type MavenRepositoryFn = dyn Fn() -> Option<PathBuf> + Send + Sync;
+
 /// Maps OpenIDEA's `appearance.locale` setting to an IETF BCP 47 tag for LSP `initialize.locale`.
 /// Matches `LOCALES` in `src/platform/i18n.ts`; explicit BCP 47 tags pass through normalized,
 /// while empty / `system` / `auto` fall back to `"en"`.
@@ -553,6 +555,7 @@ pub struct LspManager {
     watch_roots_hook: RwLock<Option<Arc<WatchRootsFn>>>,
     jdtls_shared_hook: RwLock<Option<Arc<JdtlsSharedFn>>>,
     locale_hook: RwLock<Option<Arc<LocaleFn>>>,
+    maven_repository: RwLock<Option<Arc<MavenRepositoryFn>>>,
     requests_blocked_hook: RwLock<Option<Arc<RequestsBlockedFn>>>,
     jdtls_workspace: Mutex<JdtlsWorkspace>,
     java_build_coordinator: RwLock<Arc<JavaBuildCoordinator>>,
@@ -813,12 +816,16 @@ struct SourceAttachment {
 
 /// Reads a `jar:` document's source: an entry as is, a class from the sources
 /// jar next to its binary. `encoding` decodes with it instead of detecting.
-fn read_jar_source(uri: &str, encoding: Option<&str>) -> Option<(String, ide_vfs::LoadedText)> {
+fn read_jar_source(
+    uri: &str,
+    encoding: Option<&str>,
+    repository: Option<&MavenRepositoryFn>,
+) -> Option<(String, ide_vfs::LoadedText)> {
     match library_source::parse(uri) {
         Some(e) if !e.entry.ends_with(".class") => {
             library_source::read_entry(&e.jar, &e.entry, encoding).map(|loaded| (e.entry, loaded))
         }
-        Some(_) => library_source::class_source(uri, encoding)
+        Some(_) => library_source::class_source(uri, encoding, repository)
             .and_then(|(source, loaded)| Some((library_source::parse(&source)?.entry, loaded))),
         None => None,
     }
@@ -827,7 +834,7 @@ fn read_jar_source(uri: &str, encoding: Option<&str>) -> Option<(String, ide_vfs
 /// Library classes in `jar:` targets (the official Kotlin LSP) go to their source
 /// in the artifact's sources jar when it is cached, at the declaration of the
 /// name navigated from; [`LspManager::virtual_document`] serves it.
-async fn library_sources(snap: &DocSnap, root: &Path, pos: Pos, locs: Vec<Location>) -> Vec<Location> {
+async fn library_sources(snap: &DocSnap, manager: &LspManager, pos: Pos, locs: Vec<Location>) -> Vec<Location> {
     let jar_class = |u: &str| u.starts_with("jar:") && u.ends_with(".class");
     // The path names the class's source file (`Db.kt`); the handle in the query, the class.
     let jdt_class = |u: &str| u.starts_with("jdt://contents/") && u.contains(".class");
@@ -835,7 +842,8 @@ async fn library_sources(snap: &DocSnap, root: &Path, pos: Pos, locs: Vec<Locati
         return locs;
     }
     let name = library_source::identifier_at(snap.text.line(pos.line as usize), pos.col).map(str::to_owned);
-    let root = root.to_owned();
+    let root = manager.project_root.clone();
+    let repository = manager.maven_repository.read().clone();
     tokio::task::spawn_blocking(move || {
         locs.into_iter()
             .map(|loc| {
@@ -855,7 +863,9 @@ async fn library_sources(snap: &DocSnap, root: &Path, pos: Pos, locs: Vec<Locati
                 let Some(uri) = loc.uri.as_deref().filter(|u| jar_class(u)) else {
                     return loc;
                 };
-                let Some((source, loaded)) = library_source::class_source(uri, None) else { return loc };
+                let Some((source, loaded)) = library_source::class_source(uri, None, repository.as_deref()) else {
+                    return loc;
+                };
                 let range =
                     name.as_deref().map(|n| library_source::declaration_range(&loaded.text, n)).unwrap_or_default();
                 Location { path: source.clone().into(), range, uri: Some(source) }
@@ -1007,6 +1017,7 @@ impl LspManager {
             watch_roots_hook: RwLock::new(None),
             jdtls_shared_hook: RwLock::new(None),
             locale_hook: RwLock::new(None),
+            maven_repository: RwLock::new(None),
             requests_blocked_hook: RwLock::new(None),
             jdtls_workspace: Mutex::new(Default::default()),
             java_build_coordinator: RwLock::new(Arc::default()),
@@ -1352,6 +1363,11 @@ impl LspManager {
     /// Callers invoke [`Self::reconfigure`] when the locale changes so running servers restart.
     pub fn set_locale_hook(&self, hook: Box<LocaleFn>) {
         *self.locale_hook.write() = Some(Arc::from(hook));
+    }
+
+    /// Resolve the current local repository on the blocking source lookup thread.
+    pub fn set_maven_repository_hook(&self, hook: Box<MavenRepositoryFn>) {
+        *self.maven_repository.write() = Some(Arc::from(hook));
     }
 
     /// Read before each request to a package registry that the user did not ask for.
@@ -3757,7 +3773,7 @@ impl LspManager {
             Ok(found) => {
                 let locs =
                     convert::goto_response(&self.conv(t.enc()), lsp::GotoDefinitionResponse::Array(found.locations));
-                let locs = library_sources(snap, &self.project_root, pos, locs).await;
+                let locs = library_sources(snap, self, pos, locs).await;
                 self.note_virtual(&t.server, locs.iter().map(|l| l.uri.as_deref()));
                 (locs, found.complete)
             }
@@ -3978,7 +3994,7 @@ impl LspManager {
                 Ok(Some(r)) => {
                     let mut locs = convert::goto_response(&self.conv(t.enc()), r);
                     locs.iter_mut().for_each(|l| self.use_open_jdt_source(snap, &mut l.path, &mut l.uri));
-                    let locs = library_sources(snap, &self.project_root, pos, locs).await;
+                    let locs = library_sources(snap, self, pos, locs).await;
                     // Only explicit Go to Implementation: gutter markers ask for every line.
                     let locs = if method == "textDocument/implementation" && partial.is_some() {
                         self.java_implementation_locations(snap, t, pos, locs, cancel).await
@@ -7006,7 +7022,11 @@ impl LspManager {
         if scheme == "jar" {
             let found = {
                 let uri = uri.to_owned();
-                tokio::task::spawn_blocking(move || read_jar_source(&uri, None)).await.ok().flatten()
+                let repository = self.maven_repository.read().clone();
+                tokio::task::spawn_blocking(move || read_jar_source(&uri, None, repository.as_deref()))
+                    .await
+                    .ok()
+                    .flatten()
             };
             if let Some((entry, loaded)) = found {
                 return self.store_jar_entry(uri, entry, loaded);
@@ -7024,7 +7044,7 @@ impl LspManager {
             let languages = t.server.languages();
             let mut description = None;
             let serves_scheme = t.caps().content_schemes().iter().any(|s| s == scheme);
-            let result: IdeResult<Option<String>> = if serves_scheme && !class_file {
+            let result: IdeResult<Option<String>> = if serves_scheme && !class_file && !jar_class {
                 self.call::<_, Option<Value>>(
                     t,
                     "workspace/textDocumentContent",
@@ -7328,9 +7348,12 @@ impl LspManager {
         match virtual_doc::scheme(uri) {
             "jar" => {
                 let (owned_uri, owned_encoding) = (uri.to_owned(), encoding.to_owned());
-                let found = tokio::task::spawn_blocking(move || read_jar_source(&owned_uri, Some(&owned_encoding)))
-                    .await
-                    .map_err(|e| IdeError::internal(e.to_string()))?;
+                let repository = self.maven_repository.read().clone();
+                let found = tokio::task::spawn_blocking(move || {
+                    read_jar_source(&owned_uri, Some(&owned_encoding), repository.as_deref())
+                })
+                .await
+                .map_err(|e| IdeError::internal(e.to_string()))?;
                 let Some((entry, loaded)) = found else {
                     return Err(IdeError::not_found(format!(
                         "no source is available for {}",

@@ -466,6 +466,9 @@
   const viewApi = Object.freeze({
     /** `{ view: { x, y, width, height }, window: { x, y, width, height }, devicePixelRatio }` in CSS pixels. */
     geometry: () => call("view.geometry"),
+    /** Open a declared popup at a rectangle in this frame, in CSS pixels. */
+    showPopup: (id, { x, y, width, height }, { showHeader = true, side = "bottom" } = {}) =>
+      call("view.showPopup", { id, x, y, width, height, showHeader, side }),
     /** Called with `geometry()` when the view moves or resizes, at most once a frame. */
     onGeometry: listen(viewListeners),
   });

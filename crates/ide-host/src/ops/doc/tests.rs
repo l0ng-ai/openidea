@@ -431,6 +431,34 @@ async fn rearrange_returns_java_member_edits_and_is_idempotent() {
     assert!(doc_rearrange(&f.host, "main", doc).await.unwrap().is_empty());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn selection_ranges_share_the_text_for_normal_and_large_documents() {
+    let f = Fixture::new();
+    let text = "first line\nsecond word here\nthird\n";
+    let offset = text.find("word").unwrap() as u32;
+    let path = f.project.root.join("notes.txt");
+    std::fs::write(&path, text).unwrap();
+    let doc = f.open(&path).await.id;
+    let before = f.project.documents.text_view(doc).unwrap();
+    assert!(!before.large);
+    let ranges = doc_selection_ranges(&f.host, "main", doc, offset).await.unwrap();
+    assert!(!ranges.is_empty());
+    // A second call at the same version gives the same chain and shares the cached text.
+    assert_eq!(doc_selection_ranges(&f.host, "main", doc, offset).await.unwrap(), ranges);
+    let after = f.project.documents.text_view(doc).unwrap();
+    assert!(Arc::ptr_eq(&before.text, &after.text), "the query must not copy the text again");
+
+    // Above the code-insight limit the syntax path is plain text: the same chain from the same text.
+    let mut defaults = (*f.project.documents.file_defaults()).clone();
+    defaults.max_code_insight_bytes = 4;
+    f.project.documents.set_file_defaults(defaults);
+    let large_path = f.project.root.join("large.txt");
+    std::fs::write(&large_path, text).unwrap();
+    let large = f.open(&large_path).await.id;
+    assert!(f.project.documents.text_view(large).unwrap().large);
+    assert_eq!(doc_selection_ranges(&f.host, "main", large, offset).await.unwrap(), ranges);
+}
+
 const MAPPINGS_CHANGED: &str = "editor.encodings.mappings";
 
 impl Fixture {

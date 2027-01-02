@@ -309,6 +309,39 @@ describe("TestTreeView", () => {
   );
 });
 
+it("keeps Tree's row model across re-renders without new test results, and rebuilds it on a result update", () => {
+  localStorage.setItem("openidea.run.testFilters", JSON.stringify({ showPassed: true }));
+  onTestFinished(() => localStorage.clear());
+  const r = new TestResults();
+  r.apply([{ type: "result", path: ["MathTest", "adds()"], status: "passed" }]);
+  r.finish(0);
+  // Tree walks the visible rows with getKey; counting reads of the suite's id detects a row-model rebuild.
+  const suite = r.roots[0]!;
+  const id = suite.id;
+  let walks = 0;
+  Object.defineProperty(suite, "id", {
+    configurable: true,
+    get: () => {
+      walks++;
+      return id;
+    },
+  });
+  const view = (version: number) => (
+    <TestTreeView results={r} version={version} cwd="/p" selected={null} onSelect={() => {}} running={false} />
+  );
+  const { rerender } = render(view(1));
+  expect(screen.getByText("adds()")).toBeTruthy();
+  // A parent re-render with the same results and version (what a console flush causes) keeps the row model.
+  walks = 0;
+  rerender(view(1));
+  expect(walks).toBe(0);
+  // A test result update bumps the version and rebuilds the rows.
+  r.apply([{ type: "result", path: ["MathTest", "subs()"], status: "failed" }]);
+  rerender(view(r.version));
+  expect(walks).toBeGreaterThan(0);
+  expect(screen.getByText("subs()")).toBeTruthy();
+});
+
 it("shows Rerun Automatically only where watch mode applies", () => {
   const { unmount } = render(<Host />);
   expect(screen.queryByRole("button", { name: "Rerun Automatically" })).toBeNull();

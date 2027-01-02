@@ -2,6 +2,7 @@ import { CompletionContext, type CompletionSource } from "@codemirror/autocomple
 import { EditorState } from "@codemirror/state";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { EditorDocContext } from "@/editor/api";
+import { parser as djangoTemplateParser } from "@/editor/core/cm/django/parser";
 import { commands } from "@/platform/ipc";
 import { DJANGO_BUNDLED_LIBRARIES, forgetTemplateLibraries } from "./templatetags";
 import { djangoTemplateTagFilterCompletionExtension, templateTagFilterCompletion } from "./templateTagFilterCompletion";
@@ -422,5 +423,37 @@ describe("templateTagFilterCompletion: robustness", () => {
     const ctx = new CompletionContext(editor, pos, true);
     (ctx as unknown as { abortListeners: null }).abortListeners = null;
     expect(await templateTagFilterCompletion(ctx)).toBeNull();
+  });
+});
+
+describe("templateTagFilterCompletion: snapshot caching", () => {
+  it("parses the template tree once per snapshot and skips it without a load", async () => {
+    const parse = vi.spyOn(djangoTemplateParser, "parse");
+    try {
+      const loadedText = "{% load i18n %}{% tr %}";
+      const loaded = EditorState.create({
+        doc: loadedText,
+        extensions: [djangoTemplateTagFilterCompletionExtension(context)],
+      });
+      const loadedPos = loadedText.indexOf("tr");
+      const first = await templateTagFilterCompletion(new CompletionContext(loaded, loadedPos, true));
+      const second = await templateTagFilterCompletion(new CompletionContext(loaded, loadedPos, true));
+      expect(first?.options.some((option) => option.label === "translate")).toBe(true);
+      expect(second).toEqual(first);
+      expect(parse).toHaveBeenCalledTimes(1);
+
+      parse.mockClear();
+      const plainText = "{% tr %}";
+      const plain = EditorState.create({
+        doc: plainText,
+        extensions: [djangoTemplateTagFilterCompletionExtension(context)],
+      });
+      const plainPos = plainText.indexOf("tr");
+      await templateTagFilterCompletion(new CompletionContext(plain, plainPos, true));
+      await templateTagFilterCompletion(new CompletionContext(plain, plainPos, true));
+      expect(parse).not.toHaveBeenCalled();
+    } finally {
+      parse.mockRestore();
+    }
   });
 });
