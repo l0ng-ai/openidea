@@ -99,7 +99,7 @@ impl Workspace {
             .map(|r| {
                 let local = r.get("path").or(r.get("clientFile")).filter(|p| !p.starts_with("//"));
                 AffectedFile {
-                    path: local.map(|p| PathBuf::from(unescape(p)).into()),
+                    path: local.map(|p| self.reported_path(&unescape(p)).into()),
                     depot_file: unescape(r.get("depotFile").unwrap_or_default()),
                     action: r.text("action"),
                     rev: r.num("rev").or(r.num("workRev")).or(r.num("haveRev")),
@@ -151,7 +151,8 @@ impl Workspace {
     pub fn add(&self, paths: &[PathBuf], change: Option<u32>) -> IdeResult<OperationResult> {
         self.require_inside(paths)?;
         // `-f` takes names as they are on disk, `@` and `#` included.
-        let files: Vec<String> = local_files(paths).iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        let files: Vec<String> =
+            local_files(paths).iter().map(|p| self.client_path(p).to_string_lossy().into_owned()).collect();
         let mut flags = args(["-f"]);
         flags.extend(Self::change_flag(change));
         self.run_on("add", flags, &files)
@@ -188,7 +189,7 @@ impl Workspace {
         let scope: Vec<String> = paths
             .iter()
             .filter(|p| p.starts_with(self.root()))
-            .flat_map(|p| [escape(p), format!("{}/...", escape(p))])
+            .flat_map(|p| [self.local_arg(p), format!("{}/...", self.local_arg(p))])
             .collect();
         if scope.is_empty() {
             return Ok(());
@@ -204,7 +205,7 @@ impl Workspace {
             return Ok(());
         }
         let folder = to.is_dir();
-        let arg = |p: &Path| if folder { format!("{}/...", escape(p)) } else { escape(p) };
+        let arg = |p: &Path| if folder { format!("{}/...", self.local_arg(p)) } else { self.local_arg(p) };
         let (source, target) = (arg(from), arg(to));
         self.run_on("edit", args(["-k"]), std::slice::from_ref(&source))?;
         let moved = self.tagged(&args(["move", "-k", &source, &target]))?;
@@ -293,7 +294,7 @@ impl Workspace {
         let mut files = Vec::new();
         for r in &out.records {
             let Some(local) = r.get("path") else { continue };
-            let path = PathBuf::from(local);
+            let path = self.reported_path(local);
             files.push(UnresolvedFile {
                 rel_path: self.rel(&path),
                 path: path.into(),

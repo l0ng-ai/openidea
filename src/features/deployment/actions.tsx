@@ -223,13 +223,50 @@ async function deployCommit(arg: unknown) {
   }
 }
 
+/** Files listed in a report; more would slow the window down. */
+const LISTED = 1000;
+
+function FileList({ title, files }: { title: string; files: string[] }) {
+  const txt = useTxTemplate();
+  return (
+    <details className={styles.uploads} open={files.length <= 5}>
+      <summary>{title}</summary>
+      <ul className={styles.uploadNames} tabIndex={0} aria-label={title}>
+        {[...files]
+          .sort((a, b) => a.localeCompare(b))
+          .slice(0, LISTED)
+          .map((file) => (
+            <li key={file} className={styles.mono}>
+              {file}
+            </li>
+          ))}
+        {files.length > LISTED && <li>{txt(`and ${files.length - LISTED} more`)}</li>}
+      </ul>
+    </details>
+  );
+}
+
 function ReportBody({ report }: { report: TransferReport }) {
   const txt = useTxTemplate();
   const root = projectRoot();
   const shown = report.errors.slice(0, 10);
+  const { uploaded = [], unchanged = [] } = report;
   return (
     <div className={styles.report}>
-      {report.skipped > 0 && <div>{txt(`Skipped: ${report.skipped}`)}</div>}
+      {uploaded.length > 0 && <FileList title={txt(`Uploaded: ${uploaded.length}`)} files={uploaded} />}
+      {unchanged.length > 0 && (
+        <>
+          <FileList title={txt(`Skipped (unchanged): ${unchanged.length}`)} files={unchanged} />
+          <div>
+            {txt("To send unchanged files too, turn on “Overwrite up-to-date files” in the Deployment options.")}
+          </div>
+        </>
+      )}
+      {report.skipped > 0 && (
+        <div>
+          {txt(unchanged.length ? `Skipped for other reasons: ${report.skipped}` : `Skipped: ${report.skipped}`)}
+        </div>
+      )}
       {shown.length > 0 && (
         <ul className={styles.reportErrors}>
           {shown.map((e, i) => (
@@ -253,14 +290,18 @@ export function showReport(
 ) {
   if (report.conflicts?.length) {
     if (verb === "upload") showConflicts(report.conflicts, revisions, true);
-    if (!report.files && !report.errors.length && report.skipped === report.conflicts.length) return;
+    const rest = report.files || report.unchanged?.length || report.errors.length;
+    if (!rest && report.skipped === report.conflicts.length) return;
   }
   const resolved = toRemoteHostTarget(target);
   const s = summarizeReport(report, verb, targetLabel(resolved));
   notifications().notify({
     level: s.level,
     title: s.title.replace("{n}", String(s.params.n)).replace("{server}", s.params.server),
-    body: report.errors.length || report.skipped ? <ReportBody report={report} /> : undefined,
+    body:
+      report.errors.length || report.skipped || report.uploaded?.length || report.unchanged?.length ? (
+        <ReportBody report={report} />
+      ) : undefined,
     group: GROUP,
     // One per server, so each server of a group reports on its own.
     key: `deployment.${verb}.${resolved.id}`,

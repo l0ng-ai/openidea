@@ -1629,6 +1629,143 @@ describe("Vim logical line motions", () => {
   });
 });
 
+describe("Vim operators and the text they cover", () => {
+  /** Runs `keys` with the cursor at `|` in `doc`; Insert mode types `Z` for each Z. */
+  const run = (doc: string, keys: string, check: (view: EditorView) => void) => {
+    const view = new EditorView({
+      parent: document.body,
+      state: EditorState.create({
+        doc: doc.replace("|", ""),
+        selection: { anchor: doc.indexOf("|") },
+        extensions: [vimExtension(), EditorState.allowMultipleSelections.of(true)],
+      }),
+    });
+    const cm = getCM(view)!;
+    try {
+      for (const key of keys.match(/<[^>]+>|./g) ?? []) {
+        if (key === "Z" && cm.state.vim?.insertMode) cm.replaceSelection(key);
+        else Vim.handleKey(cm as never, key, "user");
+      }
+      check(view);
+    } finally {
+      view.destroy();
+    }
+  };
+
+  // The document stays as it is and Vim stays in Normal mode.
+  it.each([
+    ...["dfq", "cfq", "dFq", "d2fo", ">fq", "gUfq", "d%", "c%", 'ci"', 'ca"', ">i'", "gUi`"].map((keys) => [
+      keys,
+      "one t|wo\nthree",
+    ]),
+    ["fqd;", "one t|wo\nthree"],
+    ["fqd,", "one t|wo\nthree"],
+    ...["dk", "ck", "d-", "gUk", ">k", "d3k"].map((keys) => [keys, "one t|wo\nthree"]),
+    ...["dj", "cj", "d+", "gUj", ">j", "d3j"].map((keys) => [keys, "one two\nth|ree"]),
+  ])("%s does nothing when its motion fails", (keys, doc) => {
+    run(doc!, keys!, (view) => {
+      expect(view.state.doc.toString()).toBe(doc!.replace("|", ""));
+      expect(getCM(view)!.state.vim!.insertMode).toBeFalsy();
+    });
+  });
+
+  it.each([
+    ["dfe", "|one two", " two"],
+    ["dfw", "one |two", "one o"],
+    ["d%", "f|(a, b) c", "f c"],
+    ['di"', '"a|b" c', '"" c'],
+    ["dj", "a\nb|b\ncc\nd", "a\nd"],
+    ["dk", "a\nb|b\ncc", "cc"],
+  ])("%s still works when its motion succeeds", (keys, doc, expected) => {
+    run(doc, keys, (view) => expect(view.state.doc.toString()).toBe(expected));
+  });
+
+  it(". repeats the last change, not a command whose motion failed", () => {
+    run("|abc\nx", "xdfq.", (view) => expect(view.state.doc.toString()).toBe("c\nx"));
+  });
+
+  it.each([
+    ["cfaZ<Esc>j.", "|xa\ntwo", "Z\ntwo"],
+    ['ci"Z<Esc>j.', '|"a"\ntwo', '"Z"\ntwo'],
+    // A macro stops at the failure, and so do its remaining repeats.
+    ['qaci"Z<Esc>AZ<Esc>q0j@a', '|"a"\ntwo', '"Z"Z\ntwo'],
+    // Failed while recording: the replayed change types nothing, and A types its own text.
+    ["qacfbAZ<Esc>qj0@a", "|a\nxby", "aZ\nyZ"],
+    ["qadfa~jq0k2@a", "|xab\nxac\nxxx", "B\nxac\nxxx"],
+  ])("%s types and runs nothing after the failure", (keys, doc, expected) => {
+    run(doc, keys, (view) => {
+      expect(view.state.doc.toString()).toBe(expected);
+      expect(getCM(view)!.state.vim!.insertMode).toBeFalsy();
+    });
+  });
+
+  it("a mapping stops where a motion fails", () => {
+    Vim.noremap("Q", 'ci"xD<Esc>', "normal");
+    try {
+      run("a|bc def", "Q", (view) => expect(view.state.doc.toString()).toBe("abc def"));
+      run('a "|b" d', "Q", (view) => expect(view.state.doc.toString()).toBe('a "xD" d'));
+      Vim.noremap("Q", "d/foo<CR>x", "normal");
+      run("|abc def", "Q", (view) => expect(view.state.doc.toString()).toBe("abc def"));
+      run("|abc foo", "Q", (view) => expect(view.state.doc.toString()).toBe("oo"));
+      // A failure in :normal ends only its own keys.
+      Vim.noremap("Q", ":normal dfqx<CR>x", "normal");
+      run("|abc def", "Q", (view) => expect(view.state.doc.toString()).toBe("bc def"));
+    } finally {
+      Vim.unmap("Q", "normal");
+    }
+  });
+
+  it.each([
+    ['two\n"a"', 'two\n""'],
+    ['"a"\ntwo', '""\ntwo'],
+  ])("stays in Insert mode when only one of two cursors changes text", (doc, expected) => {
+    run(`|${doc}`, "", (view) => {
+      const second = EditorSelection.cursor(view.state.doc.line(2).from);
+      view.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(0), second]) });
+      for (const key of 'ci"') Vim.multiSelectHandleKey(getCM(view) as never, key, "user");
+      expect(view.state.doc.toString()).toBe(expected);
+      expect(getCM(view)!.state.vim!.insertMode).toBe(true);
+    });
+  });
+
+  it(". repeats the change that worked at one of two cursors", () => {
+    run("|one\nxtwo xb", "", (view) => {
+      const second = EditorSelection.cursor(view.state.doc.line(2).from);
+      view.dispatch({ selection: EditorSelection.create([EditorSelection.cursor(0), second]) });
+      for (const key of "dfx.") Vim.multiSelectHandleKey(getCM(view) as never, key, "user");
+      expect(view.state.doc.toString()).toBe("one\nb");
+    });
+  });
+
+  it.each([
+    ["d_", "a\n  b|b\ncc", "a\ncc"],
+    ["d2_", "a|a\nbb\ncc", "cc"],
+    ["d+", "a|a\nbb\ncc", "cc"],
+    ["d-", "aa\nb|b\ncc", "cc"],
+    ["y_P", "aa\n  b|b", "aa\n  bb\n  bb"],
+    ["c_Z", "aa\n  b|b\ncc", "aa\n  Z\ncc"],
+    [">_", "a|a\nbb", "  aa\nbb"],
+  ])("%s takes whole lines", (keys, doc, expected) => {
+    run(doc, keys, (view) => expect(view.state.doc.toString()).toBe(expected));
+  });
+
+  it.each([
+    ...["VcZ", "VsZ", "VCZ", "VSZ", "VRZ", "vcZ", "vCZ", "vSZ", "vRZ"].map((keys) => [
+      keys,
+      "a\n  b|b\ncc",
+      keys === "vcZ" ? "a\n  bZ\ncc" : "a\n  Z\ncc",
+    ]),
+    ["VjcZ", "  a|a\nbb\ncc", "  Z\ncc"],
+    ["VcZ", "a\n  b|b", "a\n  Z"],
+    ["VcZ<Esc>jp", "a\n  b|b\ncc", "a\n  Z\ncc\n  bb"],
+    ["Vjc<Esc>p", "a|a\n\ncc", "\naa\n\ncc"],
+    ["VcZ<Esc>j.", "a|a\nbb\ncc", "Z\nZ\ncc"],
+    ["<C-v>jlcZ", "|aab\nccd", "Zb\nZd"],
+  ])("%s keeps the lines around the changed ones apart", (keys, doc, expected) => {
+    run(doc!, keys!, (view) => expect(view.state.doc.toString()).toBe(expected));
+  });
+});
+
 describe("line motions across editors", () => {
   const key = (view: EditorView, k: string) =>
     view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true }));

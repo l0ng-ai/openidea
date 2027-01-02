@@ -6,6 +6,7 @@
   flex-direction: column;
 }
 .toolbar {
+  composes: toolWindowToolbar from "../../ui/Toolbar.module.css";
   justify-content: space-between;
   padding-inline: var(--space-1);
   flex: none;

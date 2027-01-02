@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { executeAction } from "@/platform/actions";
+import { executeAction, registerActions } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import {
   provideNotificationService,
@@ -82,5 +82,76 @@ it("does not start debugging when pluginPrepareDebugRun rejects due to missing g
     expect(ipc.debugStart).not.toHaveBeenCalled();
   } finally {
     dispose();
+  }
+});
+
+const nativeConfig: RunConfig = {
+  ...customConfig,
+  id: "plugin:imydev.c3:app",
+  kind: "plugin",
+  name: "C3 app",
+  command: "c3c",
+  args: ["run", "app"],
+  debugAdapter: "codelldb",
+};
+const builtConfig: RunConfig = {
+  ...nativeConfig,
+  command: "/p/build/app",
+  args: [],
+  params: { "plugin.launchBuilt": JSON.stringify({ program: "c3c", args: ["build", "app"] }) },
+};
+
+it("builds before launching the native debugger, keeping the original Run command", async () => {
+  ipc.pluginPrepareDebugRun.mockResolvedValueOnce({ status: "ok", data: builtConfig });
+  const build = vi.fn(async ({ arg }: { arg?: unknown }) => {
+    expect(ipc.debugStart).not.toHaveBeenCalled();
+    (arg as { onBuilt: (id: number) => void }).onBuilt(42);
+  });
+  const disposeBuild = registerActions([
+    {
+      id: "run.pluginBuildBeforeDebug",
+      title: "Build",
+      category: "Run",
+      run: build,
+    },
+  ]);
+  const disposeDebug = registerDebugActions();
+  try {
+    await executeAction("debug.startConfig", nativeConfig);
+    expect(build).toHaveBeenCalledOnce();
+    expect(ipc.debugStart).toHaveBeenCalledWith(
+      expect.objectContaining({
+        adapter: "codelldb",
+        program: "/p/build/app",
+        args: [],
+        extraJson: expect.stringContaining('"buildRun":42'),
+      }),
+    );
+    expect(useDebug.getState().sessions[77]?.runConfig).toEqual(nativeConfig);
+  } finally {
+    disposeDebug();
+    disposeBuild();
+  }
+});
+
+it("does not launch native Debug when the build fails", async () => {
+  ipc.pluginPrepareDebugRun.mockResolvedValueOnce({ status: "ok", data: builtConfig });
+  const disposeBuild = registerActions([
+    {
+      id: "run.pluginBuildBeforeDebug",
+      title: "Build",
+      category: "Run",
+      run: async () => {
+        throw new Error("compiler failed");
+      },
+    },
+  ]);
+  const disposeDebug = registerDebugActions();
+  try {
+    await executeAction("debug.startConfig", nativeConfig);
+    expect(ipc.debugStart).not.toHaveBeenCalled();
+  } finally {
+    disposeDebug();
+    disposeBuild();
   }
 });

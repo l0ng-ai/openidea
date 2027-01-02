@@ -7,7 +7,23 @@ import { parsedState } from "@/test/parsedState";
 const { lspGoto } = vi.hoisted(() => ({ lspGoto: vi.fn<typeof commands.lspGoto>() }));
 vi.mock("@/platform/ipc", async (orig) => {
   const real = await orig<typeof import("@/platform/ipc")>();
-  return { ...real, isTauri: () => true, commands: { ...real.commands, lspGoto } };
+  return {
+    ...real,
+    isTauri: () => true,
+    commands: {
+      ...real.commands,
+      lspGoto,
+      lspGotoDefinition: async (
+        doc: Parameters<typeof lspGoto>[0],
+        pos: Parameters<typeof lspGoto>[1],
+        exact: Parameters<typeof lspGoto>[3],
+      ) => {
+        const answer = await lspGoto(doc, pos, "definition", exact);
+        if (answer.status !== "ok") return answer;
+        return { status: "ok" as const, data: { targets: answer.data, origin: null } };
+      },
+    },
+  };
 });
 
 const { gotoTargets } = await import("./navigation");

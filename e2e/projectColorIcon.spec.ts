@@ -12,13 +12,22 @@ test("a project's own icon replaces its initials; any project's colour changes f
   await stubDesktop(page);
   await page.evaluate((icon) => {
     const handlers = window.__ipc.handlers;
-    handlers.recent_projects = () => [{ name: "billing", path: "/dev/billing", branch: null, openedAtMs: 1 }];
+    handlers.recent_projects = () => [
+      { name: "billing", path: "/dev/billing", branch: null, openedAtMs: 1 },
+      { name: "web-app", path: "/dev/web-app", branch: null, openedAtMs: 2 },
+      { name: "broken-icon", path: "/dev/broken-icon", branch: null, openedAtMs: 3 },
+    ];
     handlers.recent_project_groups = () => [];
     handlers.window_open_projects = () => [{ name: "acme-api", root: "/dev/acme-api", remote: null }];
     // An IntelliJ project with `.idea/icon.svg`.
     handlers.fs_read_image = (args) => {
       if ((args as { path: string }).path === "/dev/billing/.idea/icon.svg") return icon;
-      throw new Error("not found");
+      throw { kind: "notFound", message: "missing", data: null };
+    };
+    handlers.project_detect_icon = ({ root }) => {
+      if (root === "/dev/web-app") return icon;
+      if (root === "/dev/broken-icon") return "data:image/png;base64,iVBORw0KGgo=";
+      return null;
     };
   }, ICON);
 
@@ -27,6 +36,16 @@ test("a project's own icon replaces its initials; any project's colour changes f
   const popup = page.getByRole("dialog", { name: "Projects" });
   const billing = popup.getByRole("option", { name: /billing/ });
   await expect(billing.locator("img")).toHaveAttribute("src", ICON);
+  const web = popup.getByRole("option", { name: /web-app/ });
+  await expect(web.locator("img")).toHaveAttribute("src", ICON);
+  const broken = popup.getByRole("option", { name: /broken-icon/ });
+  await expect
+    .poll(() =>
+      page.evaluate(() => window.__ipc.calls.filter((c) => c.cmd === "project_detect_icon").map((c) => c.args.root)),
+    )
+    .toContain("/dev/broken-icon");
+  await expect(broken).toContainText("BI");
+  await expect(broken.locator("img")).toHaveCount(0);
   // Without an icon the initials stay.
   const acme = popup.getByRole("option", { name: /acme-api/ });
   await expect(acme.locator("img")).toHaveCount(0);

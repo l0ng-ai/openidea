@@ -272,10 +272,12 @@ describe("completion helpers", () => {
     expect(triggerCharacter('"@string/', "java")).toBeNull();
     expect(triggerCharacter("a::")).toBe(":");
     expect(triggerCharacter("a:")).toBeNull();
-    // A server-declared trigger (Lua's `:`) opens completion on that character.
+    // A declared extra trigger (Lua's `:` or a plugin's quote) opens completion on that character.
     expect(triggerCharacter("obj:", "lua", [":", "."])).toBe(":");
     expect(triggerCharacter("obj:", "lua")).toBeNull();
     expect(triggerCharacter("obj", "lua", ["j"])).toBeNull();
+    expect(triggerCharacter('include { "', "xidl")).toBeNull();
+    expect(triggerCharacter('include { "', "xidl", ['"'])).toBe('"');
     expect(triggerCharacter("a->")).toBe(">");
     expect(triggerCharacter("a>")).toBeNull();
     expect(triggerCharacter(" @")).toBe("@");
@@ -758,6 +760,7 @@ describe("applying completions", () => {
   it.each([
     { doc: "    @Over|\n", label: "Override", kind: "interface" as const, expected: "    @Override\n" },
     { doc: "for (;;) { brea|\n}", label: "break", kind: "keyword" as const, expected: "for (;;) { break;\n}" },
+    { doc: "    whi|\n", label: "while", kind: "keyword" as const, expected: "    while ()\n" },
   ])("applies Java-specific text for $label in a Java editor", async ({ doc, label, kind, expected }) => {
     const { view } = setup(doc);
     setInvokeRoute((cmd) => {
@@ -781,6 +784,37 @@ describe("applying completions", () => {
       await new Promise((resolve) => setTimeout(resolve, 100));
       expect(acceptCompletion(view)).toBe(true);
       expect(view.state.doc.toString()).toBe(expected);
+    } finally {
+      setInvokeRoute(null);
+    }
+  });
+
+  it.each(["(", " "])("takes %j as part of the parentheses a keyword already got", async (key) => {
+    const { view } = setup("    whi|\n", "", [java()]);
+    setInvokeRoute((cmd) =>
+      Promise.resolve(
+        cmd === "lsp_completion"
+          ? { isIncomplete: false, items: [item({ label: "while", kind: "keyword", insertText: "while" })] }
+          : null,
+      ),
+    );
+    try {
+      view.dispatch({
+        effects: StateEffect.appendConfig.of([
+          lspDoc.of({ doc: 7235, path: "/p/Demo.java", language: "java", uiMode: "Java", readOnly: false }),
+          completionExtension(),
+        ]),
+      });
+      startCompletion(view);
+      await vi.waitFor(() => expect(currentCompletions(view.state)).toHaveLength(1));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      // ↓ focuses the lookup, so a commit character accepts the item.
+      view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      view.contentDOM.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      expect(view.state.doc.toString()).toBe("    while ()\n");
+      expect(view.state.selection.main.head).toBe("    while (".length);
     } finally {
       setInvokeRoute(null);
     }
@@ -1261,6 +1295,35 @@ describe("applying completions", () => {
     expect(view.state.selection.main.head).toBe(8);
   });
 
+  it("adds parentheses to a completed control-flow keyword where the language uses them", () => {
+    const { view, req, pos } = setup("i|");
+    const keyword = item({ label: "if", kind: "keyword", insertText: "if" });
+    apply(view, makeCompletion(keyword, { ...req, languageId: "java" }), pos - 1);
+    expect(view.state.doc.toString()).toBe("if ()");
+    expect(view.state.selection.main.head).toBe(4);
+  });
+
+  it("leaves a completed control-flow keyword alone in a language written without parentheses", () => {
+    const { view, req, pos } = setup("i|");
+    const keyword = item({ label: "if", kind: "keyword", insertText: "if" });
+    apply(view, makeCompletion(keyword, { ...req, languageId: "swift" }), pos - 1);
+    expect(view.state.doc.toString()).toBe("if");
+    expect(view.state.selection.main.head).toBe(2);
+  });
+
+  it("keeps control-flow keyword parentheses off when the setting is off", () => {
+    useProject.setState({ settings: { editor: { completion: { insertParentheses: false } } } as unknown as Settings });
+    try {
+      const { view, req, pos } = setup("i|");
+      const keyword = item({ label: "if", kind: "keyword", insertText: "if" });
+      apply(view, makeCompletion(keyword, { ...req, languageId: "java" }), pos - 1);
+      expect(view.state.doc.toString()).toBe("if");
+      expect(view.state.selection.main.head).toBe(2);
+    } finally {
+      useProject.setState({ settings: null });
+    }
+  });
+
   it("expands snippets with fields", () => {
     const { view, req } = setup("pri|");
     apply(view, makeCompletion(item({ insertText: "println!(${1:arg})$0", isSnippet: true }), req), 0);
@@ -1287,6 +1350,47 @@ describe("insert parentheses", () => {
     expect(callParens(item(), "typescript", line('cr"'), 0, 2)).toBeNull();
     expect(callParens(item(), "typescript", line("import { cr"), 9, 11)).toBeNull();
     expect(callParens(item(), "rust", line("use crate::cr"), 11, 13)).toBeNull();
+  });
+
+  it("adds parentheses to control-flow keywords in languages whose syntax requires them", () => {
+    for (const [language, keyword] of [
+      ["java", "if"],
+      ["typescript", "while"],
+      ["javascript", "for"],
+      ["php", "foreach"],
+      ["kotlin", "catch"],
+      ["csharp", "switch"],
+    ] as const) {
+      expect(
+        callParens(
+          item({ label: keyword, kind: "keyword", insertText: keyword }),
+          language,
+          line(keyword),
+          0,
+          keyword.length,
+        ),
+      ).toBe("inside");
+    }
+  });
+
+  it("leaves control-flow keywords alone in languages written without parentheses", () => {
+    const keyword = item({ label: "if", kind: "keyword", insertText: "if" });
+    for (const language of ["swift", "python", "go", "rust", "ruby", undefined])
+      expect(callParens(keyword, language, line("if"), 0, 2)).toBeNull();
+    expect(
+      callParens(
+        item({ label: "if", kind: "keyword", insertText: "if (${1:condition})", isSnippet: true }),
+        "java",
+        line("if"),
+        0,
+        2,
+      ),
+    ).toBeNull();
+    expect(
+      callParens(item({ label: "iffy", kind: "keyword", insertText: "iffy" }), "java", line("iffy"), 0, 4),
+    ).toBeNull();
+    for (const text of ["if(", "if (ready) {"]) expect(callParens(keyword, "java", line(text), 0, 2)).toBeNull();
+    expect(callParens(keyword, "java", line("if {"), 0, 2)).toBe("inside");
   });
 
   it("leaves a LaTeX command alone (TexLab lists every command with the function kind)", () => {
@@ -1370,6 +1474,17 @@ describe("sort suggestions alphabetically", () => {
     expect(sortAlphabetically(result(["zeta", "Alpha", "beta"]), "al").options.map((o) => o.label)).toEqual(["Alpha"]);
   });
 
+  it("breaks case and accent ties by display name while keeping each option's highlight", () => {
+    const names = ["getÉ", "getE", "gete", "getEA", "get2", "get10"];
+    const options = names.map((displayLabel, index) => ({ label: "get" + index, displayLabel }));
+    const expected = [...names].sort(
+      (a, b) => a.localeCompare(b, undefined, { sensitivity: "base" }) || a.localeCompare(b),
+    );
+    const sorted = sortAlphabetically({ from: 0, options }, "get");
+    expect(sorted.options.map((option) => option.displayLabel)).toEqual(expected);
+    for (const option of sorted.options) expect(sorted.getMatch?.(option)).toEqual([0, 3]);
+  });
+
   it("lists names that start with what was typed before matches in their middle", () => {
     const sorted = sortAlphabetically(
       result(["audio", "bdi", "datalist", "details", "dialog", "div", "linearGradient"]),
@@ -1398,11 +1513,24 @@ describe("sort suggestions alphabetically", () => {
     expect(names.indexOf("getValue")).toBeLessThan(names.indexOf("gvList"));
   });
 
-  it("ranks by the lookup text without highlighting its offsets in a different display label", () => {
+  it("highlights the match in the displayed label when lookup text differs", () => {
     const alias = { label: "getValue", displayLabel: "@getValue" };
     const sorted = sortAlphabetically({ from: 0, options: [{ label: "budget" }, alias] }, "get");
     expect(sorted.options[0]).toBe(alias);
-    expect(sorted.getMatch?.(alias)).toEqual([]);
+    expect(sorted.getMatch?.(alias)).toEqual([1, 4]);
+  });
+
+  it("highlights single-character and prefix matches after a display-label prefix", () => {
+    const name = { label: "name", displayLabel: "@name" };
+    const nearest = (typed: string) =>
+      sortByNearest({ from: 0, options: [name], validFor: /^\w*$/ }, typed).getMatch?.(name);
+    expect(nearest("n")).toEqual([1, 2]);
+    expect(nearest("na")).toEqual([1, 3]);
+
+    const shown = { label: "display", displayLabel: "@shown" };
+    const unmatched = sortByNearest({ from: 0, options: [shown], validFor: /^\w*$/ }, "disp");
+    expect(unmatched.options).toEqual([shown]);
+    expect(unmatched.getMatch?.(shown)).toEqual([]);
   });
 
   it("orders by the declaration's distance, nearest first", () => {
@@ -2224,13 +2352,19 @@ describe("`(` completion trigger", () => {
   });
 });
 
-describe("server-declared completion triggers", () => {
+describe("declared completion triggers", () => {
   afterEach(() => {
     setInvokeRoute(null);
     clearBackoffs();
   });
 
-  async function colonTypedInto(language: string, triggers: string[], doc: number): Promise<number> {
+  async function triggerTypedInto(
+    language: string,
+    triggers: string[],
+    before: string,
+    typed: string,
+    doc: number,
+  ): Promise<number> {
     let completionCalls = 0;
     setInvokeRoute((cmd) => {
       if (cmd === "cancel_request") return Promise.resolve(null);
@@ -2250,14 +2384,18 @@ describe("server-declared completion triggers", () => {
     };
     const view = new EditorView({
       state: EditorState.create({
-        doc: "obj",
-        selection: { anchor: 3 },
+        doc: before,
+        selection: { anchor: before.length },
         extensions: [lspDoc.of(ctx), completionExtension()],
       }),
       parent: document.body,
     });
     try {
-      view.dispatch({ changes: { from: 3, insert: ":" }, selection: { anchor: 4 }, userEvent: "input.type" });
+      view.dispatch({
+        changes: { from: before.length, insert: typed },
+        selection: { anchor: before.length + typed.length },
+        userEvent: "input.type",
+      });
       await new Promise((r) => setTimeout(r, 150));
       return completionCalls;
     } finally {
@@ -2265,15 +2403,23 @@ describe("server-declared completion triggers", () => {
     }
   }
 
-  it("asks the server when it declares the typed character", async () => {
+  async function colonTypedInto(language: string, triggers: string[], doc: number): Promise<number> {
+    return triggerTypedInto(language, triggers, "obj", ":", doc);
+  }
+
+  it("asks for completion when the typed character is declared", async () => {
     expect(await colonTypedInto("lua", [".", ":"], 907)).toBe(1);
+  });
+
+  it("asks for completion when a plugin declares a quote in XIDL", async () => {
+    expect(await triggerTypedInto("xidl", ['"'], "include { ", '"', 910)).toBe(1);
   });
 
   it("keeps the usual triggers of a language that has its own", async () => {
     expect(await colonTypedInto("rust", [".", ":"], 909)).toBe(0);
   });
 
-  it("does not ask the server when it does not declare the character", async () => {
+  it("does not ask when no declaration includes the character", async () => {
     expect(await colonTypedInto("lua", ["."], 908)).toBe(0);
   });
 });
@@ -2462,4 +2608,131 @@ describe("hyphenated completion tokens", () => {
     startCompletion(view!);
     await vi.waitFor(() => expect(labels()).toContain("background-color"));
   });
+});
+
+describe("IME composition and token boundaries", () => {
+  let view: EditorView | null = null;
+  afterEach(() => {
+    view?.destroy();
+    view = null;
+  });
+
+  function wordSource(options: readonly string[]): CompletionSource {
+    return (ctx) => {
+      const word = ctx.matchBefore(/\w+/);
+      if (!word) return null;
+      return {
+        from: word.from,
+        options: options.map((label) => ({ label })),
+        validFor: /^\w*$/,
+      };
+    };
+  }
+
+  function open(doc: string, options: readonly string[]) {
+    view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(doc.length),
+        extensions: [
+          completionExtension(),
+          EditorState.languageData.of(() => [{ openideaCompletion: wordSource(options) }]),
+        ],
+      }),
+      parent: document.body,
+    });
+    return view;
+  }
+
+  const compose = (v: EditorView, type: string, data: string) =>
+    v.contentDOM.dispatchEvent(new CompositionEvent(type, { data, bubbles: true }));
+
+  it("defers auto-popup while composing and completes the committed word after compositionend", async () => {
+    const v = open("", ["fori"]);
+    compose(v, "compositionstart", "");
+    v.dispatch({
+      changes: { from: 0, insert: "fo'ri" },
+      selection: EditorSelection.cursor(5),
+      userEvent: "input.type.compose",
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    expect(completionStatus(v.state)).not.toBe("active");
+
+    compose(v, "compositionend", "fori");
+    v.dispatch({
+      changes: { from: 2, to: 3, insert: "" },
+      selection: EditorSelection.cursor(4),
+      userEvent: "input.type.compose",
+    });
+    await vi.waitFor(() => expect(currentCompletions(v.state).map((c) => c.label)).toEqual(["fori"]));
+    await vi.waitFor(() => expect(acceptCompletion(v)).toBe(true));
+    expect(v.state.doc.toString()).toBe("fori");
+  });
+
+  it("opens auto-popup after compositionend even when a raw ASCII commit leaves the DOM unchanged", async () => {
+    const v = open("", ["fori"]);
+    compose(v, "compositionstart", "");
+    v.dispatch({
+      changes: { from: 0, insert: "for" },
+      selection: EditorSelection.cursor(3),
+      userEvent: "input.type.compose",
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    expect(completionStatus(v.state)).toBeNull();
+
+    compose(v, "compositionend", "for");
+    await vi.waitFor(() => expect(currentCompletions(v.state).map((c) => c.label)).toEqual(["fori"]));
+  });
+
+  it("closes an active lookup when IME composition starts", async () => {
+    const v = open("fo", ["fori"]);
+    startCompletion(v);
+    await vi.waitFor(() => expect(completionStatus(v.state)).toBe("active"));
+
+    compose(v, "compositionstart", "");
+    await vi.waitFor(() => expect(completionStatus(v.state)).toBeNull());
+  });
+
+  it("does not open auto-popup after committing non-ASCII IME text", async () => {
+    const v = open("", ["fori"]);
+    compose(v, "compositionstart", "");
+    v.dispatch({
+      changes: { from: 0, insert: "ni" },
+      selection: EditorSelection.cursor(2),
+      userEvent: "input.type.compose",
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    compose(v, "compositionend", "你好");
+    v.dispatch({
+      changes: { from: 0, to: 2, insert: "你好" },
+      selection: EditorSelection.cursor(2),
+      userEvent: "input.type.compose",
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    expect(completionStatus(v.state)).not.toBe("active");
+  });
+
+  it.each([false, true])(
+    "re-queries when deleting a separator before from merges into a longer word (sortAlphabetically: %s)",
+    async (sortAlphabetically) => {
+      const { settings } = useProject.getState();
+      useProject.setState({ settings: { editor: { completion: { sortAlphabetically } } } as unknown as Settings });
+      try {
+        const v = open("fo'ri", ["fori"]);
+        startCompletion(v);
+        await vi.waitFor(() => expect(currentCompletions(v.state).map((c) => c.label)).toEqual(["fori"]));
+
+        // Removing the `'` merges `fo` and `ri` into `fori`: `from` must not stay stuck at index 2.
+        v.dispatch({
+          changes: { from: 2, to: 3, insert: "" },
+          selection: EditorSelection.cursor(4),
+          userEvent: "input.type.compose",
+        });
+        await vi.waitFor(() => expect(acceptCompletion(v)).toBe(true));
+        expect(v.state.doc.toString()).toBe("fori");
+      } finally {
+        useProject.setState({ settings });
+      }
+    },
+  );
 });

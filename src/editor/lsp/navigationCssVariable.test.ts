@@ -12,7 +12,24 @@ const { lspGoto, webGoto, readManyFileLines } = vi.hoisted(() => ({
 }));
 vi.mock("@/platform/ipc", async (orig) => {
   const real = await orig<typeof import("@/platform/ipc")>();
-  return { ...real, isTauri: () => true, commands: { ...real.commands, lspGoto, webGoto } };
+  return {
+    ...real,
+    isTauri: () => true,
+    commands: {
+      ...real.commands,
+      lspGoto,
+      lspGotoDefinition: async (
+        doc: Parameters<typeof lspGoto>[0],
+        pos: Parameters<typeof lspGoto>[1],
+        exact: Parameters<typeof lspGoto>[3],
+      ) => {
+        const answer = await lspGoto(doc, pos, "definition", exact);
+        if (answer.status !== "ok") return answer;
+        return { status: "ok" as const, data: { targets: answer.data, origin: null } };
+      },
+      webGoto,
+    },
+  };
 });
 vi.mock("./files", async (orig) => ({ ...(await orig<typeof import("./files")>()), readManyFileLines }));
 

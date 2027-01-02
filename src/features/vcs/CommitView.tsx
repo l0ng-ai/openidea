@@ -71,7 +71,7 @@ import {
   type TreeHandle,
   T,
 } from "@/ui";
-import { useFilePresentation } from "@/ui/filePresentation";
+import { ChangedFileIcon } from "@/ui/ChangedFileIcon";
 import { directoryIconName } from "@/ui/folderPresentation";
 import {
   editorService,
@@ -179,6 +179,7 @@ import { call, commands } from "@/platform/ipc";
 import type { FileStatus } from "@/bindings";
 import { OperationBanner } from "./operations";
 import { UnavailableReposBanner } from "./UnavailableReposBanner";
+import { StatusErrorBanner } from "./StatusErrorBanner";
 import { refreshChanges, runOp } from "./ops";
 import { ShelfPanel } from "./shelf";
 import { tabItems, useStashTabCounts } from "./contentTabs";
@@ -200,6 +201,7 @@ import { StashesPanel } from "./StashesPanel";
 import { saveVcsSetting } from "./settingsUi";
 import { TOGGLE_IGNORED_FILES, useIgnoredFiles } from "./ignoredFiles";
 import { commitLegend, type LegendChunk } from "./commitLegend";
+import toolbarStyles from "@/ui/Toolbar.module.css";
 import styles from "./CommitView.module.css";
 
 const EMPTY_ATTACHED: AttachedProject[] = [];
@@ -455,11 +457,6 @@ function onDiskFilePath(node: ChangeNode): string | null {
     return null;
   if (node.files[0] && !onDisk(node.files[0])) return null;
   return node.path;
-}
-
-function ChangeFileIcon({ path }: { path: string }) {
-  const { icon } = useFilePresentation(path);
-  return <Icon name={icon} size={16} className={styles.icon} />;
 }
 
 export function deletableFiles(nodes: ChangeNode[]): string[] {
@@ -897,7 +894,7 @@ function ChangesPanel() {
       className={styles.split}
       storageKey={preview ? "openidea.vcs.commitPreviewSplit" : undefined}
     >
-      <SplitPanel id="commit" defaultSize="62%" minSize="20%">
+      <SplitPanel id="commit" defaultSize="62%" minSize="20%" className={styles.commitPane}>
         <SplitGroup orientation="vertical" className={styles.commitSplit} storageKey="openidea.vcs.commitMessageSplit">
           <SplitPanel id="changes" defaultSize="62%" minSize="120px" className={styles.changesPanel}>
             <ChangesTree mode="commit" amended={amended} runner={runner} />
@@ -1063,6 +1060,7 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
 
   const repos = useVcs((s) => s.roots);
   const unavailableRoots = useVcs((s) => s.unavailableRoots);
+  const unread = useVcs((s) => s.statusError !== null);
   const heads = useVcs((s) => s.heads);
   const projectRoot = useProject((s) => s.project?.root ?? null);
   // The groups and folders the user collapsed survive a restart (#8478).
@@ -1262,7 +1260,15 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
 
   return (
     <div className={styles.changes}>
-      <div className={clsx(styles.toolbar, styles.changesToolbar)} role="toolbar" aria-label={tx("Changes")}>
+      <div
+        className={clsx(
+          styles.toolbar,
+          styles.changesToolbar,
+          mode !== "dialog" && toolbarStyles.toolWindowToolbarTight,
+        )}
+        role="toolbar"
+        aria-label={tx("Changes")}
+      >
         <div className={styles.changesTools}>
           <IconButton icon="refresh" title="Refresh" size="small" onClick={() => void refreshChanges()} />
           {staging && (
@@ -1367,6 +1373,7 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
       </div>
       {mode !== "dialog" && <OperationBanner />}
       {mode !== "dialog" && <UnavailableReposBanner />}
+      <StatusErrorBanner />
       {ignored?.failed && (
         <span role="status" className={styles.empty}>
           <T>Could not load ignored files</T>
@@ -1507,7 +1514,9 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
                   ? unavailableRoots.length > 1
                     ? "Repositories are unavailable"
                     : "Repository is unavailable"
-                  : "No local changes"}
+                  : unread
+                    ? "Could not load local changes"
+                    : "No local changes"}
               </T>
             </span>
           }
@@ -1686,7 +1695,7 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
                     className={styles.icon}
                   />
                 ) : iconPath ? (
-                  <ChangeFileIcon path={iconPath} />
+                  <ChangedFileIcon path={iconPath} className={styles.icon} />
                 ) : (
                   <Icon name={fileIconName(n.label, n.path ?? null)} size={16} className={styles.icon} />
                 )}
@@ -1699,11 +1708,17 @@ function ChangesTreeContent({ mode, amended, runner, storageKey }: ChangesTreePr
                       : fileCount(n.historicalFileCount ?? n.files.length)}
                   </span>
                 )}
-                {!staging && n.type === "file" && n.files[0] && commitsStagedPart(n.files[0]) && (
-                  <span className={styles.partial} title={tx("Partially staged: only staged hunks are committed")}>
-                    <T>partial</T>
-                  </span>
-                )}
+                {!staging &&
+                  n.type === "file" &&
+                  n.files[0] &&
+                  // Local Changes has no checkboxes: Commit there starts from the default.
+                  (mode === "local"
+                    ? commitsStagedPart(n.files[0])
+                    : checkOf(n.files[0], checks, includeByDefault) === "staged") && (
+                    <span className={styles.partial} title={tx("Partially staged: only staged hunks are committed")}>
+                      <T>partial</T>
+                    </span>
+                  )}
                 {n.detail && n.detailIcon && <Icon name={n.detailIcon} size={14} className={styles.detailIcon} />}
                 {n.detail && <span className={styles.detail}>{n.detail}</span>}
                 {staging && <StageButton node={n} leadSelected={st.selected && st.lead} />}
@@ -1806,6 +1821,7 @@ export function useCommitRunner(included: number, onCommitted?: () => void): Com
   const excluded = useCommit((s) => s.excludedStagedRepos);
   const hasRepository = !scope || [...scope].some((repo) => !excluded.has(repo));
   const hasAvailableRepo = useVcs((s) => s.roots.length > 0 || s.unavailableRoots.length === 0);
+  const statusUnread = useVcs((s) => s.statusError !== null);
   const run = async (push: boolean, rebaseFixup = false) => {
     if (!hasAvailableRepo || useCommit.getState().operation) return;
     const fixup = rebaseFixup ? pendingFixup(useCommit.getState().message, useCommit.getState().fixupTarget) : null;
@@ -1817,6 +1833,7 @@ export function useCommitRunner(included: number, onCommitted?: () => void): Com
   };
   const canCommit =
     hasAvailableRepo &&
+    !statusUnread &&
     hasRepository &&
     (included > 0 || amend || merging) &&
     !busy &&
@@ -1831,6 +1848,7 @@ export function CommitMessageField({
   runner,
   chooseAmendTarget,
   onOpenToolWindow,
+  selectOnOpen,
   focusOnRequest,
   legend,
 }: {
@@ -1839,6 +1857,8 @@ export function CommitMessageField({
   legend?: readonly LegendChunk[];
   chooseAmendTarget?: boolean;
   onOpenToolWindow?: () => void;
+  /** Select the saved message when the field first shows, so typing replaces it. */
+  selectOnOpen?: boolean;
   /** Take the activation focus only when Commit… asked for the message (the Commit window focuses its tree). */
   focusOnRequest?: boolean;
 }) {
@@ -1856,6 +1876,13 @@ export function CommitMessageField({
   const { emptyError } = runner;
   const amendRoot = useVcs((s) => (s.roots.length === 1 ? s.roots[0] : null));
   const hasAvailableRepo = useVcs((s) => s.roots.length > 0 || s.unavailableRoots.length === 0);
+
+  useLayoutEffect(() => {
+    if (!selectOnOpen) return;
+    // Only then: coming back to the field keeps the caret where it was.
+    const view = field.current?.view();
+    if (view?.state.doc.length) view.dispatch({ selection: { anchor: 0, head: view.state.doc.length } });
+  }, [selectOnOpen]);
 
   useEffect(() => {
     if (focusTick) field.current?.focus();

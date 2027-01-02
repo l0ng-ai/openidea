@@ -66,7 +66,7 @@ import {
   completionSymbolKind,
   identifierEnd,
   toCmCompletion,
-  followsServerTriggers,
+  followsDeclaredTriggers,
   triggerCharacter,
   typeColumnText,
   withoutDuplicates,
@@ -441,6 +441,10 @@ export function applyLspCompletion(
     const prefixTo = mapOld(req.fstring.prefixTo, 1);
     if (state.sliceDoc(prefixFrom, prefixTo) !== req.fstring.insertPrefix)
       fstringChanges.push({ from: prefixFrom, to: prefixTo, insert: req.fstring.insertPrefix });
+    for (const brace of req.fstring.textBraces) {
+      const after = mapOld(brace) + 1;
+      fstringChanges.push({ from: after, to: after, insert: state.sliceDoc(after - 1, after) });
+    }
     if (req.fstring.closeAt !== null) fstringCloseAt = mapOld(req.fstring.closeAt, 1);
   }
 
@@ -457,7 +461,7 @@ export function applyLspCompletion(
   const insertText = reference ?? completionInsertText(item, req.languageId, state.doc, start, end);
   let insertedParens: ReturnType<typeof callParens> = null;
   let bareCall: number | null = null;
-  if (item.isSnippet && reference === undefined) {
+  if (insertsSnippet(item) && reference === undefined) {
     if (req.fstring) {
       // The conversion edits and the snippet must be one transaction (one undo step); like snippets
       // at several carets, insert its plain text at the first stop.
@@ -511,7 +515,7 @@ export function applyLspCompletion(
         ? callParens(item, req.languageId, state.doc.lineAt(start), start, end)
         : null;
     insertedParens = parens;
-    let insert = insertText + (parens ? "()" : "");
+    let insert = insertText + (parens ? parensSuffix(item.kind, insertText) : "");
     let mergedClose = false;
     const closeChanges = [...fstringChanges];
     if (fstringCloseAt !== null) {
@@ -538,7 +542,9 @@ export function applyLspCompletion(
     reference === undefined && item.isSnippet && CALLABLE.has(item.kind ?? "") && /\(\$\{?\d/.test(item.insertText);
   // Unless the item's command asks for it itself (other commands, like jdtls's
   // `java.completion.onDidSelect`, are bookkeeping).
-  if ((insertedParens === "inside" || callSnippet) && !hintsCommand) setTimeout(() => triggerSignatureHelp(view), 0);
+  // A completed control keyword gets `()` too, but has no parameters to show.
+  if (((insertedParens === "inside" && item.kind !== "keyword") || callSnippet) && !hintsCommand)
+    setTimeout(() => triggerSignatureHelp(view), 0);
   else if (bareCall !== null) void parameterInfoOrLeave(view, bareCall);
   if (reference === undefined || !hintsCommand) runCommand(view, item);
 }
@@ -595,11 +601,11 @@ function applyAtCarets(
     const reference = javaReferenceName(item, languageId, state, site.from);
     if (reference !== undefined) return { text: reference, caret: reference.length };
     const insertText = completionInsertText(item, languageId, state.doc, site.from, site.to);
-    if (item.isSnippet) return lspSnippetToPlainWithCaret(insertText, snippetVariables(path));
+    if (insertsSnippet(item)) return lspSnippetToPlainWithCaret(insertText, snippetVariables(path));
     const parens = editorPrefs().completion.insertParentheses
       ? callParens(item, languageId, state.doc.lineAt(site.from), site.from, site.to)
       : null;
-    const text = insertText + (parens ? "()" : "");
+    const text = insertText + (parens ? parensSuffix(item.kind, insertText) : "");
     return { text, caret: text.length - (parens === "inside" ? 1 : 0) };
   };
   const texts = sites.map(textAt);
@@ -673,6 +679,53 @@ function detailParams(detail: string, named: boolean): string | null {
   return close >= 0 && /^\s*=>/.test(text.slice(close + 1)) ? text.slice(open + 1, close) : null;
 }
 
+/** Control-flow keywords whose condition a language writes in parentheses. */
+const KEYWORD_PARENS = new Set(["if", "while", "for", "foreach", "switch", "catch"]);
+
+/** Java servers mark every item as a snippet, also one that is only a keyword. */
+const insertsSnippet = (item: Pick<CompletionItem, "kind" | "insertText" | "isSnippet">) =>
+  item.isSnippet && !(item.kind === "keyword" && KEYWORD_PARENS.has(item.insertText.trim()));
+
+/**
+ * Languages whose `if` / `while` / `for` / `switch` / `catch` take their condition in
+ * parentheses. Go, Rust, Swift and Python write them without, so a completed keyword gets none.
+ */
+const KEYWORD_PARENS_LANGUAGES = new Set([
+  "c",
+  "cpp",
+  "csharp",
+  "dart",
+  "groovy",
+  "java",
+  "javascript",
+  "javascriptreact",
+  "kotlin",
+  "objective-c",
+  "objective-cpp",
+  "php",
+  "scala",
+  "typescript",
+  "typescriptreact",
+]);
+
+/** What follows a completed keyword or callable: ` ()` for a keyword, `()` for a call. */
+function parensSuffix(kind: string | null | undefined, insertText: string): string {
+  return kind === "keyword" && !/\s$/.test(insertText) ? " ()" : "()";
+}
+
+/** `()` after a completed control-flow keyword where the language writes its condition in parentheses. */
+function keywordParens(
+  item: Pick<CompletionItem, "insertText">,
+  language: string | undefined,
+  line: { from: number; text: string },
+  end: number,
+): "inside" | null {
+  if (!language || !KEYWORD_PARENS_LANGUAGES.has(language)) return null;
+  if (!KEYWORD_PARENS.has(item.insertText.trim())) return null;
+  // `while| (ready)`: the condition is there already.
+  return /^(?:\s*\(|[\p{L}\p{N}_$'"`])/u.test(line.text.slice(end - line.from)) ? null : "inside";
+}
+
 /** Languages that write a call as `f x`, or `\f{x}` in LaTeX. The .NET methods F# and PowerShell call take parentheses. */
 const CALLS_WITHOUT_PARENS = new Set([
   "clojure",
@@ -693,8 +746,9 @@ const CALLS_WITHOUT_PARENS = new Set([
  * method name inserted as plain text (snippets bring their own), with the
  * caret `inside` unless the signature shows no parameters. A variable or
  * property counts when its detail shows a function type: TypeScript lists an
- * imported function as a variable. Null when the name is followed by `(` or an
- * identifier, or names an import.
+ * imported function as a variable. A control-flow keyword (`if`, `while`, `for`,
+ * `foreach`, `switch`, `catch`) gets ` ()` in a language that puts the condition in
+ * parentheses. Null when the name is followed by `(` or an identifier, or names an import.
  */
 export function callParens(
   item: Pick<CompletionItem, "kind" | "insertText" | "isSnippet" | "labelDetail" | "detail">,
@@ -703,6 +757,7 @@ export function callParens(
   start: number,
   end: number,
 ): "inside" | "after" | null {
+  if (item.kind === "keyword") return keywordParens(item, language, line, end);
   if (item.kind !== "method" && CALLS_WITHOUT_PARENS.has(language ?? "")) return null;
   // An empty text is inserted by the item's server command (kotlin-lsp), parentheses included.
   if (item.isSnippet || !item.kind || !item.insertText || /[(<[{]/.test(item.insertText)) return null;
@@ -1090,10 +1145,10 @@ function dropRemainder(view: EditorView, remainder: Remainder) {
 const earlyResults = new WeakSet<CompletionResult>();
 /** Incomplete results the server gave for less of the word than is typed by now. */
 const outdatedResults = new WeakSet<CompletionResult>();
-/** Trigger characters the document's servers declare, read once per document context. */
+/** Trigger characters the document's servers or completion plugins declare, read once per context. */
 const triggerCache = new WeakMap<object, Promise<Set<string>>>();
 
-function languageServerTriggers(doc: object & { doc: number }): Promise<Set<string>> {
+function declaredCompletionTriggers(doc: object & { doc: number }): Promise<Set<string>> {
   let pending = triggerCache.get(doc);
   if (!pending) {
     pending = lspRequest(() => commands.lspCompletionTriggers(doc.doc)).then(
@@ -1118,8 +1173,8 @@ async function lspCompletionSource(ctx: CompletionContext): Promise<CompletionRe
   const line = ctx.state.doc.lineAt(ctx.pos);
   const before = line.text.slice(0, ctx.pos - line.from);
   let trigger = triggerCharacter(beforeText, doc.language);
-  if (!trigger && !word && !ctx.explicit && /\S$/.test(before) && followsServerTriggers(doc.language))
-    trigger = triggerCharacter(beforeText, doc.language, [...(await languageServerTriggers(doc))]);
+  if (!trigger && !word && !ctx.explicit && /\S$/.test(before) && followsDeclaredTriggers(doc.language))
+    trigger = triggerCharacter(beforeText, doc.language, [...(await declaredCompletionTriggers(doc))]);
   const fstringEligible =
     doc.language?.toLowerCase() === "python" &&
     before.includes("{") &&
@@ -1502,19 +1557,60 @@ function matchTier(label: string, typed: string, ranges: readonly number[]): num
   return 6;
 }
 
-export function sortByNearest(result: CompletionResult, typed: string): CompletionResult {
+function validForMatches(
+  validFor: NonNullable<CompletionResult["validFor"]>,
+  text: string,
+  from: number,
+  to: number,
+  state: EditorState,
+): boolean {
+  return typeof validFor === "function"
+    ? validFor(text, from, to, state)
+    : new RegExp(`^(?:${validFor.source})$`, validFor.flags).test(text);
+}
+
+/** True when `from` begins a token (the preceding character does not continue it). */
+function startsAtBoundary(
+  validFor: NonNullable<CompletionResult["validFor"]>,
+  text: string,
+  from: number,
+  to: number,
+  state: EditorState,
+): boolean {
+  if (from <= 0) return true;
+  const before = state.sliceDoc(from - 1, from);
+  if (before === "\n" || before === "\r") return true;
+  return !validForMatches(validFor, before + text, from - 1, to, state);
+}
+
+/**
+ * Ranges to highlight in the label CodeMirror renders. Filtering still uses the
+ * label (the server's `filterText` when it has one); when a different display
+ * label is shown, the typed text has to be matched against that text instead,
+ * or its offsets would point at the wrong characters. No match leaves it plain.
+ */
+function displayMatch(completion: Completion, typed: string, labelMatches: readonly number[]): readonly number[] {
+  if (!completion.displayLabel) return labelMatches;
+  return matchRanges(completion.displayLabel, typed) ?? [];
+}
+
+export function sortByNearest(result: CompletionResult, typed: string, state?: EditorState): CompletionResult {
   if (result.filter === false) return result;
   const matched = new Map<Completion, readonly number[]>();
   const tiers = new Map<Completion, number>();
   for (const o of result.options) {
     const m = matchRanges(o.label, typed);
     if (m) {
-      matched.set(o, o.displayLabel ? [] : m);
+      matched.set(o, displayMatch(o, typed, m));
       tiers.set(o, matchTier(o.label, typed, m));
     }
   }
   const options = [...matched.keys()].sort((a, b) => tiers.get(a)! - tiers.get(b)! || compareNearest(a, b));
   const { validFor } = result;
+  const wasAtBoundary =
+    !!validFor &&
+    !!state &&
+    startsAtBoundary(validFor, typed, result.from, result.to ?? result.from + typed.length, state);
   return {
     from: result.from,
     to: result.to,
@@ -1524,37 +1620,43 @@ export function sortByNearest(result: CompletionResult, typed: string): Completi
     update: validFor
       ? (_cur, from, to, ctx) => {
           const text = ctx.state.sliceDoc(from, to);
-          const ok =
-            typeof validFor === "function"
-              ? validFor(text, from, to, ctx.state)
-              : new RegExp(`^(?:${validFor.source})$`, validFor.flags).test(text);
-          return ok ? sortByNearest({ ...result, from }, text) : null;
+          if (!validForMatches(validFor, text, from, to, ctx.state)) return null;
+          if (wasAtBoundary && !startsAtBoundary(validFor, text, from, to, ctx.state)) return null;
+          return sortByNearest({ ...result, from }, text, ctx.state);
         }
       : undefined,
   };
 }
 
+// Kept between sorts: `localeCompare` with options sets its rules up on every call.
+let completionNameOrder: Intl.Collator | undefined;
+
 /** IDEA sorts start matches and other matches separately by their displayed names. */
-export function sortAlphabetically(result: CompletionResult, typed: string): CompletionResult {
+export function sortAlphabetically(result: CompletionResult, typed: string, state?: EditorState): CompletionResult {
   if (result.filter === false) return result;
   const matched = new Map<Completion, readonly number[]>();
   const starts = new Set<Completion>();
   for (const o of result.options) {
     const m = matchRanges(o.label, typed);
     if (!m) continue;
-    matched.set(o, o.displayLabel ? [] : m);
+    matched.set(o, displayMatch(o, typed, m));
     // A CamelHumps start counts (gv → getValue), a loose subsequence doesn't (bu → blockquote).
     const start = m.length > 2 ? wordMatch(o.label, typed)?.[0] : m[0];
     if (start === 0 || (start !== undefined && /^_+$/.test(o.label.slice(0, start)))) starts.add(o);
   }
   const name = (c: Completion) => c.displayLabel ?? c.label;
+  const nameOrder = (completionNameOrder ??= new Intl.Collator(undefined, { sensitivity: "base" }));
   const options = [...matched.keys()].sort(
     (a, b) =>
       Number(starts.has(b)) - Number(starts.has(a)) ||
-      name(a).localeCompare(name(b), undefined, { sensitivity: "base" }) ||
+      nameOrder.compare(name(a), name(b)) ||
       name(a).localeCompare(name(b)),
   );
   const { validFor } = result;
+  const wasAtBoundary =
+    !!validFor &&
+    !!state &&
+    startsAtBoundary(validFor, typed, result.from, result.to ?? result.from + typed.length, state);
   return {
     from: result.from,
     to: result.to,
@@ -1564,11 +1666,9 @@ export function sortAlphabetically(result: CompletionResult, typed: string): Com
     update: validFor
       ? (_cur, from, to, ctx) => {
           const text = ctx.state.sliceDoc(from, to);
-          const ok =
-            typeof validFor === "function"
-              ? validFor(text, from, to, ctx.state)
-              : new RegExp(`^(?:${validFor.source})$`, validFor.flags).test(text);
-          return ok ? sortAlphabetically({ ...result, from }, text) : null;
+          if (!validForMatches(validFor, text, from, to, ctx.state)) return null;
+          if (wasAtBoundary && !startsAtBoundary(validFor, text, from, to, ctx.state)) return null;
+          return sortAlphabetically({ ...result, from }, text, ctx.state);
         }
       : undefined,
   };
@@ -1721,7 +1821,7 @@ async function contributedItems(ctx: CompletionContext, exact: boolean, sort: ty
   }
 
   const typed = ctx.state.sliceDoc(result.from, result.to ?? ctx.pos);
-  return split(sort({ ...result, options }, typed), typed);
+  return split(sort({ ...result, options }, typed, ctx.state), typed);
 }
 
 /**
@@ -1745,12 +1845,19 @@ function gated(source: CompletionSource, exact = false): CompletionSource {
     // At a Java declaration's name only names fit: IDEA lists no live templates there, and
     // jdtls' own name proposals repeat the type (`orderBookOrderBook`).
     if (source !== variableNameSource && javaDeclarationAt(ctx)) return null;
-    if (!ctx.explicit && (!editorPrefs().completion.autoPopup || inplaceRenameActive(ctx.state))) return null;
+    if (
+      !ctx.explicit &&
+      (ctx.view?.composing ||
+        ctx.view?.compositionStarted ||
+        !editorPrefs().completion.autoPopup ||
+        inplaceRenameActive(ctx.state))
+    )
+      return null;
     const sort = editorPrefs().completion.sortAlphabetically ? sortAlphabetically : sortByNearest;
     if (source === contributedSource) return contributedItems(ctx, exact, sort);
     return Promise.resolve(source(ctx)).then((r) => {
       if (!r) return r;
-      const sorted = sort(r, ctx.state.sliceDoc(r.from, r.to ?? ctx.pos));
+      const sorted = sort(r, ctx.state.sliceDoc(r.from, r.to ?? ctx.pos), ctx.state);
       const { view } = ctx;
       if (view && earlyResults.has(r)) {
         // Nothing the plugins sent matches what is typed: there is no list to add to, so wait.
@@ -1827,6 +1934,11 @@ const lookupKeys = Prec.highest(
         e.preventDefault();
         return true;
       }
+      // `if ()` has the space already.
+      if (e.key === " " && view.state.sliceDoc(head - 2, head + 1) === " ()") {
+        e.preventDefault();
+        return true;
+      }
       return false;
     },
   }),
@@ -1863,10 +1975,15 @@ export const lookupTabClaim = (e: KeyboardEvent, stroke: string): boolean =>
 /** IDEA inserts a sole candidate right away on explicit invocation (Code Completion › Automatically insert single suggestions). */
 const AUTO_INSERT_DELAY = 80; // past CodeMirror's interactionDelay
 
+/** Ends in an ASCII identifier or trigger character that may open auto-popup after IME commit. */
+const IME_AUTO_POPUP_TAIL = /[A-Za-z0-9_$!#@.-]$/;
+
 const lookupTracker = ViewPlugin.fromClass(
   class {
     private prev: ReturnType<typeof completionStatus> = null;
-    constructor(private view: EditorView) {}
+    composed = false;
+    compositionTimer: ReturnType<typeof setTimeout> | undefined;
+    constructor(readonly view: EditorView) {}
     update(u: ViewUpdate) {
       const status = completionStatus(u.state);
       const prev = this.prev;
@@ -1908,8 +2025,46 @@ const lookupTracker = ViewPlugin.fromClass(
       }
     }
     destroy() {
+      clearTimeout(this.compositionTimer);
       if (this.prev === "active") setContext(LOOKUP_VISIBLE, false);
     }
+  },
+  {
+    eventHandlers: {
+      compositionstart() {
+        this.composed = true;
+        clearTimeout(this.compositionTimer);
+        if (completionStatus(this.view.state) !== null) {
+          queueMicrotask(() => {
+            if (this.view.dom.isConnected && (this.view.composing || this.view.compositionStarted))
+              closeCompletion(this.view);
+          });
+        }
+      },
+      compositionend(e) {
+        if (!this.composed) return;
+        this.composed = false;
+        if (typeof e.data !== "string" || !IME_AUTO_POPUP_TAIL.test(e.data)) return;
+        clearTimeout(this.compositionTimer);
+        // Run after CodeMirror flushes any DOM commit (microtask) and imeCommit cleans separators (0ms).
+        this.compositionTimer = setTimeout(() => {
+          const { view } = this;
+          if (
+            !view.dom.isConnected ||
+            view.state.readOnly ||
+            view.composing ||
+            view.compositionStarted ||
+            !editorPrefs().completion.autoPopup ||
+            inplaceRenameActive(view.state) ||
+            completionStatus(view.state) !== null
+          )
+            return;
+          view.dispatch({
+            annotations: [Transaction.userEvent.of("input.type"), Transaction.addToHistory.of(false)],
+          });
+        }, 0);
+      },
+    },
   },
 );
 

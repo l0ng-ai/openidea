@@ -4,13 +4,13 @@
 //!
 //! The protocol has no public specification; the names and answers below are the ones the CLI uses.
 
-use super::reports::FocusedEditor;
+use super::reports::{FocusedEditor, Reports};
 use super::requests::Answer;
 use super::tool::Call;
 use crate::Host;
 use futures::{SinkExt, StreamExt};
 use ide_core::event::McpUiRequest;
-use ide_core::{CancellationToken, IdeError, IdeResult};
+use ide_core::{CancellationToken, Diagnostic, IdeError, IdeResult, Pos, Severity};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -50,6 +50,8 @@ struct Server {
     stop: CancellationToken,
     clients: Mutex<HashMap<u64, mpsc::UnboundedSender<Message>>>,
     next_client: AtomicU64,
+    /// The file whose selection the clients hold.
+    selected: Mutex<Option<PathBuf>>,
 }
 
 impl Drop for Server {
@@ -112,14 +114,25 @@ impl ClaudeIde {
         })
     }
 
-    pub(crate) fn selection_changed(&self, window: &str, editor: Option<&FocusedEditor>) {
+    /// Tells Claude the selection of `window`'s current editor.
+    pub(crate) fn selection_changed(&self, window: &str, reports: &Reports) {
         let Some(server) = self.windows.lock().get(window).cloned() else { return };
-        let clients: Vec<_> = server.clients.lock().values().cloned().collect();
-        if let (false, Some(editor)) = (clients.is_empty(), editor) {
-            let message = selection_message(editor);
-            for client in clients {
-                let _ = client.send(message.clone());
-            }
+        if let Some(editor) = reports.current(window) {
+            server.send_selection(&editor);
+        }
+    }
+
+    /// Claude keeps a selection until the next one and adds it to the user's message. One whose file
+    /// was closed is taken back, unless another editor is current and sends its own.
+    pub(crate) fn drop_closed_selection(&self, window: &str, reports: &Reports) {
+        let Some(server) = self.windows.lock().get(window).cloned() else { return };
+        if reports.current(window).is_some() {
+            return;
+        }
+        let open = reports.editors(&[window.to_owned()]);
+        let mut selected = server.selected.lock();
+        if selected.take_if(|path| !open.contains(path)).is_some() {
+            server.send_to_clients(&no_selection_message());
         }
     }
 }
@@ -150,6 +163,7 @@ impl Server {
             stop: CancellationToken::new(),
             clients: Mutex::default(),
             next_client: AtomicU64::new(0),
+            selected: Mutex::default(),
         });
         let (stop, weak, host_weak) = (server.stop.clone(), Arc::downgrade(&server), Arc::downgrade(host));
         host.runtime.spawn(async move {
@@ -178,6 +192,18 @@ impl Server {
             }
         });
         Ok(server)
+    }
+
+    fn send_selection(&self, editor: &FocusedEditor) {
+        let mut selected = self.selected.lock();
+        *selected = Some(editor.path.clone().into());
+        self.send_to_clients(&selection_message(editor));
+    }
+
+    fn send_to_clients(&self, message: &Message) {
+        for client in self.clients.lock().values() {
+            let _ = client.send(message.clone());
+        }
     }
 }
 
@@ -282,11 +308,14 @@ fn receive(message: Value, client: &Arc<Client>, server: &std::sync::Weak<Server
         match method.as_str() {
             // The CLI starts to listen for the selection a moment after it sent this.
             "ide_connected" => {
-                let (client, window) = (client.clone(), server.window.clone());
+                let (client, server) = (client.clone(), Arc::downgrade(&server));
                 tokio::spawn(async move {
                     tokio::time::sleep(Duration::from_millis(500)).await;
-                    if let Some(editor) = host.mcp_reports.current(&window) {
+                    let Some(server) = server.upgrade() else { return };
+                    let mut selected = server.selected.lock();
+                    if let Some(editor) = host.mcp_reports.current(&server.window) {
                         let _ = client.out.send(selection_message(&editor));
+                        *selected = Some(editor.path.into());
                     }
                 });
             }
@@ -378,6 +407,13 @@ fn tools() -> Value {
             &["filePath"]
         ),
         tool("saveDocument", "Saves an open file", json!({ "filePath": string }), &["filePath"]),
+        tool(
+            "getDiagnostics",
+            "Returns the problems the IDE shows for a file (errors, warnings and hints of language servers, \
+             linters and inspections), or for every file with problems. Lines and characters are zero-based",
+            json!({ "uri": { "type": "string", "description": "The file, as file:///absolute/path; all files without it" } }),
+            &[]
+        ),
     ])
 }
 
@@ -469,8 +505,66 @@ async fn call_tool(
             }
             .to_string())
         }
+        "getDiagnostics" => {
+            let mut files = host.mcp_reports.problems(&[window.to_owned()]);
+            // Claude matches the answers before and after its edit by their URI, so it gets back the one it sent.
+            one(match call.opt_str("uri")?.filter(|uri| !uri.is_empty()) {
+                Some(uri) => {
+                    let path = uri_path(&call, &uri);
+                    files.retain(|file| file.path.0 == path);
+                    let items: Vec<Value> = files.iter().flat_map(|file| &file.items).map(diagnostic).collect();
+                    json!([{ "uri": uri, "diagnostics": items }])
+                }
+                None => files
+                    .iter()
+                    .filter(|file| file.path.0.is_absolute())
+                    .map(|file| {
+                        let items: Vec<Value> = file.items.iter().map(diagnostic).collect();
+                        json!({ "uri": plain_file_uri(&file.path.0), "diagnostics": items })
+                    })
+                    .collect(),
+            }
+            .to_string())
+        }
         _ => Err(IdeError::invalid(format!("unknown tool {name}"))),
     }
+}
+
+/// How Claude Code itself names a file it asks about: not percent-encoded. It ignores the problems
+/// of a file it can't match by this text.
+fn plain_file_uri(path: &Path) -> String {
+    format!("file://{}", path.display())
+}
+
+fn uri_path(call: &Call, uri: &str) -> PathBuf {
+    let plain = absolute(call, uri.strip_prefix("file://").unwrap_or(uri));
+    if plain.exists() {
+        return plain;
+    }
+    // The model may percent-encode it.
+    let decoded = url::Url::parse(uri).ok().and_then(|url| url.to_file_path().ok());
+    decoded.map_or(plain, |path| ide_core::canonicalize(&path).unwrap_or(path))
+}
+
+fn diagnostic(problem: &Diagnostic) -> Value {
+    let severity = match problem.severity {
+        Severity::Error => "Error",
+        Severity::Warning => "Warning",
+        Severity::Info => "Info",
+        Severity::Hint => "Hint",
+    };
+    let mut item = json!({ "message": problem.message, "severity": severity, "range": {
+        "start": position(problem.range.start), "end": position(problem.range.end) } });
+    for (key, value) in [("source", &problem.source), ("code", &problem.code)] {
+        if let Some(value) = value {
+            item[key] = json!(value);
+        }
+    }
+    item
+}
+
+fn position(at: Pos) -> Value {
+    json!({ "line": at.line, "character": at.col })
 }
 
 /// Shows the edit and waits for the user. Whatever ends the review without a decision counts as a
@@ -599,17 +693,23 @@ fn file_url(path: &Path) -> Option<String> {
 
 fn selection_params(editor: &FocusedEditor) -> Value {
     let path = Path::new(&editor.path.0);
-    let at = |pos: ide_core::Pos| json!({ "line": pos.line, "character": pos.col });
     json!({
         "text": editor.selected_text,
         "filePath": path,
         "fileUrl": file_url(path),
         "selection": {
-            "start": at(editor.selection.start),
-            "end": at(editor.selection.end),
+            "start": position(editor.selection.start),
+            "end": position(editor.selection.end),
             "isEmpty": editor.selection.start == editor.selection.end,
         },
     })
+}
+
+/// Without a path Claude forgets the last selection; with one it takes the file for the open one.
+fn no_selection_message() -> Message {
+    let start = json!({ "line": 0, "character": 0 });
+    let params = json!({ "text": "", "filePath": "", "selection": { "start": start, "end": start, "isEmpty": true } });
+    Message::text(json!({ "jsonrpc": "2.0", "method": "selection_changed", "params": params }).to_string())
 }
 
 fn selection_message(editor: &FocusedEditor) -> Message {
@@ -622,7 +722,7 @@ mod tests {
     use super::*;
     use crate::HostConfig;
     use crate::mcp::service::mcp_ui_ready;
-    use ide_core::{IdeEvent, Pos, Range};
+    use ide_core::{IdeEvent, Range};
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
     type Events = Arc<Mutex<Vec<IdeEvent>>>;
@@ -708,6 +808,12 @@ mod tests {
     fn open_diff_call(id: u32, path: &Path, text: &str) -> Value {
         json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": "openDiff", "arguments": {
             "old_file_path": path, "new_file_path": path, "new_file_contents": text, "tab_name": format!("tab {id}") } } })
+    }
+
+    async fn call(socket: &mut Socket, name: &str, arguments: Value) -> Value {
+        let params = json!({ "name": name, "arguments": arguments });
+        send(socket, json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": params })).await;
+        serde_json::from_str(texts(&next(socket).await)[0]).unwrap()
     }
 
     fn texts(answer: &Value) -> Vec<&str> {
@@ -820,6 +926,52 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_closed_file_takes_its_selection_along() {
+        let f = Fixture::new().await;
+        let mut socket = f.connect(None).await.unwrap();
+        send(&mut socket, json!({ "jsonrpc": "2.0", "id": 0, "method": "ping" })).await;
+        next(&mut socket).await;
+        let path = f.root.join("a.txt");
+        let editor = FocusedEditor {
+            path: path.clone().into(),
+            selection: Range { start: Pos { line: 0, col: 0 }, end: Pos { line: 0, col: 3 } },
+            selected_text: "one".into(),
+            agent_fallback: false,
+        };
+        let open = |paths: Vec<PathBuf>| {
+            let paths = paths.into_iter().map(Into::into).collect();
+            super::super::mcp_set_open_editors(&f.host, "main", paths).unwrap();
+        };
+        let focus = |editor| super::super::mcp_set_focused_editor(&f.host, "main", editor, true).unwrap();
+
+        let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+
+        // The two reports of a closed file arrive in either order.
+        for focus_first in [true, false] {
+            open(vec![path.clone()]);
+            focus(Some(editor.clone()));
+            assert_eq!(next(&mut socket).await["params"]["text"], "one");
+            if focus_first {
+                // Another kind of tab is in front at first, such as the diff of Claude's own edit.
+                focus(None);
+                send(&mut socket, ping.clone()).await;
+                assert_eq!(next(&mut socket).await["id"], 1, "the file is still open");
+                open(vec![]);
+            } else {
+                open(vec![]);
+                focus(None);
+            }
+            let sent = next(&mut socket).await;
+            assert_eq!(sent["method"], "selection_changed");
+            assert_eq!((&sent["params"]["text"], &sent["params"]["filePath"]), (&json!(""), &json!("")));
+            assert_eq!(sent["params"]["selection"]["isEmpty"], true);
+        }
+        focus(None);
+        send(&mut socket, ping).await;
+        assert_eq!(next(&mut socket).await["id"], 1, "it is told once");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_window_is_announced_only_while_it_may_connect() {
         let f = Fixture::new().await;
         assert_eq!(f.lock_files().len(), 1);
@@ -862,5 +1014,45 @@ mod tests {
         assert_eq!(text_range(text, "let", Some("end"), false), Some(((2, 4), (3, 4))));
         assert_eq!(text_range(text, "let", None, true), Some(((2, 4), (2, 14))));
         assert_eq!(text_range(text, "missing", None, false), None);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn claude_reads_the_problems_of_the_window() {
+        let f = Fixture::new().await;
+        let mut socket = f.connect(None).await.unwrap();
+        let problem = |message: &str, severity, line| Diagnostic {
+            range: Range { start: Pos { line, col: 4 }, end: Pos { line, col: 7 } },
+            severity,
+            message: message.into(),
+            source: Some("tsc".into()),
+            code: None,
+            unnecessary: false,
+            deprecated: false,
+            server: None,
+        };
+        let [clean, spaced] = ["a.txt", "b %20 ж.txt"].map(|name| f.root.join(name));
+        std::fs::write(&clean, "").unwrap();
+        std::fs::write(&spaced, "").unwrap();
+        let items = vec![problem("no such name", Severity::Error, 2), problem("unused", Severity::Hint, 5)];
+        let files = vec![super::super::FileProblems { path: spaced.clone().into(), items }];
+        super::super::mcp_report_problems(&f.host, "main", true, files).unwrap();
+
+        let error = json!({ "message": "no such name", "severity": "Error", "source": "tsc", "range": {
+            "start": { "line": 2, "character": 4 }, "end": { "line": 2, "character": 7 } } });
+        // Claude Code sends and expects plain paths; the model may encode them.
+        let plain = format!("file://{}", spaced.display());
+        let encoded = file_url(&spaced).unwrap();
+        for (arguments, uri) in
+            [(json!({}), &plain), (json!({ "uri": plain }), &plain), (json!({ "uri": encoded }), &encoded)]
+        {
+            let answer = call(&mut socket, "getDiagnostics", arguments).await;
+            assert_eq!(answer.as_array().unwrap().len(), 1);
+            assert_eq!(answer[0]["uri"], json!(uri));
+            assert_eq!(answer[0]["diagnostics"][0], error);
+            assert_eq!(answer[0]["diagnostics"][1]["severity"], "Hint");
+        }
+        let uri = format!("file://{}", clean.display());
+        let answer = call(&mut socket, "getDiagnostics", json!({ "uri": uri })).await;
+        assert_eq!(answer, json!([{ "uri": uri, "diagnostics": [] }]));
     }
 }

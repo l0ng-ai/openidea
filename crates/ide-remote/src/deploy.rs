@@ -81,6 +81,12 @@ pub struct TransferReport {
     pub errors: Vec<TransferError>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conflicts: Vec<DeploymentConflict>,
+    /// The files an upload sent, project-relative.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uploaded: Vec<String>,
+    /// The files it left alone because the server has them with the same size and time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unchanged: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -178,6 +184,8 @@ pub struct Deployment<'a> {
     pub map: &'a Mappings,
     pub exclude: &'a Excludes,
     pub preserve_time: bool,
+    /// Uploads leave files alone that the server has with the same size and time.
+    pub skip_unchanged: bool,
     /// Told of the local files a download writes.
     pub writes: Option<&'a LocalWrites>,
     pub versions: Option<Versions<'a>>,
@@ -362,7 +370,21 @@ impl Deployment<'_> {
                 continue;
             };
             progress(&rel, i, files.len());
+            // Content from elsewhere, such as a Git revision, has no time of its own to compare.
+            let unchanged = self.skip_unchanged
+                && content == local
+                && tokio::select! {
+                    biased;
+                    () = self.cancel.cancelled() => false,
+                    same = self.fs.up_to_date(content, &remote) => same,
+                };
+            if unchanged {
+                report.unchanged.push(rel);
+                continue;
+            }
+            let before = report.files;
             match self.upload_one(local, content, &remote, None, &mut report).await {
+                Ok(()) if report.files > before => report.uploaded.push(rel),
                 Ok(()) => {}
                 Err(e) if Self::cancelled(&e) => break,
                 Err(e) => report.fail(rel, e),

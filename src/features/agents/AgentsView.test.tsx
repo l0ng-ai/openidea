@@ -1,8 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import type { AgentSubagentSummary, AgentTask } from "@/bindings";
+import type { AgentProvider, AgentSubagentSummary, AgentTask, SessionHistory } from "@/bindings";
 import * as actions from "@/platform/actions";
 import { registerActions } from "@/platform/actions";
+import { commands } from "@/platform/ipc";
+import { useConversationJump } from "./historySearch";
 import { getContext, setContext } from "@/platform/context";
 import { EDITOR_TAB_MIME, type EditorInput } from "@/workbench/contributions";
 import { ask, confirm, showError } from "@/workbench/messages";
@@ -11,6 +13,7 @@ import { ContextMenuHost, dragSession, hideContextMenu } from "@/ui";
 import { AgentsHeaderActions, AgentsView } from "./AgentsView";
 import { GROUP_DRAG, REGISTRY_PAGE, SESSION_KIND, TASK_DRAG, subagentKey } from "./model";
 import { usePlatform } from "@/platform/platformInfo";
+import { useProject } from "@/platform/project";
 import { archiveTask, unarchiveTask, deleteTask, dockTask, openTask, useAgents } from "./store";
 import { taskActions, taskMenu, useAgentsHeaderMenu } from "./taskActions";
 import { loadTaskListOptions, useTaskListOptions } from "./taskListOptions";
@@ -26,6 +29,7 @@ const editor = vi.hoisted(() => ({
 
 const opened = vi.hoisted(() => ({
   inputs: [] as EditorInput[],
+  notices: [] as { level: string; title: string; body?: string }[],
 }));
 
 vi.mock("@/workbench/contributions", async (original) => ({
@@ -35,6 +39,10 @@ vi.mock("@/workbench/contributions", async (original) => ({
     openInput: async (input: EditorInput) => {
       opened.inputs.push(input);
     },
+  }),
+  notifications: () => ({
+    notify: (notice: { level: string; title: string; body?: string }) => opened.notices.push(notice),
+    expire: () => {},
   }),
   maybeEditorService: () => ({
     activeInput: () => editor.active,
@@ -53,7 +61,7 @@ vi.mock("./store", async (original) => ({
   openTask: vi.fn((id: string) => editor.listener?.({ kind: "agent-session", key: id, data: { task: id } })),
   archiveTask: vi.fn(async () => {}),
   unarchiveTask: vi.fn(async () => {}),
-  deleteTask: vi.fn(async () => {}),
+  deleteTask: vi.fn(async () => ({ history: { kind: "notApplicable" as const } })),
   dockTask: vi.fn(),
   setSessionLocation: vi.fn(),
 }));
@@ -94,6 +102,26 @@ function task(
   };
 }
 
+const provider = (id: string, sessionHistory: SessionHistory): AgentProvider => ({
+  id,
+  name: id,
+  command: id,
+  installed: true,
+  config: [],
+  source: { kind: "builtin" },
+  program: id,
+  args: [],
+  defaultProgram: id,
+  defaultArgs: [],
+  loginHint: null,
+  commandOverridden: false,
+  commandEditable: true,
+  commandReadOnlyReason: null,
+  env: {},
+  commands: [],
+  sessionHistory,
+});
+
 const row = (id: string) =>
   within(screen.getByRole("tree", { name: "Agent tasks" }))
     .getByText(id)
@@ -131,6 +159,7 @@ beforeEach(() => {
   editor.active = undefined;
   editor.tabInput = undefined;
   opened.inputs = [];
+  opened.notices = [];
   vi.mocked(ask).mockResolvedValue({ button: "ok", checked: false });
   useAgents.setState({
     loaded: true,
@@ -164,13 +193,14 @@ function setup() {
 it("removes the redundant Automations header button and opens Agent Settings from the gear", () => {
   const settings = vi.fn();
   const unregister = registerActions([{ id: "file.settings", title: "Settings…", run: settings }]);
+  vi.spyOn(actions, "executeActionFrom");
   try {
     const { container } = render(<AgentsHeaderActions />);
     expect(container.querySelectorAll("button")).toHaveLength(2);
     const gear = screen.getByRole("button", { name: "Agent Settings" });
     expect(gear).toHaveAttribute("data-tooltip", "Agent Settings");
     fireEvent.click(gear);
-    expect(actions.executeAction).toHaveBeenCalledWith("file.settings", REGISTRY_PAGE);
+    expect(actions.executeActionFrom).toHaveBeenCalledWith("toolbar", "file.settings", REGISTRY_PAGE);
   } finally {
     unregister();
   }
@@ -584,23 +614,32 @@ describe("Agents bulk actions", () => {
     expect(deleteTask).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])("applies worktree cleanup (%s) only to worktree tasks", async (checked) => {
+  it("keeps the worktree checkbox and starts the session records unticked", async () => {
     const tasks = [task("one"), task("two", "ready", "worktree")];
-    useAgents.setState({ tasks: new Map(tasks.map((t) => [t.id, t])) });
-    vi.mocked(ask).mockResolvedValue({ button: "ok", checked });
+    useAgents.setState({ tasks: new Map(tasks.map((t) => [t.id, t])), providers: [provider("codex", "files")] });
+    vi.mocked(ask).mockImplementation(async (request) => {
+      const shown = render(<>{request.body}</>);
+      expect(request.checkbox).toBe("Also remove their worktree folders");
+      expect(request.checked).toBe(true);
+      expect(screen.getByText(/branches and files outside worktrees are kept/)).toBeTruthy();
+      expect(
+        screen.getByRole("checkbox", { name: "Also move the agents' own session records to the Trash" }),
+      ).not.toBeChecked();
+      shown.unmount();
+      return { button: "ok", checked: true };
+    });
     await taskActions.find((action) => action.id === "agents.deleteTasks")!.run({ ctx: {}, arg: ["one", "two"] });
     expect(vi.mocked(deleteTask).mock.calls).toEqual([
       ["one", false, false],
-      ["two", checked, false],
+      ["two", true, false],
     ]);
   });
 
-  it("deletes the agent's own session history only when asked", async () => {
+  it("removes the session records when the box is ticked", async () => {
+    useAgents.setState({ providers: [provider("codex", "files")] });
     vi.mocked(ask).mockImplementation(async (request) => {
       const shown = render(<>{request.body}</>);
-      const option = screen.getByRole("checkbox", { name: "Also move the agents' own session histories to the Trash" });
-      expect(option).not.toBeChecked();
-      fireEvent.click(option);
+      fireEvent.click(screen.getByRole("checkbox", { name: "Also move the agents' own session records to the Trash" }));
       shown.unmount();
       return { button: "ok", checked: false };
     });
@@ -608,6 +647,142 @@ describe("Agents bulk actions", () => {
     expect(vi.mocked(deleteTask).mock.calls).toEqual([
       ["one", false, true],
       ["two", false, true],
+    ]);
+  });
+
+  it("keeps the worktree when its box is cleared", async () => {
+    useAgents.setState({
+      tasks: new Map([["one", { ...task("one", "ready", "worktree"), branch: "feat/x" }]]),
+      providers: [provider("codex", "none")],
+    });
+    vi.mocked(ask).mockImplementation(async (request) => {
+      const shown = render(<>{request.body}</>);
+      expect(screen.getByText("Delete “one”? Its branch feat/x is kept.")).toBeTruthy();
+      expect(request.checkbox).toBe("Also remove its worktree folder");
+      expect(request.checked).toBe(true);
+      shown.unmount();
+      return { button: "ok", checked: false };
+    });
+    await taskActions.find((action) => action.id === "agents.deleteTasks")!.run({ ctx: {}, arg: ["one"] });
+    expect(deleteTask).toHaveBeenCalledExactlyOnceWith("one", false, false);
+  });
+
+  it("says an agent with no trash deletes them for good, and how many subagent sessions that covers", async () => {
+    useAgents.setState({
+      tasks: new Map([
+        [
+          "one",
+          {
+            ...task("one"),
+            subagents: [subagent("c1", { title: "Explore" }), subagent("c2", { parent: "c1" })],
+          },
+        ],
+      ]),
+      providers: [provider("codex", "protocol")],
+    });
+    vi.mocked(ask).mockImplementation(async (request) => {
+      const shown = render(<>{request.body}</>);
+      const box = screen.getByRole("checkbox", { name: "Also delete the agent's own session record, permanently" });
+      // Unticked it says nothing about history: nothing of it goes.
+      expect(box).not.toBeChecked();
+      expect(screen.queryByText(/keeps no trash/)).toBeNull();
+      fireEvent.click(box);
+      expect(
+        screen.getByText("This agent keeps no trash of its sessions, so deleting them cannot be undone."),
+      ).toBeTruthy();
+      expect(screen.getByText("It includes the session records of 2 subagent sessions.")).toBeTruthy();
+      shown.unmount();
+      return { button: "ok", checked: false };
+    });
+    await taskActions.find((action) => action.id === "agents.deleteTasks")!.run({ ctx: {}, arg: ["one"] });
+    // Ticked in the dialog: the task's session and both subagents' go.
+    expect(deleteTask).toHaveBeenCalledExactlyOnceWith("one", false, true);
+  });
+
+  it("says a selection with a protocol agent says it is permanent for all of them", async () => {
+    useAgents.setState({ providers: [provider("codex", "protocol")] });
+    vi.mocked(ask).mockImplementation(async (request) => {
+      const shown = render(<>{request.body}</>);
+      fireEvent.click(
+        screen.getByRole("checkbox", { name: "Also delete the agents' own session records, permanently" }),
+      );
+      expect(
+        screen.getByText("The agents that keep no trash delete their sessions permanently, and it cannot be undone."),
+      ).toBeTruthy();
+      // No subagent anywhere: no count to mention.
+      expect(screen.queryByText(/It includes the session record/)).toBeNull();
+      shown.unmount();
+      return { button: "ok", checked: false };
+    });
+    await taskActions.find((action) => action.id === "agents.deleteTasks")!.run({ ctx: {}, arg: ["one", "two"] });
+  });
+
+  it("mentions that a recorded agent's Trash covers its subagents", async () => {
+    useAgents.setState({
+      tasks: new Map([
+        [
+          "one",
+          {
+            ...task("one"),
+            subagents: [subagent("c1", { title: "Explore" })],
+          },
+        ],
+      ]),
+      providers: [provider("codex", "files")],
+    });
+    vi.mocked(ask).mockImplementation(async (request) => {
+      const shown = render(<>{request.body}</>);
+      fireEvent.click(screen.getByRole("checkbox", { name: "Also move the agent's own session record to the Trash" }));
+      expect(screen.queryByText(/keeps no trash/)).toBeNull();
+      expect(screen.getByText("It includes the session record of 1 subagent session.")).toBeTruthy();
+      shown.unmount();
+      return { button: "ok", checked: false };
+    });
+    await taskActions.find((action) => action.id === "agents.deleteTasks")!.run({ ctx: {}, arg: ["one"] });
+  });
+
+  it("skips the question when the setting already says what to do", async () => {
+    const settings = useProject.getState().settings;
+    try {
+      for (const [policy, deleteSession] of [
+        ["record", false],
+        ["recordAndHistory", true],
+      ] as const) {
+        vi.mocked(deleteTask).mockClear();
+        useProject.setState({
+          settings: { ...settings, agents: { ...settings?.agents, deleteAgentSessions: policy } } as never,
+        });
+        useAgents.setState({ providers: [provider("codex", "files")] });
+        // oxlint-disable-next-line no-await-in-loop -- each policy's pass follows the settings the last one restored
+        await taskActions.find((action) => action.id === "agents.deleteTasks")!.run({ ctx: {}, arg: ["one", "two"] });
+        expect(vi.mocked(ask)).not.toHaveBeenCalled();
+        expect(vi.mocked(deleteTask).mock.calls).toEqual([
+          ["one", false, deleteSession],
+          ["two", false, deleteSession],
+        ]);
+      }
+    } finally {
+      useProject.setState({ settings });
+    }
+  });
+
+  it("deletes tasks on a host of an earlier version, which answers without an outcome", async () => {
+    vi.mocked(deleteTask).mockResolvedValue(null as never);
+    await taskActions.find((action) => action.id === "agents.deleteTasks")!.run({ ctx: {}, arg: ["one", "two"] });
+    expect(vi.mocked(deleteTask)).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(showError)).not.toHaveBeenCalled();
+    expect(opened.notices).toEqual([]);
+  });
+
+  it("tells once which session records the agents kept, and why", async () => {
+    vi.mocked(deleteTask).mockResolvedValue({ history: { kind: "left", reason: "the agent refused", sessions: 2 } });
+    await taskActions.find((action) => action.id === "agents.deleteTasks")!.run({ ctx: {}, arg: ["one", "two"] });
+    expect(opened.notices).toEqual([
+      {
+        level: "warning",
+        title: "Some session records were kept",
+        body: "one: 2 session records were kept — the agent refused\ntwo: 2 session records were kept — the agent refused",
+      },
     ]);
   });
 
@@ -1373,6 +1548,78 @@ it("uses the shared pinned, custom and status order on the phone, and finds filt
   fireEvent.change(screen.getByLabelText("Search tasks"), { target: { value: "auto-1" } });
   expect(screen.getAllByRole("listitem")).toHaveLength(1);
   expect(screen.getByRole("listitem")).toHaveTextContent("auto-1");
+});
+
+describe("searching past conversations", () => {
+  const found = {
+    taskId: "two",
+    matchCount: 5,
+    topHits: [
+      {
+        subagentId: "sub-9",
+        entryIndex: 14,
+        kind: "agent" as const,
+        snippet: "Updated retry_backoff_ms to 500ms",
+        highlights: [{ start: 14, end: 21 }],
+      },
+    ],
+  };
+  const answer = (results: (typeof found)[], indexing = false) =>
+    vi.spyOn(commands, "agentSearchHistory").mockResolvedValue({ status: "ok", data: { indexing, results } });
+  const seed = () =>
+    useAgents.setState({
+      loaded: true,
+      tasks: new Map([
+        ["one", { ...task("one"), title: "Deployment checklist" }],
+        ["two", { ...task("two", "archived"), title: "Auth cleanup" }],
+      ]),
+      unread: new Set(),
+      organize: { groups: [], groupOf: {}, pinned: [] },
+    });
+  const type = (value: string) => fireEvent.change(screen.getByLabelText("Search tasks"), { target: { value } });
+  const jumped = { task: "two", subagent: "sub-9", entryIndex: 14 };
+
+  beforeEach(() => {
+    vi.spyOn(commands, "cancelRequest").mockResolvedValue(undefined as never);
+    seed();
+  });
+  afterEach(() => {
+    useConversationJump.setState({ jump: null, queries: {} });
+    vi.restoreAllMocks();
+  });
+
+  it("lists the messages below their task and opens the one clicked", async () => {
+    const search = answer([found, { ...found, taskId: "deleted" }]);
+    render(<AgentsView />);
+    type("backoff");
+    await screen.findByText("In Conversations");
+    expect(search).toHaveBeenCalledWith(expect.any(Number), "backoff", 30);
+    expect(screen.getByText("Auth cleanup")).toBeInTheDocument();
+    expect(screen.getByText("+4 more")).toBeInTheDocument();
+    const row = screen.getAllByRole("treeitem").find((item) => item.textContent?.includes("Updated retry_"))!;
+    expect([...row.querySelectorAll("mark")].map((m) => m.textContent).join("")).toBe("backoff");
+
+    fireEvent.click(row);
+    expect(openTask).toHaveBeenCalledWith("two", { focus: false });
+    expect(useConversationJump.getState()).toMatchObject({ jump: jumped, queries: { two: "backoff" } });
+  });
+
+  it("shows matching titles at once, and that conversations are still being indexed", async () => {
+    answer([], true);
+    render(<AgentsView />);
+    type("deploy");
+    expect(treeRows().some((text) => text.includes("Deployment checklist"))).toBe(true);
+    expect(await screen.findByText("Indexing…")).toBeInTheDocument();
+  });
+
+  it("opens a message from the phone's task list", async () => {
+    answer([found]);
+    const { AgentsPhone } = await import("./AgentsPhone");
+    render(<AgentsPhone />);
+    type("backoff");
+    fireEvent.click(await screen.findByRole("button", { name: /Updated retry_backoff_ms/ }));
+    expect(useConversationJump.getState().jump).toMatchObject(jumped);
+  });
 });
 
 const subagent = (id: string, overrides: Partial<AgentSubagentSummary> = {}): AgentSubagentSummary => ({

@@ -17,6 +17,7 @@ import {
   commitTargetsGit,
   contributedCheckProblems,
   currentPlan,
+  followStaging,
   selectionOf,
   type CommitPress,
 } from "./commitSelection";
@@ -43,7 +44,16 @@ import { confirmDialog, openDialog } from "./dialogs";
 import { validateBranchName } from "./branchOps";
 import { useBranches, useBranchInfo } from "./branchQueries";
 import { RepoPicker } from "./RepoPicker";
-import { addFilesTitle, baseName, committedRevisions, effectiveKind, rootOf, stripSlash, vcsNameOf } from "./model";
+import {
+  addFilesTitle,
+  baseName,
+  committedRevisions,
+  effectiveKind,
+  relTo,
+  rootOf,
+  stripSlash,
+  vcsNameOf,
+} from "./model";
 import { completedText, errorMessage, logConsole, notify, runOp, saveAll, stoppedText } from "./ops";
 import { ensureCommitIdentity } from "./commitIdentity";
 import { startPostCommitChecks, startPostCommitTests } from "./postCommitChecks";
@@ -79,6 +89,8 @@ import {
   selectedApplyOperations,
   hasSelectedApplyOperation,
   addToVcsTargets,
+  ignoredAddTargets,
+  unlistedSelections,
 } from "./changeTargets";
 
 export interface CommittedRepository {
@@ -277,11 +289,31 @@ async function confirmAmendTargets({
   return false;
 }
 
+/** Reports that the changes could not be read, so nothing is committed from the list shown. */
+function warnStatusUnread(): boolean {
+  const { statusError } = useVcs.getState();
+  if (statusError === null) return false;
+  notifications().notify({ group: "vcs", level: "error", title: "Could not load local changes", body: statusError });
+  return true;
+}
+
 async function prepareAndCommit(
   onlyChecks: boolean,
   onEmpty: (() => void) | undefined,
   requireSyncChecks: boolean,
 ): Promise<CommittedRepository[] | undefined> {
+  if (useVcs.getState().statusError !== null) {
+    // The changes read now may differ from the old list shown at the press: they are for review first.
+    const session = projectSession();
+    await refreshNow();
+    if (session === projectSession() && !warnStatusUnread())
+      notifications().notify({
+        group: "vcs",
+        level: "warning",
+        title: "Local changes were reloaded. Review the commit selection and try again.",
+      });
+    return undefined;
+  }
   // Before anything is read: what is committed is what is there after the answer.
   const other = onlyChecks || hasSelectedApplyOperation() ? null : otherAmendTargets();
   if (other && !(await confirmAmendTargets(other))) return undefined;
@@ -330,7 +362,7 @@ async function prepareAndCommit(
       stopListening();
     }
   }
-  if (!current()) return;
+  if (!current() || warnStatusUnread()) return;
   const plan = currentPlan(press);
   if (
     requested?.stagedRepositorySelection &&
@@ -510,7 +542,8 @@ async function prepareAndCommit(
   // The commit identity is Git's (user.name / user.email); other systems have their own login.
   const gitRoots = selection.repositories.map((r) => r.root || null).filter((root) => vcsKindOf(root) === "git");
   if (gitRoots.length && !(await ensureCommitIdentity(gitRoots, amend))) return undefined;
-  if (!current()) return;
+  // A read may have failed since the plan was made. Once a repository is committed, the rest follow.
+  if (!current() || warnStatusUnread()) return;
   if (activeCommit?.cancelled) return undefined;
   const testTargets: { repo: string; id: string; replaced: string | null }[] = [];
   const title = amend ? "Amend commit" : "Commit";
@@ -535,7 +568,11 @@ async function prepareAndCommit(
         const replaced = amend && checkRoot ? (useVcs.getState().heads[checkRoot]?.headCommit ?? null) : null;
         committing = true;
         // oxlint-disable-next-line no-await-in-loop -- commits are ordered per repository: each reads its head just before committing, and results are collected in order
-        const id = await commitWithRequest(root, message, repo.options);
+        const id = await commitWithRequest(
+          root,
+          message,
+          projectIsOpen() ? followStaging(repo.options, plan) : repo.options,
+        );
         committing = false;
         commits.push({ repo: root, id });
         remaining.shift();
@@ -991,8 +1028,13 @@ function RollbackDialog({
 
 /** Puts unversioned files under version control (`git add`, `svn add`). */
 export async function addToVcs(paths: readonly string[]) {
-  const targets = addToVcsTargets(paths, useVcs.getState().status);
-  if (!targets.length) {
+  const status = useVcs.getState().status;
+  const targets = addToVcsTargets(paths, status);
+  // Git hides an ignored file from the status list, so Add finds nothing to do and says the file is
+  // already tracked. IDEA names the ignored ones, asks, and force-adds them; do the same.
+  const hidden = unlistedSelections(paths, status);
+  const ignored = hidden.length ? ignoredAddTargets(hidden, await ignoredFilesQuietly()) : [];
+  if (!targets.length && !ignored.length) {
     notifications().notify({
       group: "vcs",
       level: "info",
@@ -1000,6 +1042,7 @@ export async function addToVcs(paths: readonly string[]) {
     });
     return;
   }
+  const forced = ignored.length && (await confirmIgnoredAdd(ignored)) ? ignored : [];
   const project = useProject.getState().project;
   const byRepo = new Map<string | null, string[]>();
   for (const path of targets) {
@@ -1017,7 +1060,35 @@ export async function addToVcs(paths: readonly string[]) {
     // oxlint-disable-next-line no-await-in-loop -- staging runs per repository with a project-change check so a locked index in one does not skip the others
     await runOp(title, () => call(commands.vcsStage(files)), { refresh: false });
   }
+  if (forced.length) {
+    if (useProject.getState().project !== project) return;
+    const { roots, kinds } = useVcs.getState();
+    const title = addFilesTitle(forced.length, vcsNameOf(forced, roots, kinds));
+    await runOp(title, () => call(commands.vcsStageForced(forced)), { refresh: false });
+  }
   void refreshNow();
+}
+
+/** The ignored list only ever adds a choice to Add: a host that cannot answer it gets the plain Add. */
+async function ignoredFilesQuietly(): Promise<FileStatus[]> {
+  try {
+    return await call(commands.vcsIgnoredFiles());
+  } catch {
+    return [];
+  }
+}
+
+/** Names the ignored paths and asks before git's `-f`: adding them is the user's explicit call. */
+async function confirmIgnoredAdd(paths: readonly string[]): Promise<boolean> {
+  const { root, roots, kinds } = useVcs.getState();
+  const system = vcsNameOf(paths, roots, kinds);
+  const shown = paths.slice(0, 10).map((p) => relTo(rootOf(p, roots) ?? root ?? "", p));
+  if (paths.length > shown.length) shown.push("…");
+  return confirmDialog({
+    title: tx`Add Ignored Files to ${system}`,
+    message: `${tx`These files are ignored by .gitignore. Add them anyway?`}\n${shown.join("\n")}`,
+    okLabel: "Add",
+  });
 }
 
 export async function stageWithoutContent(paths: readonly string[]) {

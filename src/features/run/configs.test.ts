@@ -25,7 +25,7 @@ import { registerBuiltinTypes } from "./types";
 // After "./types": tomcat → buildUpdate → store → types is a cycle; importing tomcat first
 // would freeze tomcatType at undefined inside BUILTIN_TYPES.
 import { tomcatType } from "./tomcat";
-import { envFromRows } from "./EnvDialog";
+import { envFromRows } from "@/ui/EnvDialog";
 import { configRemoved, defaultSelection, rerunConfig, useRun, type RunSession } from "./store";
 
 const cfg = (over: Partial<RunConfig> & { id: string }): RunConfig => ({

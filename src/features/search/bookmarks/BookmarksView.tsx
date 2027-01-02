@@ -4,7 +4,7 @@ import { create } from "zustand";
 import { executeAction } from "@/platform/actions";
 import { dirname } from "@/platform/project";
 import { shortcutLabel } from "@/platform/keymap";
-import { confirm } from "@/workbench/messages";
+import { confirm, confirmChecked } from "@/workbench/messages";
 import {
   bookmarkGroups,
   useBookmarkGroups,
@@ -39,6 +39,7 @@ import {
   markKey,
   moveBookmarks,
   openBookmark,
+  setAskBeforeDelete,
   setDefaultList,
   targetKey,
   updateBookmarkData,
@@ -64,9 +65,11 @@ type Node =
       dir: string;
       /** The file itself is bookmarked (not only lines in it). */
       bookmarked: boolean;
+      /** When it was bookmarked. */
+      created?: number;
       children: Node[];
     }
-  | { kind: "folder"; key: string; list: string; path: string; name: string; dir: string }
+  | { kind: "folder"; key: string; list: string; path: string; name: string; dir: string; created: number }
   /** `place`: where its file is, when it is not under a file node. */
   | { kind: "mark"; key: string; bookmark: Bookmark; place?: { name: string; dir: string } }
   | { kind: "group"; key: string; group: BookmarkGroupContribution; detail?: string; children: Node[] }
@@ -197,8 +200,9 @@ export function groupBookmarks(
     return f;
   };
   for (const p of paths) {
-    if (p.dir) folders.push({ kind: "folder", key: `d:${list}:${p.path}`, list, path: p.path, ...location(p.path) });
-    else file(p.path).bookmarked = true;
+    const { path, created } = p;
+    if (p.dir) folders.push({ kind: "folder", key: `d:${list}:${path}`, list, path, created, ...location(path) });
+    else Object.assign(file(path), { bookmarked: true, created });
   }
   for (const b of items) file(b.path).children.push({ kind: "mark", key: markKey(b), bookmark: b });
   const byPath = (a: { path: string }, b: { path: string }) => a.path.localeCompare(b.path);
@@ -237,10 +241,10 @@ const refsOf = (n: Node): BookmarkTarget[] => {
     case "mark":
       return [n.bookmark];
     case "folder":
-      return [{ path: n.path, dir: true }];
+      return [{ path: n.path, dir: true, created: n.created }];
     case "file":
       return [
-        ...(n.bookmarked ? [{ path: n.path }] : []),
+        ...(n.bookmarked ? [{ path: n.path, created: n.created }] : []),
         ...n.children.flatMap((c) => (c.kind === "mark" ? [c.bookmark] : [])),
       ];
   }
@@ -255,27 +259,96 @@ function removeRefs(data: BookmarkData, refs: readonly BookmarkTarget[]): Bookma
   };
 }
 
-async function removeList(list: BookmarkList, count: number) {
-  if (
-    count &&
-    !(await confirm({
-      title: "Delete Bookmark List",
-      message:
-        count === 1
-          ? tx`Delete the list '${list.name}' with its ${count} bookmark?`
-          : tx`Delete the list '${list.name}' with its ${count} bookmarks?`,
-      ok: "Delete",
-    }))
-  )
-    return;
-  const scope = useBookmarks.getState().scope;
-  updateBookmarkData((d) => deleteList(d, list.id, scope ? basename(scope) : "Bookmarks"));
+type ListNode = Extract<Node, { kind: "list" }>;
+
+type DeletableNode = Extract<Node, { kind: "list" | "mark" | "file" | "folder" }>;
+
+const isDeletable = (n: Node): n is DeletableNode =>
+  n.kind === "list" || n.kind === "mark" || n.kind === "file" || n.kind === "folder";
+
+/** `refs` in `now`: bookmarks follow the edits and renames of their files that came since `before`. */
+function followedRefs(before: BookmarkData, now: BookmarkData, refs: readonly BookmarkTarget[]): BookmarkTarget[] {
+  const all = (d: BookmarkData): BookmarkTarget[] => [...d.items, ...d.paths];
+  const keyOf = (b: BookmarkTarget) => `${targetKey(b)}\0${b.line ?? ""}\0${!!b.lost}\0${b.created}`;
+  const old = new Set(all(before).map(keyOf));
+  const current = new Set(all(now).map(keyOf));
+  const moved = all(now).filter((b) => !old.has(keyOf(b)));
+  const isSame = (a: BookmarkTarget, b: BookmarkTarget) =>
+    a.created === b.created && !a.dir === !b.dir && (a.line === undefined) === (b.line === undefined);
+  const gone = refs.filter((r) => !current.has(keyOf(r)));
+  return [
+    ...refs.filter((r) => current.has(keyOf(r))),
+    // Bookmarks added together share their time: unless all of them were to go, which is which is unknown.
+    ...moved.filter((b) => {
+      const candidates = gone.filter((r) => isSame(r, b)).length;
+      return candidates > 0 && candidates >= moved.filter((other) => isSame(other, b)).length;
+    }),
+  ];
 }
 
-function removeNodes(nodes: Node[]) {
-  const list = nodes.find((n) => n.kind === "list");
-  if (list?.kind === "list") return void removeList(list.list, list.count);
-  updateBookmarkData((d) => removeRefs(d, nodes.flatMap(refsOf)));
+/** The question before `nodes` are deleted. */
+function deleteQuestion(
+  nodes: readonly DeletableNode[],
+  lists: readonly ListNode[],
+  count: number,
+  others: number,
+): { title: string; message: string } {
+  if (others) return { title: "Delete Bookmarks", message: tx("Delete all selected items?") };
+  if (lists.length) {
+    const [{ list, count: size }] = lists as [ListNode];
+    if (nodes.length === 1)
+      return {
+        title: "Delete Bookmark List",
+        message:
+          size === 1
+            ? tx`Delete the list '${list.name}' with its ${size} bookmark?`
+            : tx`Delete the list '${list.name}' with its ${size} bookmarks?`,
+      };
+    return nodes.length === lists.length
+      ? { title: "Delete Bookmark Lists", message: tx("Delete the selected lists and all their bookmarks?") }
+      : { title: "Delete Bookmarks", message: tx("Delete the selected lists and bookmarks?") };
+  }
+  const [only] = nodes;
+  return {
+    title: "Delete Bookmarks",
+    message:
+      nodes.length === 1 && only?.kind === "file"
+        ? tx`Delete the ${count} bookmarks of ${only.name}?`
+        : tx`Delete ${count} bookmarks?`,
+  };
+}
+
+/**
+ * Deletes lists and bookmarks, asking first (unless turned off) when a list has bookmarks or several
+ * bookmarks go. `others` nodes of other groups go with them. Resolves to false when that was cancelled.
+ */
+async function removeNodes(nodes: readonly DeletableNode[], others = 0): Promise<boolean> {
+  const before = useBookmarks.getState();
+  const { scope } = before;
+  const lists = nodes.filter((n) => n.kind === "list");
+  const refs = nodes.flatMap(refsOf);
+  // A file's row stands for the bookmarks below it, which can be selected too.
+  const count = new Set(refs.map((r) => `${targetKey(r)}:${r.line ?? ""}:${r.line === undefined ? "" : r.created}`))
+    .size;
+  const { askBeforeDelete } = useBookmarkTreeState.getState();
+  if (askBeforeDelete && (count + others > 1 || lists.some((l) => l.count))) {
+    const answer = await confirmChecked({
+      ...deleteQuestion(nodes, lists, count, others),
+      ok: "Delete",
+      icon: "warning",
+      checkbox: "Don't ask again",
+    });
+    // Another project may have been opened meanwhile.
+    if (!answer || useBookmarks.getState().scope !== scope) return false;
+    if (answer.checked) setAskBeforeDelete(false);
+  }
+  updateBookmarkData((d) =>
+    lists.reduce(
+      (data, { list }) => deleteList(data, list.id, scope ? basename(scope) : "Bookmarks"),
+      removeRefs(d, followedRefs(before, d, refs)),
+    ),
+  );
+  return true;
 }
 
 async function removeAllBookmarks() {
@@ -314,8 +387,6 @@ const isNodeGone = (missing: ReadonlySet<string>, node: Node) =>
   isNodeMissing(missing, node) ||
   (node.kind === "mark" && !!node.bookmark.lost) ||
   (node.kind === "groupNode" && !!node.node.gone);
-
-type ListNode = Extract<Node, { kind: "list" }>;
 
 /** The files of the lists' bookmarks, in tree order; folders and commits are not files to open. */
 const filesOfLists = (lists: readonly ListNode[]): string[] => [
@@ -453,10 +524,7 @@ export function BookmarksView() {
     if (!nodes.length) return;
     e.preventDefault();
     e.stopPropagation();
-    const bookmarks = nodes.filter(
-      (n) => n.kind === "list" || n.kind === "mark" || n.kind === "file" || n.kind === "folder",
-    );
-    if (bookmarks.length) removeNodes(bookmarks);
+    const bookmarks = nodes.filter(isDeletable);
     const selectedGroups = new Map<BookmarkGroupContribution, BookmarkGroupNode[]>();
     for (const n of nodes) {
       if (n.kind !== "groupNode") continue;
@@ -464,7 +532,14 @@ export function BookmarksView() {
       selectedNodes.push(n.node);
       selectedGroups.set(n.group, selectedNodes);
     }
-    for (const [group, groupNodes] of selectedGroups) group.remove?.(groupNodes)?.run();
+    const removals = [...selectedGroups].flatMap(([group, groupNodes]) => {
+      const action = group.remove?.(groupNodes);
+      return action ? [{ action, count: groupNodes.length }] : [];
+    });
+    const removeGroupNodes = () => removals.forEach(({ action }) => action.run());
+    if (!bookmarks.length) return removeGroupNodes();
+    const others = removals.reduce((sum, r) => sum + r.count, 0);
+    void removeNodes(bookmarks, others).then((removed) => removed && removeGroupNodes());
   };
 
   const listMenu = (n: ListNode): MenuItem[] => [
@@ -477,7 +552,7 @@ export function BookmarksView() {
     },
     openAllItem([n], missing),
     { kind: "separator" },
-    { label: "Delete List", danger: true, run: () => void removeList(n.list, n.count) },
+    { label: "Delete List", danger: true, run: () => void removeNodes([n]) },
   ];
 
   return (
@@ -586,13 +661,7 @@ export function BookmarksView() {
                   target.kind === "mark" || target.kind === "file" || target.kind === "folder",
               );
               const listNodes = targets.filter((target) => target.kind === "list");
-              const bookmarkTargets = targets.filter(
-                (target) =>
-                  target.kind === "list" ||
-                  target.kind === "mark" ||
-                  target.kind === "file" ||
-                  target.kind === "folder",
-              );
+              const bookmarkTargets = targets.filter(isDeletable);
               showContextMenu(e, [
                 ...(node.kind !== "list" && node.kind !== "folder"
                   ? [{ label: "Jump to Source", disabled: isNodeMissing(missing, node), run: () => open(node) }]
@@ -606,10 +675,15 @@ export function BookmarksView() {
                 ...(listNodes.length === targets.length ? [openAllItem(listNodes, missing)] : []),
                 { kind: "separator" as const },
                 {
-                  label:
-                    bookmarkTargets.length > 1 ? tx`Delete ${bookmarkTargets.length} Bookmarks` : "Delete Bookmark",
+                  label: listNodes.length
+                    ? bookmarkNodes.length
+                      ? "Delete"
+                      : "Delete Lists"
+                    : bookmarkTargets.length > 1
+                      ? tx`Delete ${bookmarkTargets.length} Bookmarks`
+                      : "Delete Bookmark",
                   danger: true,
-                  run: () => removeNodes(bookmarkTargets),
+                  run: () => void removeNodes(bookmarkTargets),
                 },
               ]);
             }}

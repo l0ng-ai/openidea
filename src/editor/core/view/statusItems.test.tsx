@@ -764,3 +764,23 @@ describe("CaretStatus", () => {
     expect(screen.queryByRole("button", { name: /carets|:/ })).toBeNull();
   });
 });
+
+it.each([
+  ["/repo/core-1.jar", "/repo/core-1-sources.jar", "org/demo/Core.java", "core-1.jar"],
+  ["/jdk/lib/modules", "/jdk/lib/src.zip", "java.base/java/util/Core.java", "java.base"],
+])("prefixes library breadcrumbs for %s", async (binaryArchive, archive, entry, label) => {
+  const { useLibrarySourceOrigins, resetLibrarySourceOrigins } = await import("@/platform/libraryOrigin");
+  const path = `/cache/java-analyzer/sources/src/1234567890abcdef/${entry}`;
+  const previous = useEditorStatus.getState().status;
+  useEditorStatus.setState({ status: { ...caret(0, 0), path } });
+  useLibrarySourceOrigins.setState({ byPath: { [path]: { archive, entry, binaryArchive, decompiled: false } } });
+  const view = render(<Breadcrumbs inStatusBar />);
+  try {
+    expect(screen.getAllByRole("button")[0]).toHaveTextContent(label);
+    expect(screen.getByText("Core.java")).toBeVisible();
+  } finally {
+    view.unmount();
+    resetLibrarySourceOrigins();
+    useEditorStatus.setState({ status: previous });
+  }
+});

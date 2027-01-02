@@ -54,6 +54,7 @@ const NEVER: &[&[&str]] = &[
     &["general", "powerSaveMode"],
     &["general", "projectName"],
     &["mcpServer"],
+    &["docker"],
     &["remoteDevelopment"],
     &["proxy"],
     &["ssh"],
@@ -81,6 +82,7 @@ const NEVER: &[&[&str]] = &[
     &["notifications", "showAgentTasksOnAppIcon"],
     &["projectStructure"],
     &["plugins"],
+    &["vcs", "git", "containerLogins"],
 ];
 
 pub fn enabled(config: &SettingsSyncSettings, category: &str) -> bool {
@@ -334,6 +336,7 @@ mod tests {
             "agents": { "showCost": true, "mcpServers": { "x": {} } },
             "notifications": { "systemNotifications": true, "flashTaskbarOnAgentRequest": false, "balloons": true },
             "general": { "lastRunVersion": "0.1.55", "confirmExit": false },
+            "docker": { "engine": "podman", "executable": "/opt/podman" },
             "mcpServer": { "enabled": true },
             "languages": { "python": {
                 "interpreter": "/usr/bin/python3",

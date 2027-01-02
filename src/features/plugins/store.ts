@@ -750,6 +750,13 @@ export async function selectPluginTheme(pluginId: string | null, themeId: string
   }
 }
 
+/** Whether the user currently grants the plugin `capability`; an optional one can be revoked at any time. */
+export const isGranted = (pluginId: string, capability: string): boolean =>
+  !!usePlugins
+    .getState()
+    .plugins.find((p) => p.id === pluginId)
+    ?.capabilities.some((c) => c.id === capability && c.granted);
+
 /** Title of a plugin command from its UI contribution, in the plugin's translation for the UI language. */
 export function commandTitle(pluginId: string, commandId: string): string {
   const item = usePlugins

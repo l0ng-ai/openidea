@@ -311,6 +311,50 @@ fn is_type(node: Node) -> bool {
     )
 }
 
+/// The primary top-level type of `top`: the filename-matching declaration wins,
+/// otherwise the first type does.
+fn classify(grammar: &str, top: Node<'_>, source: &str, stem: &str) -> Option<(JvmPresentation, JvmTypeNames)> {
+    let types: Vec<_> = top.named_children(&mut top.walk()).filter(|n| is_type(*n)).collect();
+    let node = *types
+        .iter()
+        .find(|n| n.child_by_field_name("name").is_some_and(|id| text(id, source) == stem))
+        .or(types.first())?;
+    let parts = children(node);
+    let modifiers = parts.iter().find(|n| n.kind() == "modifiers").copied();
+    let has = |word| modifiers.is_some_and(|m| keyword(m, source, word));
+    let names = type_names(top, node, &parts, source);
+    let kind = match node.kind() {
+        "annotation_type_declaration" => JvmTypeKind::Annotation,
+        "interface_declaration" => JvmTypeKind::Interface,
+        "enum_declaration" => JvmTypeKind::Enum,
+        "record_declaration" => JvmTypeKind::Record,
+        "object_declaration" => JvmTypeKind::Object,
+        _ if has("annotation") => JvmTypeKind::Annotation,
+        _ if has("enum") => JvmTypeKind::Enum,
+        _ if parts.iter().any(|n| n.kind() == "interface") => JvmTypeKind::Interface,
+        _ if has("abstract") => JvmTypeKind::AbstractClass,
+        _ => JvmTypeKind::Class,
+    };
+    let spring_boot = modifiers.is_some_and(|m| annotation(m, source, "SpringBootApplication"));
+    let body = parts.iter().find(|n| n.kind() == "class_body");
+    let runnable = body.is_some_and(|b| {
+        members(*b).into_iter().any(|n| {
+            if !matches!(n.kind(), "method_declaration" | "function_declaration")
+                || n.child_by_field_name("name").is_none_or(|id| text(id, source) != "main")
+            {
+                return false;
+            }
+            if grammar == "kotlin" {
+                return children(n).iter().any(|m| m.kind() == "modifiers" && annotation(*m, source, "JvmStatic"));
+            }
+            java_main(n, source, true)
+        })
+    });
+    let deprecated = modifiers.is_some_and(|m| annotation(m, source, "Deprecated"))
+        || grammar == "java" && javadoc_deprecated(node, source);
+    Some((JvmPresentation { kind: Some(kind), spring_boot, runnable, deprecated }, names))
+}
+
 impl StructureService {
     /// Only top-level declarations participate; the filename-matching declaration
     /// wins, otherwise the first type does. Strings/comments never supply evidence.
@@ -354,51 +398,28 @@ impl StructureService {
                     JvmTypeNames::default(),
                 ));
             }
-            let types: Vec<_> = top.named_children(&mut top.walk()).filter(|n| is_type(*n)).collect();
-            let Some(node) = types
-                .iter()
-                .find(|n| n.child_by_field_name("name").is_some_and(|id| text(id, snap.text) == stem))
-                .or(types.first())
-                .copied()
-            else {
-                return Ok(Default::default());
-            };
-            let parts = children(node);
-            let modifiers = parts.iter().find(|n| n.kind() == "modifiers").copied();
-            let has = |word| modifiers.is_some_and(|m| keyword(m, snap.text, word));
-            let names = type_names(top, node, &parts, snap.text);
-            let kind = match node.kind() {
-                "annotation_type_declaration" => JvmTypeKind::Annotation,
-                "interface_declaration" => JvmTypeKind::Interface,
-                "enum_declaration" => JvmTypeKind::Enum,
-                "record_declaration" => JvmTypeKind::Record,
-                "object_declaration" => JvmTypeKind::Object,
-                _ if has("annotation") => JvmTypeKind::Annotation,
-                _ if has("enum") => JvmTypeKind::Enum,
-                _ if parts.iter().any(|n| n.kind() == "interface") => JvmTypeKind::Interface,
-                _ if has("abstract") => JvmTypeKind::AbstractClass,
-                _ => JvmTypeKind::Class,
-            };
-            let spring_boot = modifiers.is_some_and(|m| annotation(m, snap.text, "SpringBootApplication"));
-            let body = parts.iter().find(|n| n.kind() == "class_body");
-            let runnable = body.is_some_and(|b| {
-                members(*b).into_iter().any(|n| {
-                    if !matches!(n.kind(), "method_declaration" | "function_declaration")
-                        || n.child_by_field_name("name").is_none_or(|id| text(id, snap.text) != "main")
-                    {
-                        return false;
+            if let Some(found) = classify(cx.grammar, top, snap.text, stem) {
+                return Ok(found);
+            }
+            // Parse errors can swallow the whole declaration into a top-level `ERROR`
+            // node (Kotlin 2.2 `$$"…"`, a string that is still being typed). The source
+            // up to the type's opening brace still tells what the file declares, and
+            // the closed header parses as a declaration of the same kind.
+            if top.has_error()
+                && let Some(header) = jvm_type_header(snap.text)
+            {
+                let closed = format!("{header}}}");
+                let mut parser = tree_sitter::Parser::new();
+                if parser.set_language(cx.language).is_ok()
+                    && let Some(tree) = parser.parse(&closed, None)
+                {
+                    let header_top = tree.root_node();
+                    if let Some(found) = classify(cx.grammar, header_top, &closed, stem) {
+                        return Ok(found);
                     }
-                    if cx.grammar == "kotlin" {
-                        return children(n)
-                            .iter()
-                            .any(|m| m.kind() == "modifiers" && annotation(*m, snap.text, "JvmStatic"));
-                    }
-                    java_main(n, snap.text, true)
-                })
-            });
-            let deprecated = modifiers.is_some_and(|m| annotation(m, snap.text, "Deprecated"))
-                || cx.grammar == "java" && javadoc_deprecated(node, snap.text);
-            Ok((JvmPresentation { kind: Some(kind), spring_boot, runnable, deprecated }, names))
+                }
+            }
+            Ok(Default::default())
         })
     }
 }

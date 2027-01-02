@@ -40,11 +40,15 @@ export function namespaceOf(name: string): string {
 /** The global namespace's row, as ILSpy shows it. */
 export const GLOBAL_NAMESPACE = "-";
 
+// Kept between trees: `localeCompare` with options sets its rules up on every call.
+let typeNameOrder: Intl.Collator | undefined;
+
 export function buildTree(types: readonly AssemblyType[]): AssemblyNode[] {
   const namespaces = new Map<string, AssemblyNode & { kind: "namespace" }>();
   const byName = new Map<string, AssemblyNode & { kind: "type" }>();
   // Numeric, so `Action`2` comes before `Action`10`.
-  const sorted = [...types].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  const nameOrder = (typeNameOrder ??= new Intl.Collator(undefined, { numeric: true }));
+  const sorted = [...types].sort((a, b) => nameOrder.compare(a.name, b.name));
   for (const type of sorted) {
     const segments = type.name.split("+");
     const own = segments[segments.length - 1]!;

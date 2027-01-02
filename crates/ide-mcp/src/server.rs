@@ -12,9 +12,9 @@ use std::convert::Infallible;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::watch;
 use tokio::task::{JoinError, JoinHandle};
 use tokio_util::sync::DropGuard;
@@ -51,7 +51,40 @@ struct Shared {
     address: IpAddr,
     port: u16,
     requests: protocol::Requests,
+    clients: Arc<Clients>,
     cancel: CancellationToken,
+}
+
+/// Who uses the server: the requests being answered and the event streams held open. A client
+/// that crashes counts out like one that leaves, since its connections close with it.
+struct Clients(Mutex<Use>);
+
+struct Use {
+    now: usize,
+    /// When the last one left, or the server started.
+    left: Instant,
+}
+
+impl Clients {
+    fn new() -> Self {
+        Self(Mutex::new(Use { now: 0, left: Instant::now() }))
+    }
+
+    fn enter(self: &Arc<Self>) -> Client {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).now += 1;
+        Client(self.clone())
+    }
+}
+
+/// One use of the server, which lasts until it is dropped.
+struct Client(Arc<Clients>);
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        let mut clients = self.0.0.lock().unwrap_or_else(PoisonError::into_inner);
+        clients.now -= 1;
+        clients.left = Instant::now();
+    }
 }
 
 /// The running server. Stopping it (or dropping it) closes the port and
@@ -65,6 +98,7 @@ pub struct McpServer {
     token: String,
     discovery: Option<PathBuf>,
     shutdown: watch::Sender<bool>,
+    clients: Arc<Clients>,
     cancel: CancellationToken,
 }
 
@@ -159,6 +193,7 @@ impl McpServer {
         let (shutdown, stopped) = watch::channel(false);
         let cancel = CancellationToken::new();
         let forwarded_ports = Arc::<std::sync::RwLock<Vec<u16>>>::default();
+        let clients = Arc::new(Clients::new());
         let shared = Arc::new(Shared {
             forwarded_ports: forwarded_ports.clone(),
             registry,
@@ -166,11 +201,12 @@ impl McpServer {
             address,
             port,
             requests: Default::default(),
+            clients: clients.clone(),
             cancel: cancel.clone(),
         });
         runtime.spawn(accept(listener, shared, stopped));
         tracing::info!("MCP server on {}", SocketAddr::new(address, port));
-        Ok(Self { forwarded_ports, address, port, port_unavailable, token, discovery, shutdown, cancel })
+        Ok(Self { forwarded_ports, address, port, port_unavailable, token, discovery, shutdown, clients, cancel })
     }
 
     /// The address listened on (`0.0.0.0` / `::`: every address).
@@ -195,6 +231,12 @@ impl McpServer {
     /// The endpoint URL for `project`, at the address a client on this computer connects to.
     pub fn url(&self, project: &Path) -> String {
         crate::endpoint_url_at(local_address(self.address), self.port, project)
+    }
+
+    /// How long no client has used the server; `None` while one does.
+    pub fn idle_for(&self) -> Option<Duration> {
+        let clients = self.clients.0.lock().unwrap_or_else(PoisonError::into_inner);
+        (clients.now == 0).then(|| clients.left.elapsed())
     }
 
     pub fn stop(self) {}
@@ -285,6 +327,7 @@ async fn respond(req: Request<Incoming>, shared: &Arc<Shared>, scope: String) ->
         response.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
         return response;
     }
+    let client = shared.clients.enter();
     if let Some(version) = req.headers().get("mcp-protocol-version")
         && !version.to_str().is_ok_and(|v| protocol::SUPPORTED.contains(&v))
     {
@@ -314,7 +357,7 @@ async fn respond(req: Request<Incoming>, shared: &Arc<Shared>, scope: String) ->
                 }
             }
         });
-        return stream_response(rx);
+        return stream_response(rx, client);
     }
     if req.method() != Method::POST {
         let mut response = plain(StatusCode::METHOD_NOT_ALLOWED, "only POST");
@@ -362,7 +405,7 @@ async fn respond(req: Request<Incoming>, shared: &Arc<Shared>, scope: String) ->
     if streams && !initializing {
         match tokio::time::timeout(STREAM_AFTER, &mut handled).await {
             Ok(done) => return answer(done, false, &response_scope),
-            Err(_) => return event_stream(handled, id, progress_token, guard),
+            Err(_) => return event_stream(handled, id, progress_token, guard, client),
         }
     }
     let done = handled.await;
@@ -388,7 +431,13 @@ fn answer(handled: Result<Handled, JoinError>, initializing: bool, scope: &str) 
 /// Answers a call that is still running on an event stream: a progress notification every
 /// [`HEARTBEAT`] while it runs (a comment when the client gave no progress token), then its
 /// answer. The call is cancelled as soon as the client goes away.
-fn event_stream(mut handled: JoinHandle<Handled>, id: Value, token: Option<Value>, guard: DropGuard) -> Reply {
+fn event_stream(
+    mut handled: JoinHandle<Handled>,
+    id: Value,
+    token: Option<Value>,
+    guard: DropGuard,
+    client: Client,
+) -> Reply {
     let (tx, rx) = tokio::sync::mpsc::channel::<Bytes>(4);
     tokio::spawn(async move {
         let _guard = guard;
@@ -427,11 +476,11 @@ fn event_stream(mut handled: JoinHandle<Handled>, id: Value, token: Option<Value
             }
         }
     });
-    stream_response(rx)
+    stream_response(rx, client)
 }
 
-fn stream_response(rx: tokio::sync::mpsc::Receiver<Bytes>) -> Reply {
-    let mut response = Response::new(Either::Right(EventStream(rx)));
+fn stream_response(rx: tokio::sync::mpsc::Receiver<Bytes>, client: Client) -> Reply {
+    let mut response = Response::new(Either::Right(EventStream { events: rx, _client: client }));
     response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     response
@@ -442,15 +491,18 @@ fn event(message: &Value) -> Bytes {
     Bytes::from(format!("event: message\ndata: {message}\n\n"))
 }
 
-/// A `text/event-stream` body, written by [`event_stream`]'s task.
-pub(crate) struct EventStream(tokio::sync::mpsc::Receiver<Bytes>);
+/// A `text/event-stream` body, written by a task. It is dropped when the client goes away.
+struct EventStream {
+    events: tokio::sync::mpsc::Receiver<Bytes>,
+    _client: Client,
+}
 
 impl hyper::body::Body for EventStream {
     type Data = Bytes;
     type Error = Infallible;
 
     fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
-        self.get_mut().0.poll_recv(cx).map(|data| data.map(|data| Ok(Frame::data(data))))
+        self.get_mut().events.poll_recv(cx).map(|data| data.map(|data| Ok(Frame::data(data))))
     }
 }
 

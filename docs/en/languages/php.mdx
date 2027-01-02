@@ -168,7 +168,7 @@ Run configurations and template highlighting work with any PHP server. The names
 ### Laravel
 
 - **Run and debug**: an `artisan serve` configuration.
-- **Blade views** (`.blade.php`) are highlighted: HTML, directives, `{{ }}` and `{!! !!}` echoes and the PHP inside them, with `{{-- --}}` comments.
+- **Blade views** (`.blade.php`) are highlighted: HTML, directives, `{{ }}` and `{!! !!}` echoes and the PHP inside them, with `{{-- --}}` comments. Enter at the end of a line with a block directive (`@if (…)`, `@foreach (…)`, `@section('content')`, `@php`) indents the next line and adds the end directive below it, unless the block has one.
 - **Laravel LSP**, with Intelephense: hover, definition and completion inside `config('…')`, `route('…')` and `view('…')`.
 - **With PHPantom**: completion, navigation, Find Usages and "unknown" warnings for route names, views, config keys, translation keys, middleware, gates and policies, Eloquent relations, scopes and columns, Livewire components and Folio pages; completion, hover, navigation and problems inside Blade views, with the types of the variables a view is rendered with.
 - **With Phoxite**: completion, navigation, Find Usages, rename and "undefined" warnings for route names, views, config keys, translation keys, environment variables, validation rules, Eloquent columns and relations, Livewire components and Inertia pages; completion, hover, signature help and navigation inside Blade views; Find Usages and Rename of a key in `.env` and in `lang/*.json`.

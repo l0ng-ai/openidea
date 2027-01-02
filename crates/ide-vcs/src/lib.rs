@@ -38,6 +38,11 @@ pub struct FileStatus {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[specta(optional)]
     pub dir: bool,
+    /// The staged copy as `mode:id`, which changes with whatever is staged next. Absent without
+    /// one: nothing staged, a staged deletion, or a system without an index.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub staged_version: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -537,6 +542,11 @@ pub struct ChangedFile {
     #[serde(default)]
     #[specta(optional)]
     pub link: Option<LinkTarget>,
+    /// The file after the change as `mode:id`, like `FileStatus::staged_version`. Only the files of
+    /// one commit have it, except deleted ones.
+    #[serde(default)]
+    #[specta(optional)]
+    pub version: Option<String>,
 }
 
 /// What a symbolic link in a revision points to, resolved inside that revision's tree.
@@ -1067,6 +1077,7 @@ mod conflict_resolution;
 mod diff;
 mod external_diff;
 mod history;
+mod host_login;
 mod ignore;
 mod index_writes;
 mod log_index;
@@ -1106,11 +1117,12 @@ mod write;
 pub use backend::{Backend, BackendProvider, ExternalUpdate, UpdateSummary, UpdatedItem};
 pub use cherry_pick_plan::CherryPickOptions;
 pub use cli::{
-    GitCommandObserver, askpass_env, detected_git_executable, filter_overrides_from, git_version, restrict,
-    set_askpass_env, set_default_git_executable, set_git_command_observer,
+    GitCommandObserver, LOGIN_PROGRAM, askpass_env, detected_git_executable, filter_overrides_from, git_version,
+    restrict, set_askpass_env, set_default_git_executable, set_git_command_observer,
 };
 pub use diff::build_partial_patch;
 pub use external_diff::{ExternalDiffSide, launch_external_diff};
+pub use host_login::{saved_login, user_identity};
 pub use ide_core::error::{PushRefResult, PushRefStatus, PushReport};
 pub use ignore::{IgnoreDestination, add_to_ignore};
 pub use incoming::IncomingRefsReport;
@@ -2101,6 +2113,11 @@ impl Repo {
         let _scope = self.execution_scope();
         write::stage(self, paths)
     }
+    /// Stages paths git would refuse as ignored; see [`write::stage_forced`].
+    pub fn stage_forced(&self, paths: &[PathBuf]) -> IdeResult<()> {
+        let _scope = self.execution_scope();
+        write::stage_forced(self, paths)
+    }
     pub fn stage_without_content(&self, paths: &[PathBuf]) -> IdeResult<()> {
         let _scope = self.execution_scope();
         write::stage_without_content(self, paths)
@@ -2113,6 +2130,11 @@ impl Repo {
     pub fn restore_unstaged(&self, paths: &[PathBuf]) -> IdeResult<()> {
         let _scope = self.execution_scope();
         write::restore_unstaged(self, paths)
+    }
+    /// Checks out files from a revision into the worktree, leaving the index unchanged.
+    pub fn restore_revision(&self, paths: &[PathBuf], rev: &str) -> IdeResult<()> {
+        let _scope = self.execution_scope();
+        write::restore_revision(self, paths, rev)
     }
     /// Applies a unified-diff patch to the index (partial staging of hunks/lines).
     /// Zero-context patches (see [`build_partial_patch`]) are accepted.
@@ -2606,7 +2628,8 @@ impl Repo {
             if let Some(branch) = expected_branch {
                 write::require_checked_out_branch(self.root(), branch, cancel)?;
             }
-            cli::run_streaming(&self.root, &args, cancel, on_output)
+            let pull = |args: &[&str]| cli::run_streaming(&self.root, args, cancel, on_output);
+            if rebase { self.run_rebase(&args, pull) } else { pull(&args) }
         })
     }
     /// Pushes the current branch. `set_upstream` pushes to the branch's remote (or

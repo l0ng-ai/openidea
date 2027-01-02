@@ -1,5 +1,6 @@
 import type { HttpStreamEvent } from "@/platform/ipc";
 
+export type BodyEvent = Exclude<HttpStreamEvent, { type: "signIn" }>;
 type ChunkEvent = Extract<HttpStreamEvent, { type: "chunk" }>;
 
 /** Shortest time between two updates of the response shown. */
@@ -11,7 +12,7 @@ const SHARE = 4;
  * Hands the streamed events on. An update lays the whole body out again, so chunks that come faster than
  * that are joined, and the wait between two updates grows with what the last one cost.
  */
-export function liveBody(apply: (event: HttpStreamEvent) => void) {
+export function liveBody(apply: (event: BodyEvent) => void) {
   let waiting: ChunkEvent | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let interval = MIN_INTERVAL_MS;
@@ -41,7 +42,7 @@ export function liveBody(apply: (event: HttpStreamEvent) => void) {
   };
 
   return {
-    push(event: HttpStreamEvent) {
+    push(event: BodyEvent) {
       if (disposed) return;
       if (event.type === "head") {
         apply(event);

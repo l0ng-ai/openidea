@@ -5,8 +5,9 @@
  * Stricter than PyCharm, to avoid leaving broken descriptors: the method must have
  * exactly one plain `self` or `cls` parameter (optionally annotated), no decorators,
  * a non-dunder name, no other same-name direct class member, and start its own line.
- * The whole conversion is refused when usages cannot be searched completely or any
- * usage is not a zero-argument member call.
+ * The whole conversion is refused when usages cannot be searched completely, any
+ * usage is not a zero-argument member call, or a class above, below or beside declares the
+ * name as a callable: calls through that class would call the property's value.
  */
 import { language } from "@codemirror/language";
 import { Text, type EditorState } from "@codemirror/state";
@@ -14,16 +15,32 @@ import type { EditorView } from "@codemirror/view";
 import type { SyntaxNode, Tree } from "@lezer/common";
 import { Channel } from "@tauri-apps/api/core";
 import { whenAllSynced, whenSynced, type ContributedIntention, type EditorDocContext } from "@/editor/api";
+import {
+  declarationKey,
+  updateInheritanceGraphForEdits,
+  type InheritanceDeps,
+} from "@/editor/navigation/inheritanceGraph";
+import {
+  classAt,
+  projectPythonHierarchy,
+  pythonAncestorsWithLibraries,
+  pythonDescendants,
+  pythonHierarchy,
+  type LibraryDeps,
+} from "@/editor/navigation/pythonHierarchy";
 import { tx } from "@/platform/i18n";
 import {
+  call,
   commands,
   nextRequestId,
+  type ClassInheritance,
   type FileEdit,
   type Location,
   type Pos,
   type TextEdit,
   type WorkspaceEdit,
 } from "@/platform/ipc";
+import { useTasks } from "@/workbench/tasks";
 import { readManyFileLines } from "../../files";
 import { showHint } from "../../hint";
 import { docOf, lspRequest } from "../../lsp";
@@ -34,11 +51,15 @@ import { pythonSyntax } from "./syntax";
 const RECEIVERS = new Set(["self", "cls"]);
 const PYTHON_FILE = /\.(?:py|pyi|pyw)$/i;
 const NESTED_SCOPES = new Set(["FunctionDefinition", "LambdaExpression", "ClassDefinition"]);
+/** What the text of a node is read from. */
+type Source = Pick<EditorState, "sliceDoc">;
 const TARGET_SKIP = /^(?:TypeDef|MemberExpression|SubscriptExpression|CallExpression|AssignOp|UpdateOp)$/;
 
 interface MethodPlan {
   name: string;
   nameNode: SyntaxNode;
+  /** The name of the class that declares the method. */
+  classNode: SyntaxNode;
   /** 1-based line of `def` / `async`. */
   lineNumber: number;
   indent: string;
@@ -109,6 +130,8 @@ function planMethod(state: EditorState, fn: SyntaxNode): MethodPlan | null {
 
   const nameNode = defName(fn);
   if (!nameNode) return null;
+  const classNode = className(cls);
+  if (!classNode) return null;
   const name = state.sliceDoc(nameNode.from, nameNode.to);
   if (name.startsWith("__") && name.endsWith("__")) return null;
 
@@ -120,7 +143,7 @@ function planMethod(state: EditorState, fn: SyntaxNode): MethodPlan | null {
   const indent = state.sliceDoc(line.from, fn.from);
   if (indent.trim()) return null;
   if (hasOtherMember(state, cls, fn, name, line.number)) return null;
-  return { name, nameNode, lineNumber: line.number, indent };
+  return { name, nameNode, classNode, lineNumber: line.number, indent };
 }
 
 /** The innermost `FunctionDefinition` at `pos`, including the indentation before `def`. */
@@ -250,7 +273,7 @@ function hasOtherMember(
   return false;
 }
 
-function declaresName(state: EditorState, stmt: SyntaxNode, name: string): boolean {
+function declaresName(state: Source, stmt: SyntaxNode, name: string): boolean {
   if (stmt.name === "FunctionDefinition") return nodeText(state, defName(stmt)) === name;
   if (stmt.name === "ClassDefinition") return nodeText(state, className(stmt)) === name;
   if (stmt.name === "TypeDefinition") return nodeText(state, stmt.getChild("VariableName")) === name;
@@ -282,15 +305,137 @@ function declaresName(state: EditorState, stmt: SyntaxNode, name: string): boole
   return false;
 }
 
-const nodeText = (state: EditorState, node: SyntaxNode | null) => (node ? state.sliceDoc(node.from, node.to) : null);
+const nodeText = (state: Source, node: SyntaxNode | null) => (node ? state.sliceDoc(node.from, node.to) : null);
 
-function collectTargets(state: EditorState, node: SyntaxNode, names: Set<string>) {
+function collectTargets(state: Source, node: SyntaxNode, names: Set<string>) {
   if (node.name === "VariableName") {
     names.add(state.sliceDoc(node.from, node.to));
     return;
   }
   if (TARGET_SKIP.test(node.name)) return;
   for (let child = node.firstChild; child; child = child.nextSibling) collectTargets(state, child, names);
+}
+
+/** What finds the bases a class has in the installed packages, each asked for once; `failed` once a request did. */
+function libraryLookup() {
+  const asked = new Map<string, Promise<unknown>>();
+  const lookup = { failed: false, readFiles: readManyFileLines, moduleFile, fileClasses };
+  const once = <T>(key: string, ask: () => Promise<T>): Promise<T> => {
+    let answer = asked.get(key) as Promise<T> | undefined;
+    if (!answer) {
+      asked.set(key, (answer = ask()));
+      answer.catch(() => (lookup.failed = true));
+    }
+    return answer;
+  };
+  function moduleFile(module: string, from: string) {
+    return once(`${from}\0${module}`, () => call(commands.navPythonLibraryModule(module, from)));
+  }
+  function fileClasses(path: string) {
+    return once(path, () => call(commands.navPythonFileClasses(path)));
+  }
+  return lookup;
+}
+
+const PROPERTY_DECORATOR = /^@\s*[\w.]*(?:property|\.(?:setter|getter|deleter))\s*(?:[(#]|$)/;
+const PROPERTY_VALUE = /=\s*[\w.]*property\s*\(/;
+
+/**
+ * Where the class at `cls` defines `name` as a method or assigns it; null when it doesn't, or when
+ * it is a property or an annotated attribute there, which are read without a call too.
+ */
+function callableIn({ text, tree }: ParsedFile, cls: ClassInheritance, name: string): Location | null {
+  const source: Source = { sliceDoc: (from, to) => text.sliceString(from ?? 0, to) };
+  const at = offsetAt(text, cls);
+  const nameNode = at === null ? null : tree.resolveInner(at, 1);
+  const definition = nameNode?.parent;
+  if (definition?.name !== "ClassDefinition" || nodeText(source, nameNode) !== cls.name)
+    throw new Error("The file changed after its classes were read");
+  let found: SyntaxNode | null = null;
+  const look = (node: SyntaxNode): boolean => {
+    const code = (part: SyntaxNode) => nodeText(source, part)!;
+    if (node.name === "FunctionDefinition") {
+      const own = defName(node);
+      const property = node.parent!.getChildren("Decorator").some((d) => PROPERTY_DECORATOR.test(code(d)));
+      if (own && code(own) === name && !property) found ??= own;
+    } else if (node.name === "AssignStatement" && declaresName(source, node, name)) {
+      const type = node.getChild("TypeDef");
+      // `value = property(value)` after the method makes it a property.
+      if (PROPERTY_VALUE.test(code(node))) found = null;
+      else if (!type || /\bCallable\b/.test(code(type))) found ??= node;
+    }
+    return !NESTED_SCOPES.has(node.name);
+  };
+  definition
+    .getChild("Body")
+    ?.cursor()
+    .iterate(({ node }) => look(node));
+  const member = found as SyntaxNode | null;
+  if (!member) return null;
+  return { path: cls.path, range: { start: offsetToPos(text, member.from), end: offsetToPos(text, member.to) } };
+}
+
+/** The project's classes, with those of `path` when it is a file the index leaves out (`.pyw`, a file outside the project). */
+async function hierarchyWith(path: string, deps: InheritanceDeps & Pick<LibraryDeps, "fileClasses">) {
+  const project = await projectPythonHierarchy();
+  if (project.index.byPath.has(path)) return project;
+  return pythonHierarchy([...[...project.index.byPath.values()].flat(), ...(await deps.fileClasses(path))], deps);
+}
+
+/**
+ * Where a class above, below or beside (another base of a class below) the one at `pos` declares a
+ * callable `name`. Throws when that can't be told.
+ */
+async function relatedCallables(
+  path: string,
+  pos: Pos,
+  name: string,
+  parse: (path: string, lines: string[] | null | undefined) => ParsedFile | null,
+): Promise<{ overridden: Location | null; overriding: Location | null }> {
+  // The classes of a project that is still being indexed are not all known.
+  if (useTasks.getState().indexing) throw new Error("Indexing");
+  updateInheritanceGraphForEdits();
+  const libraries = libraryLookup();
+  const hierarchy = await hierarchyWith(path, libraries);
+  const cls = classAt(hierarchy, path, pos);
+  if (!cls) throw new Error("The index is behind the file");
+  const below = await pythonDescendants(hierarchy, cls, Infinity);
+  const ancestors = await Promise.all(
+    [cls, ...below].map((c) => pythonAncestorsWithLibraries(hierarchy, libraries, c.path, c, Infinity)),
+  );
+  if (libraries.failed) throw new Error("A base could not be looked up");
+  const known = new Set([cls, ...below].map(declarationKey));
+  // Python spells `__name` with the name of its class, so only a class named the same shares it.
+  const mangled = (c: ClassInheritance) => c.name.replace(/^_+/, "");
+  const shares = (c: ClassInheritance) => !name.startsWith("__") || mangled(c) === mangled(cls);
+  const above = ancestors
+    .flatMap((classes) => classes ?? [])
+    .filter((c) => {
+      const key = declarationKey(c);
+      return !known.has(key) && !!known.add(key) && shares(c);
+    });
+  const others = below.filter(shares);
+  const paths = new Set([...above, ...others].map((c) => c.path));
+  paths.delete(path);
+  const files = paths.size ? await readManyFileLines([...paths]) : new Map<string, string[] | null>();
+  const declaredIn = async (classes: readonly ClassInheritance[]) => {
+    for (const candidate of classes) {
+      const lines = files.get(candidate.path);
+      if (candidate.path !== path) {
+        if (!lines) throw new Error("Unreadable");
+        if (!lines.some((line) => line.includes(name))) continue;
+      }
+      const file = parse(candidate.path, lines);
+      const declared = file && callableIn(file, candidate, name);
+      if (declared) return declared;
+      // Many files can be parsed here: give queued input and paint a turn.
+      // oxlint-disable-next-line no-await-in-loop -- the pause between two parses
+      await new Promise<void>((resume) => setTimeout(resume, 0));
+    }
+    return null;
+  };
+  const overridden = await declaredIn(above);
+  return { overridden, overriding: overridden ? null : await declaredIn(others) };
 }
 
 async function convertMethodToProperty(view: EditorView): Promise<void> {
@@ -330,6 +475,45 @@ async function convertMethodToProperty(view: EditorView): Promise<void> {
   }
   if (!current()) return;
 
+  const parsed = new Map<string, ParsedFile>();
+  const parsedFile = (path: string, lines: string[] | null | undefined): ParsedFile | null => {
+    const cached = parsed.get(path);
+    if (cached) return cached;
+    if (path !== ownPath && !lines) return null;
+    const text = path === ownPath ? before : Text.of(lines!.length ? lines! : [""]);
+    const file = { text, tree: parser.parse(text.toString()) };
+    parsed.set(path, file);
+    return file;
+  };
+
+  const related = await relatedCallables(
+    ownPath,
+    offsetToPos(before, plan.classNode.from),
+    plan.name,
+    parsedFile,
+  ).catch(() => null);
+  if (!current()) return;
+  // The files the usages are in are read again below, and may have changed.
+  parsed.clear();
+  if (!related) {
+    showHint(view, tx`Cannot convert '${plan.name}' to a property: its usages could not be searched`, {
+      tone: "warning",
+    });
+    return;
+  }
+  const { overridden, overriding } = related;
+  if (overridden || overriding) {
+    const location = locationText((overridden ?? overriding)!);
+    showHint(
+      view,
+      overridden
+        ? tx`Cannot convert '${plan.name}' to a property: it overrides the declaration at ${location}`
+        : tx`Cannot convert '${plan.name}' to a property: it is overridden at ${location}`,
+      { tone: "warning" },
+    );
+    return;
+  }
+
   const ordered: Location[] = [];
   const seen = new Set<string>();
   for (const loc of usages) {
@@ -365,22 +549,6 @@ async function convertMethodToProperty(view: EditorView): Promise<void> {
     if (!current()) return;
   }
 
-  const parsed = new Map<string, ParsedFile>();
-  const parsedFile = (path: string): ParsedFile | null => {
-    const cached = parsed.get(path);
-    if (cached) return cached;
-    let text: Text;
-    if (path === ownPath) text = before;
-    else {
-      const lines = linesByPath.get(path);
-      if (!lines) return null;
-      text = Text.of(lines.length ? lines : [""]);
-    }
-    const file = { text, tree: parser.parse(text.toString()) };
-    parsed.set(path, file);
-    return file;
-  };
-
   const editsByPath = new Map<string, TextEdit[]>();
   const addEdit = (path: string, edit: TextEdit) => {
     const edits = editsByPath.get(path);
@@ -389,7 +557,7 @@ async function convertMethodToProperty(view: EditorView): Promise<void> {
   };
 
   for (const loc of ordered) {
-    const file = parsedFile(loc.path);
+    const file = parsedFile(loc.path, linesByPath.get(loc.path));
     if (!file) {
       const location = locationText(loc);
       showHint(view, tx`Cannot convert '${plan.name}' to a property: usage at ${location} could not be read`, {

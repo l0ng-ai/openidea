@@ -359,6 +359,26 @@ describe("import from file", () => {
         ],
       },
     ]);
+    const exactFirst = importEdits(
+      [
+        ["Name", "name", "CITY"],
+        ["Alice", "Al", "Paris"],
+      ],
+      ["name", "Name", "city"],
+      true,
+      true,
+    );
+    expect(exactFirst.mapped).toEqual(["Name", "name", "city"]);
+    expect(exactFirst.edits).toEqual([
+      {
+        kind: "insert",
+        values: [
+          { column: "Name", value: "Alice" },
+          { column: "name", value: "Al" },
+          { column: "city", value: "Paris" },
+        ],
+      },
+    ]);
     const byPosition = importEdits([["1", "a"]], ["id", "city", "extra"], false, false);
     expect(byPosition.edits).toEqual([
       {

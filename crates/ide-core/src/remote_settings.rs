@@ -18,6 +18,24 @@ impl Default for RemoteDevelopmentSettings {
     }
 }
 
+/// Build, Execution, Deployment › Docker. Read when OpenIDEA or its server on this host starts.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DockerCliSettings {
+    pub engine: ContainerEngine,
+    /// Empty: the one found. Not used by `Auto`.
+    pub executable: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ContainerEngine {
+    #[default]
+    Auto,
+    Docker,
+    Podman,
+}
+
 /// How an SSH connection authenticates.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -146,6 +164,8 @@ pub struct DeploymentSettings {
     /// Absent in older files: use only targets the old whole-list merge could reach.
     pub default_scope: Option<DeploymentScope>,
     pub auto_upload: AutoUpload,
+    /// Upload every file, also those the server has with the same size and time.
+    pub overwrite_up_to_date: bool,
     /// Stop uploads when the deployed content changed since the last transfer.
     pub warn_on_overwrite: bool,
     /// Delete remote files when their local file is deleted (automatic upload).
@@ -165,6 +185,7 @@ impl Default for DeploymentSettings {
             groups: Vec::new(),
             default_server: String::new(),
             auto_upload: AutoUpload::Never,
+            overwrite_up_to_date: false,
             warn_on_overwrite: false,
             delete_remote: false,
             preserve_timestamps: true,
