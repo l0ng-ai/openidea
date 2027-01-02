@@ -22,6 +22,12 @@ it("offers tags, attributes and matching end tags around Blade expressions", asy
   expect(expandAt("ul>li", 5, syntax!)?.snippet).toContain("<li>");
 });
 
+it("offers them far into a long file", async () => {
+  const before = "<section>{{ $value }}\n" + "<p>@lang('text')</p>\n".repeat(2000);
+  expect(await labels(before + "<di")).toContain("div");
+  expect(await labels(before + "</")).toContain("section");
+});
+
 it.each(["{{ ", "{!! ", "{{-- ", "@if (foo(", "@php\n", "<?php ", "<script>", `<div onclick="`])(
   "keeps markup suggestions out of %s",
   async (prefix) => {

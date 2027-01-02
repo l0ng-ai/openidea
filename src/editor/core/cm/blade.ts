@@ -6,7 +6,13 @@
  * the PHP by a small expression tokenizer. Completion, hover and goto on the
  * PHP come from the PHP language server.
  */
-import { LanguageSupport, StreamLanguage, StringStream, type StreamParser } from "@codemirror/language";
+import {
+  ensureSyntaxTree,
+  LanguageSupport,
+  StreamLanguage,
+  StringStream,
+  type StreamParser,
+} from "@codemirror/language";
 import { tags } from "@lezer/highlight";
 import { EditorState } from "@codemirror/state";
 import { CompletionContext, type CompletionSource } from "@codemirror/autocomplete";
@@ -294,7 +300,10 @@ export async function blade(): Promise<LanguageSupport> {
   const autocomplete: CompletionSource = ({ state, pos, explicit }) => {
     const doc = bladeMarkup(state.sliceDoc(0, pos));
     if (doc === null) return null;
-    const projected = EditorState.create({ doc, extensions: [htmlLanguage] });
+    let projected = EditorState.create({ doc, extensions: [htmlLanguage] });
+    // A new state has parsed only its first lines; an update takes over the rest.
+    if (!ensureSyntaxTree(projected, pos, 200)) return null;
+    projected = projected.update({}).state;
     return htmlCompletionSource(new CompletionContext(projected, pos, explicit));
   };
   return new LanguageSupport(language, [bladeBlocks, language.data.of({ autocomplete })]);
