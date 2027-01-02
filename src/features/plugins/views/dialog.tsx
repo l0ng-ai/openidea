@@ -44,7 +44,11 @@ interface ViewAnchor {
   contextElement: HTMLIFrameElement;
   getBoundingClientRect(): DOMRect;
   showHeader: boolean;
+  side: PopupSide;
 }
+
+const POPUP_SIDES = ["bottom", "top", "left", "right"] as const;
+type PopupSide = (typeof POPUP_SIDES)[number];
 
 interface OpenDialogEntry {
   viewAnchor?: ViewAnchor;
@@ -89,10 +93,12 @@ export function openPluginDialog(pluginId: string, id: string, anchor: RevealAnc
 /** Only the sending frame supplies the origin. Never accept a plugin or window id from the payload. */
 export function showViewPopup(pluginId: string, source: HTMLIFrameElement, args: Record<string, unknown>) {
   const { id, x, y, width, height, showHeader } = args;
+  const side = POPUP_SIDES.find((s) => s === args.side);
   if (typeof id !== "string" || !declared.get(dialogKey(pluginId, id))?.popup) {
     throw new Error("expected a declared popup dialog");
   }
-  const bounds = source.getBoundingClientRect();
+  if (!side) throw new Error(`expected a side: ${POPUP_SIDES.join(", ")}`);
+  let bounds = source.getBoundingClientRect();
   if (
     typeof x !== "number" ||
     typeof y !== "number" ||
@@ -112,9 +118,12 @@ export function showViewPopup(pluginId: string, source: HTMLIFrameElement, args:
   setOpen(dialogKey(pluginId, id), true, null, {
     contextElement: source,
     showHeader,
+    side,
     getBoundingClientRect() {
       const rect = source.getBoundingClientRect();
-      return new DOMRect(rect.left + x, rect.top + y, width, height);
+      // A hidden view has no place; the popup stays where it was.
+      if (rect.width && rect.height) bounds = rect;
+      return new DOMRect(bounds.left + x, bounds.top + y, width, height);
     },
   });
 }
@@ -299,7 +308,7 @@ function OpenPluginDialog({
       <Popup
         open
         anchor={anchorElement}
-        placement="bottom-start"
+        placement={`${entry.viewAnchor?.side ?? "bottom"}-start`}
         offset={4}
         onClose={close}
         autoFocus

@@ -4042,11 +4042,11 @@ values (the body already uses the text colour, UI font and size):
 Every page of a web view, custom editor, web tab, overlay or dialog also gets
 `openidea.view`:
 
-| `openidea.view`                                   | What it does                                                                                                                                           |
-| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `geometry()`                                      | `{ view, window, devicePixelRatio }`: the frame's rectangle relative to the IDE window's content area and the window's screen rectangle, in CSS pixels |
-| `onGeometry(fn)`                                  | Called with `geometry()` when the frame moves or resizes (dock/tab switches, splits, window resize, scrolling layout), at most once a frame            |
-| `showPopup(id, rect, { showHeader = true } = {})` | Opens this plugin’s declared `popup = true` dialog below a rectangle inside the calling view (CSS pixels), flipping to fit the IDE window.             |
+| `openidea.view`                                  | What it does                                                                                                                                                                                                                                                                                           |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `geometry()`                                     | `{ view, window, devicePixelRatio }`: the frame's rectangle relative to the IDE window's content area and the window's screen rectangle, in CSS pixels                                                                                                                                                 |
+| `onGeometry(fn)`                                 | Called with `geometry()` when the frame moves or resizes (dock/tab switches, splits, window resize, scrolling layout), at most once a frame                                                                                                                                                            |
+| `showPopup(id, rect, { showHeader, side } = {})` | Opens this plugin’s declared `popup = true` dialog next to a rectangle inside the calling view (CSS pixels): `side` is `bottom` (default), `top`, `left` or `right`. It may cover other parts of the IDE, and flips to the other side to stay inside the window. `showHeader: false` hides the header. |
 
 ```js
 const button = document.querySelector("#add");
