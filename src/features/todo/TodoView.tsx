@@ -13,6 +13,7 @@ import clsx from "clsx";
 import { openEditorPaths, useEditorRegistry } from "@/editor/api";
 import { useFileTabSize } from "@/editor/core/fileTabSize";
 import { previewColors } from "@/editor/lineTokens";
+import { shortcutLabel } from "@/platform/keymap";
 import { executeAction } from "@/platform/actions";
 import { basename, relativeDir, useProject } from "@/platform/project";
 import { EDIT_SCOPES_ACTION, useCustomScopeList } from "@/platform/search";
@@ -109,7 +110,7 @@ export function todoContextMenuItems(
     id: "jumpToSource",
     label: "Jump to Source",
     icon: "edit-source",
-    shortcut: "F4",
+    shortcut: shortcutLabel("view.jumpToSource", "F4"),
     run: () => activate(item, true),
   };
   if (node.kind !== "item") return [jump];
