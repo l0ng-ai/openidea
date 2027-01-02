@@ -686,7 +686,6 @@ pub fn app_build_info(app: AppHandle) -> BuildInfo {
     }
 }
 
-use ide_core::updates::UpdateInfo;
 pub use ide_core::updates::{UpdateChannel, UpdateCheck, UpdateSource, UpdateStatus};
 
 pub(crate) fn update_endpoint_env() -> Option<String> {
@@ -813,7 +812,7 @@ fn configure_updater_client(
 }
 
 /// An updater that reads only `endpoint`, so each candidate's failure is its own.
-fn updater_for(app: &AppHandle, endpoint: &str) -> IdeResult<tauri_plugin_updater::Updater> {
+pub(crate) fn updater_for(app: &AppHandle, endpoint: &str) -> IdeResult<tauri_plugin_updater::Updater> {
     use tauri_plugin_updater::UpdaterExt;
     let endpoint = endpoint.parse().map_err(|e| IdeError::invalid(format!("update endpoint {endpoint}: {e}")))?;
     let proxy = ide_core::proxy_settings::proxy();
@@ -879,23 +878,8 @@ pub(crate) async fn find_update(
 #[tauri::command]
 #[specta::specta]
 pub async fn app_check_update(app: AppHandle, source: UpdateSource) -> IdeResult<UpdateCheck> {
-    crate::updates::check(&app, Some(source)).await
-}
-
-pub(crate) async fn check_update(app: &AppHandle, source: UpdateSource) -> IdeResult<UpdateCheck> {
-    if !updates_configured(app) {
-        return Ok(UpdateCheck { enabled: false, update: None });
-    }
-    let update = find_update(app, source).await?;
-    Ok(UpdateCheck {
-        enabled: true,
-        update: update.map(|u| UpdateInfo {
-            version: u.version.clone(),
-            current_version: u.current_version.clone(),
-            notes: u.body.clone(),
-            date: u.date.map(|d| d.to_string()),
-        }),
-    })
+    let checked = crate::updates::check(&app, Some(source)).await;
+    crate::updates::ready_info(&app).map_or(checked, |update| Ok(UpdateCheck { enabled: true, update: Some(update) }))
 }
 
 #[desktop_command(trust = always)]
@@ -925,12 +909,12 @@ pub fn app_update_status(app: AppHandle, window: WebviewWindow, state: State<'_,
 #[tauri::command]
 #[specta::specta]
 pub fn app_update_announcement(
+    app: AppHandle,
     window: WebviewWindow,
-    state: State<'_, AppState>,
     version: String,
     automatic: bool,
 ) -> IdeResult<bool> {
-    Ok(state.updates.claim_announcement(window.label(), &version, automatic))
+    Ok(crate::updates::announced(&app, window.label(), &version, automatic))
 }
 
 /// Progress of [`app_install_update`] and of a plugin's download, streamed to the UI's background task.

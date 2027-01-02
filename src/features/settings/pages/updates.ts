@@ -18,6 +18,13 @@ const IDE_UPDATES: SectionSpec = {
       background: true,
       label: "Check for updates automatically",
       hint: "At startup and every 4 hours while OpenIDEA runs. Each new version is announced once per session.",
+      children: [
+        {
+          kind: "toggle",
+          key: "general.autoDownloadUpdates",
+          label: "Download updates automatically",
+        },
+      ],
     },
     {
       kind: "select",

@@ -7,7 +7,7 @@
  * repeated click joins the running check or install instead of starting another.
  */
 import { Channel } from "@tauri-apps/api/core";
-import { t } from "@/platform/i18n";
+import { t, tx } from "@/platform/i18n";
 import {
   call,
   commands,
@@ -32,6 +32,7 @@ import {
 } from "@/platform/updateInstall";
 import { updateSource } from "@/platform/updateSource";
 import { notifications } from "@/workbench/contributions";
+import { useNotifications } from "@/workbench/notificationStore";
 import { upsertTask } from "@/workbench/tasks";
 import { UpdateBalloonBody } from "./UpdateBalloonBody";
 
@@ -266,16 +267,23 @@ export async function notifyUpdate(update: UpdateInfo, userInitiated = false): P
     const claimed = await call(commands.appUpdateAnnouncement(update.version, !userInitiated)).catch(
       () => userInitiated,
     );
-    if (!claimed) return;
+    // Once a window shows the downloaded release, it replaces what the others still offer.
+    const replaces = update.downloaded && useNotifications.getState().items.some((n) => n.key === UPDATE_KEY);
+    if (!claimed && !replaces) return;
   }
   notifications().notify({
     level: "info",
-    title: t("app.update.available", { version: update.version }),
+    title: update.downloaded
+      ? tx`OpenIDEA ${update.version} is ready to install`
+      : t("app.update.available", { version: update.version }),
     body: updateSummary(update.notes ?? null),
     sticky: true,
     key: UPDATE_KEY,
     actions: [
-      { label: t("app.update.install"), run: () => void installUpdate(update.version, updateSource(), update.notes) },
+      {
+        label: update.downloaded ? tx("Restart to Install") : t("app.update.install"),
+        run: () => void installUpdate(update.version, updateSource(), update.notes),
+      },
     ],
     userInitiated,
   });

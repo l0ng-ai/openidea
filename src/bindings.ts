@@ -14616,6 +14616,8 @@ export type GeneralSettings = {
 	/**  `stable` | `nightly`; defaults to the running build's channel. */
 	updateChannel?: string,
 	autoCheckUpdates?: boolean,
+	/**  Download a new version of the IDE before offering it. */
+	autoDownloadUpdates?: boolean,
 	/**
 	 *  System Settings › Updates › Plugins: announce the marketplace's newer versions of installed
 	 *  plugins. The daily marketplace read (revocations) happens either way.
@@ -26935,6 +26937,8 @@ export type UpdateInfo = {
 	currentVersion: string,
 	notes: string | null,
 	date: string | null,
+	/**  The package was downloaded ahead: installing needs no more waiting. */
+	downloaded?: boolean,
 };
 
 /**  Progress of [`app_install_update`] and of a plugin's download, streamed to the UI's background task. */

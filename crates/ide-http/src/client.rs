@@ -97,7 +97,7 @@ fn unverified_tls_config() -> IdeResult<rustls::ClientConfig> {
         .with_no_client_auth())
 }
 
-fn base_builder(redirect: reqwest::redirect::Policy) -> IdeResult<reqwest::ClientBuilder> {
+pub fn base_builder(redirect: reqwest::redirect::Policy) -> IdeResult<reqwest::ClientBuilder> {
     base_builder_with(tls_config()?, redirect)
 }
 

@@ -180,6 +180,7 @@ export interface GeneralExtras {
   /** System Settings › Updates › Update channel; defaults to the running build's channel. */
   updateChannel: UpdateChannelSetting;
   autoCheckUpdates: boolean;
+  autoDownloadUpdates: boolean;
   /** System Settings › Updates › Plugins: announce newer versions of installed plugins. */
   autoCheckPluginUpdates: boolean;
   /** Download them without asking; they are installed the next time OpenIDEA starts. */
@@ -328,6 +329,7 @@ export const DEFAULT_GENERAL_EXTRAS: GeneralExtras = {
   updateSource: "auto",
   updateChannel: BUILD_UPDATE_CHANNEL,
   autoCheckUpdates: true,
+  autoDownloadUpdates: false,
   autoCheckPluginUpdates: true,
   autoDownloadPluginUpdates: false,
   blockBackgroundRequests: false,
@@ -498,6 +500,7 @@ export function validateGeneralExtras(raw: unknown): GeneralExtras {
     updateSource: oneOf(g.updateSource, ["auto", "github", "cnb"] as const, d.updateSource),
     updateChannel: oneOf(g.updateChannel, ["stable", "nightly"] as const, d.updateChannel),
     autoCheckUpdates: bool(g.autoCheckUpdates, d.autoCheckUpdates),
+    autoDownloadUpdates: bool(g.autoDownloadUpdates, d.autoDownloadUpdates),
     autoCheckPluginUpdates: bool(g.autoCheckPluginUpdates, d.autoCheckPluginUpdates),
     autoDownloadPluginUpdates: bool(g.autoDownloadPluginUpdates, d.autoDownloadPluginUpdates),
     blockBackgroundRequests: bool(g.blockBackgroundRequests, d.blockBackgroundRequests),

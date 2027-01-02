@@ -102,6 +102,9 @@ pub struct UpdateInfo {
     pub current_version: String,
     pub notes: Option<String>,
     pub date: Option<String>,
+    /// The package was downloaded ahead: installing needs no more waiting.
+    #[serde(default)]
+    pub downloaded: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
