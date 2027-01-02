@@ -72,7 +72,13 @@ afterEach(() => {
 
 describe("plugin theme at start-up", () => {
   it("restores the last plugin theme and splash colours before the app loads", () => {
-    const style = computedColors({ "--bg-frame": "#21252b", "--fg-muted": "#828997", "--accent": "#5c8aff" });
+    const style = computedColors({
+      "--bg-frame": "#21252b",
+      "--fg-muted": "#828997",
+      "--fg-strong": "#c8ccd4",
+      "--bg-island": "#282c34",
+      "--accent": "#5c8aff",
+    });
     const stop = trackPluginTheme();
     usePlugins.setState({ loaded: true, activeTheme: ONE_DARK });
     syncWindowBackground();
@@ -87,7 +93,7 @@ describe("plugin theme at start-up", () => {
     expect(root.dataset.theme).toBe("dark");
     expect(document.getElementById(PLUGIN_THEME_STYLE_ID)?.textContent).toContain("--bg-frame: hsl(220, 13%, 15%);");
     expect(document.getElementById("openidea-boot-colors")?.textContent).toBe(
-      ":root { --boot-frame: #21252b; --boot-fg: #828997; --boot-accent: #5c8aff; }",
+      ":root { --boot-frame: #21252b; --boot-island: #282c34; --boot-fg: #828997; --boot-fg-strong: #c8ccd4; --boot-accent: #5c8aff; }",
     );
   });
 
