@@ -1,0 +1,314 @@
+//! Unreal Engine projects, built by the engine's own scripts through UnrealBuildTool.
+//!
+//! In an engine built from source, a project's editor target shares its build with the engine: a
+//! build may recompile engine modules, and a clean deletes the editor itself. Those builds first
+//! find out what they would change and stop there, until the user allows it
+//! ([`BuildPlan::allow_engine_changes`]).
+
+use super::{BuildKind, BuildPlan, BuildStep, BuildSystem, Format};
+use ide_core::{IdeError, IdeResult};
+use ide_workspace::unreal::{self, engine};
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use std::path::{Path, PathBuf};
+
+const PLATFORM: &str = "Win64";
+const CONFIGURATION: &str = "Development";
+const NO_ENGINE_CHANGES: &str = "-NoEngineChanges";
+/// UnrealBuildTool's line before the files that [`NO_ENGINE_CHANGES`] protects.
+const WOULD_MODIFY: &str = "would modify the following existing engine files";
+/// How many paths [`EngineChanges::files`] holds.
+const LISTED_FILES: usize = 8;
+
+/// What a build or clean would do to the engine the project builds against. Nothing was done yet.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineChanges {
+    /// The engine's files would be deleted, not only rebuilt.
+    pub deletes: bool,
+    /// Files and folders of the engine; `files` holds the first ones.
+    pub count: u32,
+    pub files: Vec<String>,
+    /// The Unreal Editor itself is one of them.
+    pub editor: bool,
+}
+
+impl EngineChanges {
+    pub(super) fn message(&self) -> String {
+        let verb = if self.deletes { "deleting" } else { "changing" };
+        format!("Stopped before {verb} files of the Unreal Engine ({})", self.count)
+    }
+}
+
+/// Reads from a step's output what it would change in the engine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct EngineGuard {
+    /// The engine's root, as [`comparable`].
+    engine: String,
+    deletes: bool,
+}
+
+pub(super) struct GuardedOutput<'a> {
+    guard: &'a EngineGuard,
+    listing: bool,
+    changes: EngineChanges,
+}
+
+fn comparable(path: &str) -> String {
+    path.replace('/', "\\").trim_end_matches('\\').to_lowercase()
+}
+
+impl EngineGuard {
+    fn new(engine: &Path, deletes: bool) -> Self {
+        EngineGuard { engine: comparable(&engine.to_string_lossy()) + "\\", deletes }
+    }
+
+    pub(super) fn read(&self) -> GuardedOutput<'_> {
+        let changes = EngineChanges { deletes: self.deletes, ..Default::default() };
+        GuardedOutput { guard: self, listing: false, changes }
+    }
+}
+
+impl GuardedOutput<'_> {
+    pub(super) fn feed(&mut self, line: &str) {
+        let line = line.trim();
+        let path = if self.guard.deletes {
+            line.strip_prefix("Deleting ").and_then(|rest| rest.strip_suffix("..."))
+        } else {
+            self.listing |= line.contains(WOULD_MODIFY);
+            self.listing.then_some(line)
+        };
+        let Some(path) = path else { return };
+        let key = comparable(path);
+        if !key.starts_with(&self.guard.engine) {
+            return;
+        }
+        self.changes.count += 1;
+        self.changes.editor |= key.ends_with("\\unrealeditor.exe");
+        if self.changes.files.len() < LISTED_FILES {
+            self.changes.files.push(path.to_owned());
+        }
+    }
+
+    pub(super) fn finish(self) -> Option<EngineChanges> {
+        (self.changes.count > 0).then_some(self.changes)
+    }
+}
+
+/// `[12/345] Compile [x64] Probe.cpp`.
+pub(super) fn progress_of(line: &str) -> Option<(String, Option<f32>)> {
+    let (count, action) = line.trim().strip_prefix('[')?.split_once(']')?;
+    let (done, total) = count.split_once('/')?;
+    let (done, total): (u32, u32) = (done.parse().ok()?, total.parse().ok()?);
+    Some((action.trim().to_owned(), Some((done as f32 / total.max(1) as f32).min(1.0))))
+}
+
+struct Scripts {
+    dir: PathBuf,
+    project: PathBuf,
+    target: String,
+    engine: PathBuf,
+    /// The engine was built from source, so the project's build can reach it.
+    shared: bool,
+}
+
+/// How to build the project in `dir`; `None` when it has no C++ code.
+fn scripts(dir: &Path) -> IdeResult<Option<Scripts>> {
+    let project = unreal::project_file(dir).ok_or_else(|| IdeError::not_found("no Unreal Engine project found"))?;
+    if unreal::targets(dir).is_empty() {
+        return Ok(None);
+    }
+    let name = project.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let target = unreal::editor_target(dir)
+        .ok_or_else(|| IdeError::invalid(format!("{name} has no editor target in its Source folder")))?;
+    let engine = unreal::detect(dir)
+        .and_then(|info| info.engine)
+        .ok_or_else(|| IdeError::unavailable(format!("The Unreal Engine that {name} uses was not found")))?;
+    let engine = PathBuf::from(engine.root);
+    let shared = !engine::is_installed_build(&engine);
+    Ok(Some(Scripts { dir: dir.to_path_buf(), project, target, engine, shared }))
+}
+
+impl Scripts {
+    fn step(&self, script: &str, options: &[&str]) -> BuildStep {
+        let program = self.engine.join("Engine").join("Build").join("BatchFiles").join(script);
+        let project = format!("-Project={}", self.project.display());
+        let mut args = vec![self.target.as_str(), PLATFORM, CONFIGURATION, &project, "-WaitMutex"];
+        args.extend(options);
+        BuildStep::new(program.to_string_lossy(), &args, &self.dir, Format::Unreal)
+    }
+
+    fn build(&self, script: &str) -> BuildStep {
+        if !self.shared {
+            return self.step(script, &[]);
+        }
+        let mut step = self.step(script, &[NO_ENGINE_CHANGES]);
+        step.engine_guard = Some(EngineGuard::new(&self.engine, false));
+        step
+    }
+
+    /// Lists what a clean deletes, without deleting it.
+    fn clean_check(&self) -> Option<BuildStep> {
+        self.shared.then(|| {
+            let mut step = self.step("Clean.bat", &["-DryRun"]);
+            step.engine_guard = Some(EngineGuard::new(&self.engine, true));
+            step
+        })
+    }
+}
+
+pub(super) fn steps(dir: &Path, kind: BuildKind) -> IdeResult<Vec<BuildStep>> {
+    if kind == BuildKind::Artifacts {
+        return Err(IdeError::invalid("Unreal Engine projects are packaged in the Unreal Editor"));
+    }
+    let Some(scripts) = scripts(dir)? else { return Ok(Vec::new()) };
+    Ok(match kind {
+        BuildKind::Rebuild => scripts.clean_check().into_iter().chain([scripts.build("Rebuild.bat")]).collect(),
+        _ => vec![scripts.build("Build.bat")],
+    })
+}
+
+/// Deletes the build output of the project in `dir`.
+pub fn unreal_clean_plan(dir: &Path) -> IdeResult<BuildPlan> {
+    let steps = match scripts(dir)? {
+        Some(scripts) => scripts.clean_check().into_iter().chain([scripts.step("Clean.bat", &[])]).collect(),
+        None => Vec::new(),
+    };
+    let name = dir.file_name().map_or_else(|| "project".to_owned(), |n| n.to_string_lossy().into_owned());
+    Ok(BuildPlan { system: BuildSystem::Unreal, title: format!("{name}: clean"), steps })
+}
+
+impl BuildPlan {
+    /// Builds and cleans also what belongs to the engine, without stopping first.
+    pub fn allow_engine_changes(&mut self) {
+        self.steps.retain(|step| !step.engine_guard.as_ref().is_some_and(|guard| guard.deletes));
+        for step in &mut self.steps {
+            if step.engine_guard.take().is_some() {
+                step.args.retain(|arg| arg != NO_ENGINE_CHANGES);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::BuildModel;
+    use ide_core::CancellationToken;
+
+    fn write(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    /// A project inside its engine's folder, with the solutions UnrealBuildTool generates.
+    fn project(temp: &Path, installed: bool) -> PathBuf {
+        let engine = temp.join("UE");
+        std::fs::create_dir_all(engine.join("Engine/Binaries")).unwrap();
+        write(&engine.join("Engine/Build/Build.version"), r#"{"MajorVersion":5,"MinorVersion":9}"#);
+        if installed {
+            write(&engine.join("Engine/Build/InstalledBuild.txt"), "");
+        }
+        let root = engine.join("Probe");
+        write(&root.join("Probe.uproject"), "{}");
+        write(&root.join("Probe.sln"), "");
+        write(&root.join("Automation_Probe.sln"), "");
+        write(&root.join("Source/Probe.Target.cs"), "Type = TargetType.Game;");
+        write(&root.join("Source/ProbeEditor.Target.cs"), "Type = TargetType.Editor;");
+        root
+    }
+
+    fn plan(root: &Path, kind: BuildKind) -> IdeResult<BuildPlan> {
+        super::super::plan(root, &BuildModel::default(), kind, None, None, None, &CancellationToken::new())
+    }
+
+    fn scripts_of(plan: &BuildPlan) -> Vec<(String, Vec<String>)> {
+        let name = |step: &BuildStep| Path::new(&step.program).file_name().unwrap().to_string_lossy().into_owned();
+        plan.steps.iter().map(|step| (name(step), step.args[4..].to_vec())).collect()
+    }
+
+    fn script(name: &str, options: &[&str]) -> (String, Vec<String>) {
+        (name.to_owned(), options.iter().map(|o| (*o).to_owned()).collect())
+    }
+
+    #[test]
+    fn an_unreal_project_builds_its_editor_target_and_never_its_solutions() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = project(temp.path(), true);
+        let build = plan(&root, BuildKind::Build).unwrap();
+        assert_eq!(build.system, BuildSystem::Unreal);
+        assert_eq!(scripts_of(&build), [script("Build.bat", &["-WaitMutex"])]);
+        let project = format!("-Project={}", root.join("Probe.uproject").display());
+        assert_eq!(build.steps[0].args[..4], ["ProbeEditor", "Win64", "Development", project.as_str()]);
+        assert_eq!(build.steps[0].engine_guard, None);
+        assert_eq!(scripts_of(&plan(&root, BuildKind::Rebuild).unwrap()), [script("Rebuild.bat", &["-WaitMutex"])]);
+        assert_eq!(scripts_of(&unreal_clean_plan(&root).unwrap()), [script("Clean.bat", &["-WaitMutex"])]);
+        assert!(plan(&root, BuildKind::Artifacts).is_err());
+    }
+
+    #[test]
+    fn a_project_without_an_engine_is_an_error_and_one_without_code_has_nothing_to_do() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = project(temp.path(), true);
+        write(&root.join("Probe.uproject"), r#"{"EngineAssociation":"no-such-engine"}"#);
+        assert!(plan(&root, BuildKind::Build).unwrap_err().message.contains("was not found"));
+        std::fs::remove_dir_all(root.join("Source")).unwrap();
+        let blueprints = plan(&root, BuildKind::Build).unwrap();
+        assert_eq!((blueprints.system, blueprints.steps.len()), (BuildSystem::Unreal, 0));
+    }
+
+    #[test]
+    fn a_source_build_is_checked_first_until_its_changes_are_allowed() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = project(temp.path(), false);
+        let check = script("Clean.bat", &["-WaitMutex", "-DryRun"]);
+        let mut build = plan(&root, BuildKind::Build).unwrap();
+        assert_eq!(scripts_of(&build), [script("Build.bat", &["-WaitMutex", "-NoEngineChanges"])]);
+        let mut rebuild = plan(&root, BuildKind::Rebuild).unwrap();
+        let guarded = script("Rebuild.bat", &["-WaitMutex", "-NoEngineChanges"]);
+        assert_eq!(scripts_of(&rebuild), [check.clone(), guarded]);
+        let mut clean = unreal_clean_plan(&root).unwrap();
+        assert_eq!(scripts_of(&clean), [check, script("Clean.bat", &["-WaitMutex"])]);
+        for (plan, allowed) in [(&mut build, "Build.bat"), (&mut rebuild, "Rebuild.bat"), (&mut clean, "Clean.bat")] {
+            plan.allow_engine_changes();
+            assert_eq!(scripts_of(plan), [script(allowed, &["-WaitMutex"])]);
+            assert!(plan.steps.iter().all(|s| s.engine_guard.is_none()));
+        }
+    }
+
+    #[test]
+    fn engine_files_are_read_from_a_dry_run_and_a_refused_build() {
+        let read = |deletes: bool, output: &str| {
+            let guard = EngineGuard::new(Path::new("D:/UE"), deletes);
+            let mut read = guard.read();
+            output.lines().for_each(|line| read.feed(line));
+            read.finish()
+        };
+        let clean = read(
+            true,
+            "Cleaning ProbeEditor binaries...\n    \
+             Deleting D:\\UE\\Engine\\Binaries\\Win64\\UnrealEditor.exe...\n    \
+             Deleting D:\\UE\\Engine\\Intermediate\\Build\\...\n    \
+             Deleting C:\\Probe\\Binaries\\Win64\\UnrealEditor-Probe.dll...\n",
+        )
+        .unwrap();
+        assert_eq!((clean.deletes, clean.count, clean.editor), (true, 2, true));
+        assert_eq!(clean.files[1], "D:\\UE\\Engine\\Intermediate\\Build\\");
+        assert_eq!(read(true, "    Deleting C:\\Probe\\Binaries\\Win64\\UnrealEditor-Probe.dll...\n"), None);
+
+        let build = read(
+            false,
+            "D:\\UE\\Engine\\Source\\A.cpp\nBuilding would modify the following existing engine files:\r\n\
+             D:\\UE\\Engine\\Binaries\\Win64\\UnrealEditor.modules\r\n\nPlease build from an IDE instead.\n",
+        )
+        .unwrap();
+        assert_eq!((build.deletes, build.count, build.editor), (false, 1, false));
+    }
+
+    #[test]
+    fn actions_are_progress() {
+        let (message, fraction) = progress_of("[3/12] Compile [x64] Probe.cpp").unwrap();
+        assert_eq!((message.as_str(), fraction), ("Compile [x64] Probe.cpp", Some(0.25)));
+        assert_eq!(progress_of("[Adaptive Build] Excluded from unity"), None);
+    }
+}

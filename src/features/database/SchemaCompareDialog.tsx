@@ -7,12 +7,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
 import { tx, txPart } from "@/platform/i18n";
+import type { DbColumnInfo, DbDriver } from "@/platform/ipc";
 import { Button, Checkbox, Dialog, EmptyState, Icon, Select, Spinner, T, Tree, type SelectOption } from "@/ui";
 import { notifications } from "@/workbench/contributions";
 import { CodePreview } from "./CodePreview";
 import { tableIcon } from "./nodes";
 import { hasComparableSchemas } from "./objects";
 import {
+  columnText,
   diffSchemas,
   differenceKeys,
   migrationSql,
@@ -116,16 +118,12 @@ function StateIcon({ state }: { state: DiffState }) {
   );
 }
 
-function itemDetail(row: Extract<Row, { kind: "item" }>): string {
+function itemDetail(row: Extract<Row, { kind: "item" }>, driver: DbDriver): string {
   const d = row.diff;
   if (row.what === "column") {
-    const c = (x: unknown) => x as { dataType: string; nullable: boolean; default: string | null } | undefined;
-    const s = c(d.source);
-    const t = c(d.target);
-    const text = (x: ReturnType<typeof c>) =>
-      x ? `${x.dataType}${x.nullable ? "" : " not null"}${x.default ? ` default ${x.default}` : ""}` : "";
-    if (d.state === "changed") return `${text(t)} → ${text(s)}`;
-    return text(s ?? t);
+    const text = (x: unknown) => columnText(driver, x as DbColumnInfo);
+    if (d.state === "changed") return `${text(d.target)} → ${text(d.source)}`;
+    return text(d.source ?? d.target);
   }
   if (row.what === "index") {
     const i = (d.source ?? d.target) as { unique: boolean; columns: string[] };
@@ -170,6 +168,7 @@ export function SchemaCompareDialog({
   const ready = !!(source.id && source.schema && target.id && target.schema);
   const same = source.id === target.id && source.schema === target.schema;
   const targetDriver = sourceById(target.id)?.driver ?? "sqlite";
+  const sourceDriver = sourceById(source.id)?.driver;
 
   const compare = async () => {
     abort.current?.abort();
@@ -208,8 +207,8 @@ export function SchemaCompareDialog({
     [diffs, onlyDifferences],
   );
   const sql = useMemo(
-    () => (diffs ? migrationSql(targetDriver, target.schema, diffs, picked) : ""),
-    [diffs, picked, targetDriver, target.schema],
+    () => (diffs ? migrationSql(targetDriver, target.schema, diffs, picked, sourceDriver) : ""),
+    [diffs, picked, targetDriver, target.schema, sourceDriver],
   );
   const differences = (diffs ?? []).filter((d) => d.state !== "same").length;
 
@@ -346,7 +345,7 @@ export function SchemaCompareDialog({
                       <span className={styles.name}>
                         {r.kind === "table" ? r.diff.name : r.kind === "group" ? tx(r.label) : r.diff.name}
                       </span>
-                      {r.kind === "item" && <span className={styles.detail}>{itemDetail(r)}</span>}
+                      {r.kind === "item" && <span className={styles.detail}>{itemDetail(r, targetDriver)}</span>}
                     </span>
                   );
                 }}

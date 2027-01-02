@@ -454,7 +454,7 @@ pub struct DebugManager {
     exception_choices: Mutex<BTreeMap<String, bool>>,
     /// `adapter:filter` → the condition that filter is limited to.
     exception_conditions: Mutex<BTreeMap<String, String>>,
-    exception_classes: Mutex<Vec<ExceptionClassBreakpoint>>,
+    exception_classes: Mutex<exception_classes::ExceptionClasses>,
     /// In-flight stops, by session: a second Stop sets `stop_force`, the waiting one kills.
     stopping: Mutex<HashMap<DebugSessionId, Arc<Session>>>,
     jvm_finder: Mutex<jvm_memory::JvmFinder>,

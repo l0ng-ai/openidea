@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
 import { provideEditorService } from "@/workbench/contributions";
 import { useProject } from "@/platform/project";
+import { applyKeymapSettings, installKeyboardDispatcher, useKeymap } from "@/platform/keymap";
+import { registerCompareActions } from "../compare";
 import { CombinedDiffView, type CombinedDiffHandle, type CombinedDiffItem } from "../CombinedDiff";
 import { focusedDiffNavigator } from "../diffNavigator";
 import type { DiffData } from "../diffInput";
@@ -104,6 +106,105 @@ describe("CombinedDiffView difference navigation, overview marks, and reveal (#1
 
     act(() => focusedDiffNavigator()!.prev());
     await waitFor(() => expect(caretLineOf("a.ts")).toBe(22));
+  });
+
+  it.each([
+    ["split", "left"],
+    ["split", "right"],
+    ["unified", "right"],
+  ] as const)("steps back from inside the first change to the previous file (%s, %s pane)", async (mode, side) => {
+    const original = useKeymap.getState();
+    applyKeymapSettings("intellij-macos", {});
+    const unregister = registerCompareActions();
+    const uninstall = installKeyboardDispatcher(window);
+    try {
+      saveDiffOptions({ ...loadDiffOptions(), mode });
+      render(<CombinedDiffView items={entries} tabKey="changes:previous" />);
+      await waitFor(() => expect(caretLineOf("a.ts")).toBe(8));
+      const block = screen.getByRole("region", { name: "b.ts" });
+      const view =
+        side === "left"
+          ? EditorView.findFromDOM(block.querySelector<HTMLElement>(".cm-editor")!)!
+          : rightViewOf("b.ts");
+      const previous = () => fireEvent.keyDown(view.contentDOM, { key: "F7", code: "F7", shiftKey: true });
+      act(() => {
+        view.dispatch({ selection: { anchor: view.state.doc.line(16).from } });
+        view.focus();
+      });
+      previous();
+      expect(view.state.selection.main.head).toBe(view.state.doc.line(15).from);
+
+      act(() => view.dispatch({ selection: { anchor: view.state.doc.line(15).to } }));
+      previous();
+      expect(caretLineOf("a.ts")).toBe(22);
+      expect(rightViewOf("a.ts").hasFocus).toBe(true);
+    } finally {
+      uninstall();
+      unregister();
+      useKeymap.setState(original);
+    }
+  });
+
+  const cLines = (skip: number[] = [], edited: number[] = []) =>
+    Array.from({ length: 12 }, (_, i) => i + 1)
+      .filter((n) => !skip.includes(n))
+      .map((n) => (edited.includes(n) ? `edited line ${n}` : `line ${n} of c`))
+      .join("\n");
+
+  // `first` is where Next Difference comes back to in c.ts after Previous Difference left the file.
+  it.each([
+    {
+      at: "inside a change on the first lines",
+      after: cLines([], [1, 2, 3]),
+      caret: [2, 6],
+      to: ["a.ts", 22],
+      first: 1,
+    },
+    { at: "at the end of a change", after: cLines([], [5, 6]), caret: [6, 13], to: ["a.ts", 22], first: 5 },
+    { at: "on the first unchanged line", after: cLines([], [5, 6]), caret: [7, 0], to: ["c.ts", 5] },
+    { at: "inside the second of two close changes", after: cLines([], [5, 7]), caret: [7, 6], to: ["c.ts", 5] },
+    {
+      at: "at the end of a file without a final newline",
+      after: cLines([], [11, 12]),
+      caret: [12, 14],
+      to: ["a.ts", 22],
+      first: 11,
+    },
+    {
+      at: "on the blank last line of a change",
+      after: cLines([], [5, 6]).replace("edited line 6", ""),
+      caret: [6, 0],
+      to: ["a.ts", 22],
+      first: 5,
+    },
+    {
+      at: "at the start of the line after a deletion",
+      after: cLines([5, 6]),
+      caret: [5, 0],
+      to: ["a.ts", 22],
+      first: 5,
+    },
+    { at: "inside the line after a deletion", after: cLines([5, 6]), caret: [5, 6], to: ["a.ts", 22] },
+    { at: "on the second line after a deletion", after: cLines([5, 6]), caret: [6, 0], to: ["c.ts", 5] },
+  ] as const)("runs Previous Difference from a caret $at", async ({ after, caret, to, ...rest }) => {
+    const c: CombinedDiffItem = { key: "k:c", data: textDiff("/p/src/c.ts", cLines(), after) };
+    render(<CombinedDiffView items={[entries[0]!, c]} tabKey="changes:previous-from" />);
+    await waitFor(() => expect(caretLineOf("a.ts")).toBe(8));
+    await waitFor(() => expect(screen.getByRole("region", { name: "c.ts" }).querySelector(".cm-editor")).toBeTruthy());
+    const view = rightViewOf("c.ts");
+    act(() => {
+      view.focus();
+      view.dispatch({ selection: { anchor: view.state.doc.line(caret[0]).from + caret[1] } });
+    });
+
+    act(() => focusedDiffNavigator()!.prev());
+    expect(rightViewOf(to[0]).hasFocus).toBe(true);
+    expect(caretLineOf(to[0])).toBe(to[1]);
+    if ("first" in rest) {
+      act(() => focusedDiffNavigator()!.next());
+      expect(view.hasFocus).toBe(true);
+      expect(caretLineOf("c.ts")).toBe(rest.first);
+    }
   });
 
   it("renders viewport overview marks for modified, added, and deleted files and jumps on click", async () => {

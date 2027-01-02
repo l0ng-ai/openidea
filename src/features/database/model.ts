@@ -1,5 +1,6 @@
 /** Pure helpers of the database tools: clipboard formats, edits, labels. */
 import type {
+  CsvFormat_Serialize as CsvFormat,
   DbCellValue,
   DbColor,
   DbDriver,
@@ -21,16 +22,19 @@ const NUMBER = /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i;
 
 /** Numbers are right-aligned (IDEA): by type, else when every sampled value is one. */
 export function isNumericColumn(type: string, sample: readonly Cell[]): boolean {
-  // ENUM contains "num", but even digit-only labels are strings.
-  if (/^enum(?:8|16)?\b/i.test(type)) return false;
-  if (type && !/^(null|unknown)?$/i.test(type)) return NUMERIC_TYPE.test(type) && !/point|interval/i.test(type);
+  // ENUM contains "num", and wrappers such as Nullable(Enum8(…)) keep it, but even digit-only labels are strings.
+  if (/\benum(?:8|16)?\b/i.test(type)) return false;
+  if (type && !/^(null|unknown)?$/i.test(type)) return NUMERIC_TYPE.test(type) && !/point|interval|\[\]$/i.test(type);
   const values = sample.filter((v): v is string => v !== null);
   return values.length > 0 && values.every((v) => NUMBER.test(v));
 }
 
 const quoted = (text: string) => `"${text.replace(/"/g, '""')}"`;
+/** Whether a reader finds the separator before the text ends, as in `a|` followed by `||`. */
+const runsInto = (text: string, separator: string) => (text + separator).indexOf(separator) < text.length;
 /** Unquoted, a reader ends the field at the separator, the record at a CR or LF, and drops a leading U+FEFF. */
-const needsQuotes = (text: string, separator: string) => text.includes(separator) || /^\uFEFF|["\r\n]/.test(text);
+const needsQuotes = (text: string, separator: string, quote = '"') =>
+  runsInto(text, separator) || text.includes(quote) || /^\uFEFF|[\r\n]/.test(text);
 
 /** Tab-separated values (Excel / IDEA "Copy"): NULL is empty, tabs / newlines become spaces. */
 export function toTsv(header: readonly string[] | null, rows: ReadonlyArray<readonly Cell[]>): string {
@@ -66,21 +70,51 @@ export function toCsv(header: readonly string[] | null, rows: ReadonlyArray<read
   return lines.join("\r\n");
 }
 
+/** How delimited text is written, but for what stands between two values. */
+export type SeparatedStyle = Omit<CsvFormat, "id" | "name" | "valueSeparator" | "columnHeader" | "rowHeader">;
+
+/** IDEA's Pipe- and Semicolon-separated, and where a new format of the user's own starts. */
+export const SEPARATED_STYLE: SeparatedStyle = {
+  rowSeparator: "\n",
+  nullText: "",
+  rowPrefix: "",
+  rowSuffix: "",
+  quote: '"',
+  quoteEscape: "doubled",
+  quoting: "whenNeeded",
+};
+
 /**
- * IDEA's Pipe- and Semicolon-separated: a field that holds the separator, a line feed or a quote is quoted,
- * and so is an empty text, unlike NULL. A line feed ends every record, the last one too. Unlike IDEA, it also
- * quotes a carriage return and a leading U+FEFF, which would not read back as written.
+ * Delimited text in the given style. The row separator ends every record, the last one too. When needed, the
+ * values that would not read back as written are quoted: those that hold a separator, a quote or a line break,
+ * that start with U+FEFF or that equal the text of NULL (an empty text, when NULL is written as nothing), and
+ * an empty text alone in its row, as readers drop a blank line.
  */
 export function toSeparated(
   separator: string,
   header: readonly string[] | null,
   rows: ReadonlyArray<readonly Cell[]>,
+  style: SeparatedStyle = SEPARATED_STYLE,
 ): string {
-  const field = (v: Cell) => {
-    if (v === null) return "";
-    return !v || needsQuotes(v, separator) ? quoted(v) : v;
+  const { quote, quoting } = style;
+  // Where a backslash escapes, readers take one before any character as an escape, so it is escaped too.
+  const backslash = style.quoteEscape === "backslash";
+  const escaped = (v: string) =>
+    backslash ? v.replaceAll("\\", "\\\\").replaceAll(quote, `\\${quote}`) : v.replaceAll(quote, quote + quote);
+  const needed = (v: string, alone: boolean) =>
+    v === style.nullText ||
+    (alone && !v) ||
+    needsQuotes(v, separator, quote) ||
+    runsInto(v, style.rowSeparator) ||
+    (backslash && v.includes("\\"));
+  const field = (v: Cell, _: number, row: readonly Cell[]) => {
+    if (v === null) return style.nullText;
+    const quoted = quoting === "always" || (quoting === "whenNeeded" && needed(v, row.length === 1));
+    return quoted ? quote + escaped(v) + quote : v;
   };
-  return [...(header ? [header] : []), ...rows].map((r) => `${r.map(field).join(separator)}\n`).join("");
+  return [...(header ? [header] : []), ...rows]
+    .map((r) => style.rowPrefix + r.map(field).join(separator) + style.rowSuffix + style.rowSeparator)
+    .join("");
 }
 
 /** Rows of RFC 4180 text with separator `sep` (quoted fields, `""`, CR LF); a trailing newline adds no row. */
@@ -180,7 +214,11 @@ export function importEdits(
   header: boolean,
   emptyAsNull: boolean,
 ): { edits: DbRowEdit[]; mapped: string[] } {
-  const target = (h: string) => columns.find((c) => c.toLowerCase() === h.trim().toLowerCase()) ?? null;
+  // The exact name first: a table can have both `name` and `Name`.
+  const target = (h: string) => {
+    const name = h.trim();
+    return columns.find((c) => c === name) ?? columns.find((c) => c.toLowerCase() === name.toLowerCase()) ?? null;
+  };
   const map: Array<string | null> = header
     ? (rows[0] ?? []).map(target)
     : columns.slice(

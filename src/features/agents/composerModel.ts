@@ -862,8 +862,7 @@ export const hasMention = (text: string, mention: string) =>
   new RegExp(`(?:^|\\s)${escapeRe(mention)}(?=\\s|$)`).test(text);
 
 /** Whether `text` still holds the `@rel` mention, with or without a line range. */
-export const isMentioned = (text: string, rel: string) =>
-  new RegExp(`@${escapeRe(rel)}(?![\\w./-])|@${escapeRe(rel)}:`).test(text);
+export const isMentioned = (text: string, rel: string) => new RegExp(`@${escapeRe(rel)}(?!\\.*[\\w/-])`).test(text);
 
 /** A selection chip needs both a registered file and a line mention still in the draft. */
 export function hasLineReference(draft: ComposerDraft, file: FileRef): boolean {

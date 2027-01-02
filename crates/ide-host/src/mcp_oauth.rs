@@ -241,7 +241,7 @@ impl McpSignIns {
         let http = ide_http::client::shared_without_redirects().ok()?;
         let form =
             [("grant_type", "refresh_token"), ("refresh_token", refresh.as_str()), ("resource", &saved.resource)];
-        match oauth::request_tokens(&http, &saved.token_endpoint, &saved.client, &form).await {
+        match oauth::request_tokens(&http, &saved.token_endpoint, &saved.client, &form, Default::default()).await {
             // The user signed out or in again meanwhile.
             _ if self.saved(key).as_ref() != Some(&saved) => self.token(key, url),
             Ok(tokens) => {
@@ -352,7 +352,7 @@ impl McpSignIns {
         ];
         let http = ide_http::client::shared_without_redirects()?;
         let endpoint = pending.server.token_endpoint.as_str();
-        let tokens = oauth::request_tokens(&http, endpoint, &pending.client, &form)
+        let tokens = oauth::request_tokens(&http, endpoint, &pending.client, &form, Default::default())
             .await
             .map_err(|e| refused(format!("Sign-in failed: {}", e.message)))?;
         self.keep(key, pending, tokens)

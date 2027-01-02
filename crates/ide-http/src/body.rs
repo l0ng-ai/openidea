@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-/// A text `< file` larger than this is shortened in the UI and in history.
+/// A text `< file` or `<@ file` larger than this is shortened in the UI and in history.
 pub(crate) const TEXT_FILE_PREVIEW_OVER: usize = 1024 * 1024;
 /// How much of such a file the preview keeps, cut on a character boundary.
 pub(crate) const TEXT_FILE_PREVIEW_BYTES: usize = 64 * 1024;
@@ -19,7 +19,8 @@ pub(crate) enum BodyChunk {
     /// UTF-8 file larger than [`TEXT_FILE_PREVIEW_OVER`]. Full text is sent; the UI and history
     /// see [`RequestBody::preview`].
     LargeText {
-        path: String,
+        /// The `< path` or `<@ path` line that included it.
+        line: String,
         text: String,
     },
 }
@@ -45,10 +46,19 @@ impl RequestBody {
     pub(crate) fn push_file(&mut self, path: &str, bytes: Vec<u8>) {
         match std::str::from_utf8(&bytes) {
             Ok(text) if !text.contains('\0') && bytes.len() > TEXT_FILE_PREVIEW_OVER => {
-                self.chunks.push(BodyChunk::LargeText { path: path.to_owned(), text: text.to_owned() });
+                self.chunks.push(BodyChunk::LargeText { line: format!("< {path}"), text: text.to_owned() });
             }
             Ok(text) if !text.contains('\0') => self.push_text(text),
             _ => self.chunks.push(BodyChunk::Binary { path: path.to_owned(), bytes: bytes.into() }),
+        }
+    }
+
+    /// Adds the content of the file included as `<@ path`, with its variables substituted.
+    pub(crate) fn push_template(&mut self, path: &str, text: String) {
+        if text.len() > TEXT_FILE_PREVIEW_OVER {
+            self.chunks.push(BodyChunk::LargeText { line: format!("<@ {path}"), text });
+        } else {
+            self.push_text(&text);
         }
     }
 
@@ -85,7 +95,7 @@ impl RequestBody {
     }
 
     /// What the UI and history store: binary files as `< path`, and a text file over 1 MiB as
-    /// `< path` plus its first 64 KiB and a shortened note.
+    /// its `< path` or `<@ path` line plus its first 64 KiB and a shortened note.
     pub(crate) fn preview(&self) -> String {
         let mut out = String::new();
         for chunk in &self.chunks {
@@ -95,9 +105,8 @@ impl RequestBody {
                     out.push_str("< ");
                     out.push_str(path);
                 }
-                BodyChunk::LargeText { path, text } => {
-                    out.push_str("< ");
-                    out.push_str(path);
+                BodyChunk::LargeText { line, text } => {
+                    out.push_str(line);
                     out.push('\n');
                     out.push_str(char_prefix(text, TEXT_FILE_PREVIEW_BYTES));
                     if !out.ends_with('\n') {
@@ -155,6 +164,16 @@ mod tests {
         let kept = preview.trim_start_matches("< ./big.txt\n").trim_end_matches(SHORTENED).trim_end_matches('\n');
         assert_eq!(kept.len(), TEXT_FILE_PREVIEW_BYTES - 1);
         assert!(kept.chars().all(|c| c == 'a'));
+    }
+
+    #[test]
+    fn a_large_template_file_preview_names_its_own_line() {
+        let text = "x".repeat(TEXT_FILE_PREVIEW_OVER + 1);
+        let mut body = RequestBody::default();
+        body.push_template("./big.json", text.clone());
+        assert!(body.preview().starts_with("<@ ./big.json\nxxx"));
+        assert!(body.preview().ends_with(SHORTENED));
+        assert_eq!(body.to_bytes(), text.as_bytes());
     }
 
     #[test]

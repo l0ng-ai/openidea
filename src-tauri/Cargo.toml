@@ -82,6 +82,7 @@ tempfile.workspace = true
 brotli-decompressor = "6"
 
 [dev-dependencies]
+ide-ssh = { workspace = true, features = ["testing"] }
 # The updater's version order (tauri-plugin-updater compares with semver).
 semver = "1"
 ide-pair = { workspace = true, features = ["testing"] }

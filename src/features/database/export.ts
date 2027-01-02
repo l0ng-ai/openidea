@@ -5,7 +5,7 @@
  * distinguishes them.
  */
 import { tx } from "@/platform/i18n";
-import type { DbCompletion, DbDriver } from "@/platform/ipc";
+import type { CsvFormat_Serialize as CsvFormat, DbColumnGeneration, DbCompletion, DbDriver } from "@/platform/ipc";
 import { jsonNumber } from "@/platform/losslessJson";
 import { notifications } from "@/workbench/contributions";
 import { cellFormat, isBooleanType } from "./cellEditors";
@@ -16,6 +16,7 @@ import { columnKey } from "./sql/dialect";
 import { lex } from "./sql/lexer";
 import { findTable } from "./sql/resolve";
 import { literalKind, sqlLiteral } from "./sqlLiteral";
+import { COLUMN_SKIPS, csvFormats, skippedColumns } from "./store";
 
 /** The Export Data dialog's options. */
 export interface ExportOptions {
@@ -35,22 +36,26 @@ export interface FormatEntry {
   extension: string;
   /** Written as SQL (highlighted as SQL in the Export Data preview). */
   sql?: true;
-  /** What stands between two fields of delimited text; CSV and TSV have writers of their own. */
+  /** Writes values into the table, without the columns that `COLUMN_SKIPS` leaves out. */
+  writes?: true;
+  /** What stands between two fields of delimited text. */
   separator?: string;
+  /** The definition of a format of the user's own. */
+  own?: CsvFormat;
   /** The Export Data options that apply, as the format starts with them. */
   options?: Partial<ExportOptions>;
 }
 
 const FORMATS = [
-  { id: "csv", label: "CSV", extension: "csv", options: DEFAULT_EXPORT_OPTIONS },
-  { id: "tsv", label: "TSV", extension: "tsv", options: DEFAULT_EXPORT_OPTIONS },
+  { id: "csv", label: "CSV", extension: "csv", separator: ",", options: DEFAULT_EXPORT_OPTIONS },
+  { id: "tsv", label: "TSV", extension: "tsv", separator: "\t", options: DEFAULT_EXPORT_OPTIONS },
   { id: "pipe", label: "Pipe-separated", extension: "txt", separator: "|", options: WITHOUT_HEADER },
   { id: "semicolon", label: "Semicolon-separated", extension: "txt", separator: ";", options: WITHOUT_HEADER },
   { id: "html", label: "HTML", extension: "html", options: DEFAULT_EXPORT_OPTIONS },
   { id: "json", label: "JSON", extension: "json" },
-  { id: "sql", label: "SQL Inserts", extension: "sql", sql: true },
-  { id: "sqlMultirow", label: "SQL-Insert-Multirow", extension: "sql", sql: true },
-  { id: "sqlUpdates", label: "SQL Updates", extension: "sql", sql: true },
+  { id: "sql", label: "SQL Inserts", extension: "sql", sql: true, writes: true },
+  { id: "sqlMultirow", label: "SQL-Insert-Multirow", extension: "sql", sql: true, writes: true },
+  { id: "sqlUpdates", label: "SQL Updates", extension: "sql", sql: true, writes: true },
   { id: "sqlDeletes", label: "SQL Deletes", extension: "sql", sql: true },
   { id: "where", label: "Where Clause", extension: "sql", sql: true },
   { id: "markdown", label: "Markdown", extension: "md", options: DEFAULT_EXPORT_OPTIONS },
@@ -61,15 +66,48 @@ const FORMATS = [
 ] as const satisfies readonly FormatEntry[];
 
 type Format = (typeof FORMATS)[number];
-export type ExportFormat = Format["id"];
+/** Names a format of the user's own, which no built-in format's id can equal. */
+export type OwnFormat = `own:${string}`;
+export const isOwnFormat = (format: string): format is OwnFormat => format.startsWith("own:");
+export type ExportFormat = Format["id"] | OwnFormat;
 export type SqlFormat = Extract<Format, { sql: true }>["id"];
-type SeparatedFormat = Extract<Format, { separator: string }>["id"];
+type Entry = FormatEntry & { id: ExportFormat };
 
-export const EXPORT_FORMATS: ReadonlyArray<FormatEntry & { id: ExportFormat }> = FORMATS;
-export const SQL_FORMATS: ReadonlySet<ExportFormat> = new Set(EXPORT_FORMATS.flatMap((f) => (f.sql ? [f.id] : [])));
+const BUILT_IN: readonly Entry[] = FORMATS;
+export const SQL_FORMATS: ReadonlySet<ExportFormat> = new Set(BUILT_IN.flatMap((f) => (f.sql ? [f.id] : [])));
 
-const entryOf = (format: ExportFormat) => EXPORT_FORMATS.find((f) => f.id === format)!;
-const separatorOf = (format: SeparatedFormat) => entryOf(format).separator!;
+const ownEntry = (own: CsvFormat): Entry => ({
+  id: `own:${own.id}`,
+  label: own.name,
+  // A file of its separator's own type, as the built-in formats have it.
+  extension: BUILT_IN.find((f) => f.separator === own.valueSeparator)?.extension ?? "txt",
+  separator: own.valueSeparator,
+  options: { columnHeader: own.columnHeader, rowHeader: own.rowHeader, transpose: false },
+  own,
+});
+
+/**
+ * Every format, those of the user's own after the built-in delimited ones. The extractor lists, Copy as and
+ * Export Data all read this list, so that they offer the same formats.
+ */
+export function exportFormats(settings?: unknown): readonly Entry[] {
+  const after = BUILT_IN.findLastIndex((f) => f.separator) + 1;
+  return [...BUILT_IN.slice(0, after), ...csvFormats(settings).map(ownEntry), ...BUILT_IN.slice(after)];
+}
+
+/** The Export Data dialog's formats: the text ones, and Excel, which only a file can hold. */
+export type FileFormat = ExportFormat | "xlsx";
+export const fileFormats = (settings?: unknown): ReadonlyArray<FormatEntry & { id: FileFormat }> => [
+  ...exportFormats(settings),
+  { id: "xlsx", label: "Excel", extension: "xlsx", options: DEFAULT_EXPORT_OPTIONS },
+];
+
+/** The chosen format, or CSV once a format of the user's own is deleted. */
+export function availableFormat<F extends string>(format: F, settings?: unknown): F | "csv" {
+  return !isOwnFormat(format) || exportFormats(settings).some((f) => f.id === format) ? format : "csv";
+}
+
+const entryOf = (format: ExportFormat) => exportFormats().find((f) => f.id === format)!;
 
 /** The options a format is written with: those of `chosen` that apply to it, the rest as it starts. */
 export function exportOptions({ options = {} }: FormatEntry, chosen: Partial<ExportOptions> = {}): ExportOptions {
@@ -94,8 +132,16 @@ export async function exportOrReport(run: () => unknown): Promise<void> {
 }
 
 export interface ExportData {
-  /** `primaryKey` columns identify a row in SQL Updates, SQL Deletes and Where Clause. */
-  columns: ReadonlyArray<{ name: string; type: string; primaryKey?: boolean }>;
+  /**
+   * `primaryKey` columns identify a row in SQL Updates, SQL Deletes and Where Clause. `generation` tells how
+   * the database fills a table's column; a result that is not tied to a table has none, so none is skipped.
+   */
+  columns: ReadonlyArray<{
+    name: string;
+    type: string;
+    primaryKey?: boolean;
+    generation?: DbColumnGeneration | null;
+  }>;
   rows: ReadonlyArray<readonly Cell[]>;
   /** Stored values for UPDATE/DELETE predicates when the selection includes pending edits. */
   originalRows?: ReadonlyArray<readonly Cell[]>;
@@ -150,12 +196,16 @@ function shownRows(d: ExportData): Cell[][] {
 }
 
 /** Header and rows of a delimited export after the row header / transpose options. */
-function laidOut(d: ExportData, o: ExportOptions): { head: string[] | null; rows: Cell[][] } {
+function laidOut(
+  d: ExportData,
+  o: ExportOptions,
+  rowNumber = (row: number) => row + 1,
+): { head: string[] | null; rows: Cell[][] } {
   let head = d.columns.map((c) => c.name);
   let rows = shownRows(d);
   if (o.rowHeader) {
     head = ["#", ...head];
-    rows = rows.map((r, i) => [String(i + 1), ...r]);
+    rows = rows.map((r, i) => [String(rowNumber(i)), ...r]);
   }
   if (!o.transpose) return { head: o.columnHeader ? head : null, rows };
   return { head: null, rows: head.map((h, c) => [...(o.columnHeader ? [h] : []), ...rows.map((r) => r[c] ?? null)]) };
@@ -302,11 +352,38 @@ function xmlDocument(d: ExportData, transpose: boolean): string {
   return ['<?xml version="1.0" encoding="UTF-8"?>', "<data>", ...lines, "</data>", ""].join("\n");
 }
 
+/** Those of the columns `cols` that an INSERT or UPDATE writes: all but the `skipped` ones. */
+function writtenColumns(d: ExportData, cols: readonly number[], skipped: readonly DbColumnGeneration[]): number[] {
+  const isOf = (generation: DbColumnGeneration) => (col: number) => d.columns[col]!.generation === generation;
+  const written = cols.filter((col) => !skipped.some((generation) => isOf(generation)(col)));
+  if (written.length || !cols.length || !d.rows.length) return written;
+  const switches = COLUMN_SKIPS.filter(({ generation }) => cols.some(isOf(generation))).map(({ label }) => tx(label));
+  throw new Error(tx`No column is left to write. Skipped by: ${switches.join(", ")}.`);
+}
+
+/** The data an INSERT writes: without the skipped columns. */
+function insertedData(d: ExportData, skipped: readonly DbColumnGeneration[]): ExportData {
+  const cols = writtenColumns(d, [...d.columns.keys()], skipped);
+  return { ...d, columns: cols.map((i) => d.columns[i]!), rows: d.rows.map((r) => cols.map((i) => r[i] ?? null)) };
+}
+
+/** The rows in a format of the user's own, which need not be saved yet. Its row header has the grid's row numbers. */
+export function ownFormatText(
+  own: CsvFormat,
+  d: ExportData,
+  options: ExportOptions = exportOptions(ownEntry(own)),
+): string {
+  const t = laidOut(d, options, d.rowNumber);
+  return toSeparated(own.valueSeparator, t.head, t.rows, own);
+}
+
 export function exportData(
   format: ExportFormat,
-  d: ExportData,
+  data: ExportData,
   options: ExportOptions = exportOptions(entryOf(format)),
+  skipped: readonly DbColumnGeneration[] = skippedColumns(),
 ): string {
+  const d = format === "sql" || format === "sqlMultirow" ? insertedData(data, skipped) : data;
   const names = d.columns.map((c) => c.name);
   const numeric = d.columns.map((c, i) =>
     isNumericColumn(
@@ -337,7 +414,7 @@ export function exportData(
     case "sqlUpdates":
     case "sqlDeletes":
     case "where":
-      return sqlStatements(format, d, numeric);
+      return sqlStatements(format, d, numeric, skipped);
     case "html": {
       const { head, rows } = laidOut(d, options);
       // Escape values and column names so browsers render query results as text.
@@ -377,9 +454,12 @@ export function exportData(
     case "xml":
       return xmlDocument(d, options.transpose);
     default: {
-      // Delimited text with its own separator. The type check asks for a case for any other format.
+      // The type check asks for a case for any other format.
+      const delimited: "pipe" | "semicolon" | OwnFormat = format;
+      const { own, separator } = entryOf(delimited);
+      if (own) return ownFormatText(own, d, options);
       const t = laidOut(d, options);
-      return toSeparated(separatorOf(format), t.head, t.rows);
+      return toSeparated(separator!, t.head, t.rows);
     }
   }
 }
@@ -461,7 +541,12 @@ function multirowInsert(d: ExportData, numeric: readonly boolean[]): string {
  * their order. A row is identified by its primary key columns; with none known, by every
  * column, which the text says first.
  */
-function sqlStatements(format: ExportFormat, d: ExportData, numeric: readonly boolean[]): string {
+function sqlStatements(
+  format: ExportFormat,
+  d: ExportData,
+  numeric: readonly boolean[],
+  skipped: readonly DbColumnGeneration[],
+): string {
   const literal = literals(d, numeric);
   if (format === "sql") {
     const insert = insertInto(d);
@@ -482,8 +567,9 @@ function sqlStatements(format: ExportFormat, d: ExportData, numeric: readonly bo
   const originals = d.originalRows ?? d.rows;
   if (format === "sqlDeletes") return note + originals.map((r) => `DELETE FROM ${table} WHERE ${where(r)};`).join("\n");
   // Updates set the other columns (every column when no key is known or all are keys).
-  const set =
+  const others =
     keys.length < names.length && keys.length ? names.flatMap((_, i) => (keys.includes(i) ? [] : [i])) : match;
+  const set = writtenColumns(d, others, skipped);
   return (
     note +
     d.rows

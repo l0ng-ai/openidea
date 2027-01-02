@@ -106,6 +106,11 @@ describe("Static MDX safe preprocessor", () => {
     expect(html).toContain("Heads up");
   });
 
+  it("strips a comment with another one in it", () => {
+    const src = "{/* Text {/* note *//*/}\n\nMore */}\n\nLive {/* a */} text";
+    expect(analyzeAndPreprocessMdx(src).markdownText).toBe("\n\n\n\nLive  text");
+  });
+
   it("marks JSX component tags as executable while keeping pure Markdown prose non-executable", () => {
     const withDocTags = [
       "---",

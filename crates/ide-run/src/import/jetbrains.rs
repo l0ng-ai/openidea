@@ -4,9 +4,9 @@
 //! than one place is taken from the first, in that order.
 //!
 //! Python, Django server, Django tests, pytest, npm, Jest, Vitest, Node.js, Shell Script,
-//! Application, JAR Application, Spring Boot, Maven, Gradle, Go Application / Go Test, Flutter,
-//! Docker (Dockerfile, Docker Image, Docker Compose) and compound configurations become the
-//! matching kinds; other types are skipped with their type.
+//! Application, JAR Application, Spring Boot, JUnit, Maven, Gradle, Go Application / Go Test,
+//! Flutter, Docker (Dockerfile, Docker Image, Docker Compose) and compound configurations become
+//! the matching kinds; other types are skipped with their type.
 //! Of the Before launch steps, builds, other configurations, Maven goals, Gradle tasks and npm
 //! scripts are converted; the others are reported as left out.
 //! `$PROJECT_DIR$` (and `$MODULE_DIR$`, `$MODULE_WORKING_DIR$`, `$ModuleFileDir$`, `$ContentRoot$`,
@@ -277,6 +277,7 @@ const COMPOUND: &str = "CompoundRunConfigurationType";
 const APPLICATION: &str = "Application";
 const JAR_APPLICATION: &str = "JarApplication";
 const SPRING_BOOT: &str = "SpringBootApplicationConfigurationType";
+const JUNIT: &str = "JUnit";
 const MAVEN: &str = "MavenRunConfiguration";
 const GRADLE: &str = "GradleRunConfiguration";
 const GO_APPLICATION: &str = "GoApplicationRunConfiguration";
@@ -480,6 +481,7 @@ impl Cx<'_> {
             APPLICATION => self.java_app(name, c, false, &mut ignored)?,
             JAR_APPLICATION => self.jar_app(name, c, &mut ignored)?,
             SPRING_BOOT => self.java_app(name, c, true, &mut ignored)?,
+            JUNIT => self.junit(name, c, &mut ignored)?,
             MAVEN => self.maven(name, c, &mut ignored)?,
             GRADLE => self.gradle(name, c, &mut ignored)?,
             GO_APPLICATION => self.go_config(name, c, false, &mut ignored)?,
@@ -1610,24 +1612,50 @@ impl Cx<'_> {
 
     /// IDEA's Application and Spring Boot types, as the `application` / `spring-boot` forms run
     /// them: `java <vm options> -cp ${classpath} <main> [--spring.profiles.active=…] <arguments>`
-    /// with the module's runtime classpath.
+    /// with the module's runtime classpath. The form's params are stored too: the dialog edits
+    /// stored params as the form's values, so a partial map (the shortening alone) would hide the
+    /// main class.
     fn java_app(&self, name: &str, c: &El, spring: bool, ignored: &mut Vec<String>) -> Res<RunConfig> {
-        let main = if spring { "SPRING_BOOT_MAIN_CLASS" } else { "MAIN_CLASS_NAME" };
-        let Some(main) = self.text(c.option(main))? else { return Err(SkipReason::NothingToRun) };
+        let main_option = if spring { "SPRING_BOOT_MAIN_CLASS" } else { "MAIN_CLASS_NAME" };
+        let Some(main) = self.text(c.option(main_option))? else { return Err(SkipReason::NothingToRun) };
         let (_, cwd) = self.cwd(c.option("WORKING_DIRECTORY"))?;
-        let mut args = self.words(c.option("VM_PARAMETERS"))?;
-        args.extend(["-cp".to_owned(), "${classpath}".to_owned(), main]);
-        if spring && let Some(profiles) = self.text(c.option("ACTIVE_PROFILES"))? {
+        let vm = self.words(c.option("VM_PARAMETERS"))?;
+        let mut args = vm.clone();
+        args.extend(["-cp".to_owned(), "${classpath}".to_owned(), main.clone()]);
+        let profiles = if spring { self.text(c.option("ACTIVE_PROFILES"))? } else { None };
+        if let Some(profiles) = &profiles {
             args.push(format!("--spring.profiles.active={profiles}"));
         }
-        args.extend(self.words(c.option("PROGRAM_PARAMETERS"))?);
+        let program = self.words(c.option("PROGRAM_PARAMETERS"))?;
+        args.extend(program.iter().cloned());
         let mut rc =
             config(name, if spring { "spring-boot" } else { "application" }, "java".into(), args, Some("java-debug"));
         rc.cwd = cwd.map(Into::into);
+        let mut params =
+            BTreeMap::from([("mainClass".to_owned(), main), ("classpath".to_owned(), "${classpath}".to_owned())]);
+        if !vm.is_empty() {
+            params.insert("vmOptions".to_owned(), format_args(&vm));
+        }
+        if !program.is_empty() {
+            params.insert("programArgs".to_owned(), format_args(&program));
+        }
+        if let Some(profiles) = profiles {
+            params.insert("activeProfiles".to_owned(), profiles);
+        }
+        if spring {
+            // The form's update policy defaults (`updatePolicyDefaults`).
+            params.insert("onUpdate".to_owned(), "ask".to_owned());
+            params.insert("onDeactivation".to_owned(), "none".to_owned());
+        }
         self.envs(c, &mut rc);
         if let Some(module) = c.child("module").and_then(|m| m.attr("name")).filter(|m| !m.is_empty()) {
             match module_dir(self.project_dir, module) {
-                Some(dir) => rc.extras.module = Some(self.in_root(&dir)),
+                Some(dir) => {
+                    let dir = self.in_root(&dir);
+                    // The project root is `.` in the form (`ROOT_MODULE`).
+                    params.insert("module".to_owned(), if dir.is_empty() { ".".to_owned() } else { dir.clone() });
+                    rc.extras.module = Some(dir);
+                }
                 None => ignored.push(format!("module {module}")),
             }
         }
@@ -1636,18 +1664,19 @@ impl Cx<'_> {
             c.option("SHORTEN_COMMAND_LINE").or_else(|| c.child("shortenClasspath").and_then(|e| e.attr("name")));
         match shorten {
             Some("ARGS_FILE") => {
-                rc.extras.params.insert("shortenCommandLine".into(), "argfile".into());
+                params.insert("shortenCommandLine".into(), "argfile".into());
             }
             Some("MANIFEST") => {
-                rc.extras.params.insert("shortenCommandLine".into(), "jarmanifest".into());
+                params.insert("shortenCommandLine".into(), "jarmanifest".into());
             }
             Some("NONE") => {
-                rc.extras.params.insert("shortenCommandLine".into(), "none".into());
+                params.insert("shortenCommandLine".into(), "none".into());
             }
             // IDEA's own classpath-file launcher: the run shortens automatically instead.
             Some("CLASSPATH_FILE") => ignored.push("shorten command line (classpath file)".into()),
             _ => {}
         }
+        rc.extras.params = params;
         // Options the forms have no field for.
         if c.flag("ALTERNATIVE_JRE_PATH_ENABLED") {
             ignored.push("JRE".into());
@@ -1667,6 +1696,84 @@ impl Cx<'_> {
             if c.child("additionalParameters").is_some_and(|p| !p.children.is_empty()) {
                 ignored.push("override configuration properties".into());
             }
+        }
+        Ok(rc)
+    }
+
+    // ------------------------------------------------------------- JUnit
+
+    /// IDEA's JUnit configuration: a class, a method, a package or a pattern, run through the
+    /// module's Maven or Gradle build (the `junit` kind, whose command line the UI derives from
+    /// `module` and the test selector). VM options, environment variables and the module are
+    /// kept; IDEA's `shortenClasspath` and before-launch steps belong to the build here.
+    fn junit(&self, name: &str, c: &El, ignored: &mut Vec<String>) -> Res<RunConfig> {
+        let object = c.option("TEST_OBJECT").unwrap_or("class");
+        let class = self.text(c.option("MAIN_CLASS_NAME"))?.filter(|v| !v.is_empty());
+        let method = self.text(c.option("METHOD_NAME"))?.filter(|v| !v.is_empty());
+        let package = self.text(c.option("PACKAGE_NAME"))?.filter(|v| !v.is_empty());
+        let mut params = BTreeMap::new();
+        match object {
+            "class" | "method" => {
+                let Some(class) = class else { return Err(SkipReason::NothingToRun) };
+                params.insert("className".to_owned(), class);
+                match (object, method) {
+                    ("method", Some(method)) => {
+                        params.insert("testKind".to_owned(), "method".to_owned());
+                        params.insert("methodName".to_owned(), method);
+                    }
+                    _ => {
+                        params.insert("testKind".to_owned(), "class".to_owned());
+                    }
+                }
+            }
+            "package" => {
+                let Some(package) = package else { return Err(SkipReason::NothingToRun) };
+                params.insert("testKind".to_owned(), "package".to_owned());
+                params.insert("packageName".to_owned(), package);
+            }
+            "pattern" => {
+                // `<patterns><pattern testClass="a.OrderTest"/><pattern testClass="a.OrderTest,ships"/></patterns>`
+                let mut patterns = Vec::new();
+                for pattern in c.child("patterns").into_iter().flat_map(|p| p.children_named("pattern")) {
+                    let Some(test) = self.text(pattern.attr("testClass"))? else { continue };
+                    match test.split_once(',') {
+                        // The builds name the methods of a pattern in their own ways.
+                        Some(_) => ignored.push(format!("pattern {test}")),
+                        None => patterns.push(test),
+                    }
+                }
+                if patterns.is_empty() {
+                    return Err(SkipReason::NothingToRun);
+                }
+                params.insert("testKind".to_owned(), "pattern".to_owned());
+                params.insert("pattern".to_owned(), patterns.join(","));
+            }
+            other => return Err(SkipReason::UnsupportedType { type_: format!("JUnit ({other})") }),
+        }
+        let module = match c.child("module").and_then(|m| m.attr("name")).filter(|m| !m.is_empty()) {
+            Some(module) => match module_dir(self.project_dir, module) {
+                Some(dir) => self.in_root(&dir),
+                None => {
+                    ignored.push(format!("module {module}"));
+                    String::new()
+                }
+            },
+            None => String::new(),
+        };
+        // The project root is `.` in the form (`ROOT_MODULE`).
+        params.insert("module".to_owned(), if module.is_empty() { ".".to_owned() } else { module });
+        let vm = self.words(c.option("VM_PARAMETERS"))?;
+        if !vm.is_empty() {
+            params.insert("vmOptions".to_owned(), format_args(&vm));
+        }
+        let mut rc = config(name, "junit", String::new(), Vec::new(), Some("java-debug"));
+        rc.is_test = true;
+        rc.extras.params = params;
+        self.envs(c, &mut rc);
+        if let Some(dir) = self.path(c.option("WORKING_DIRECTORY"))?
+            && normalize(&self.project_dir.join(dir)) != normalize(self.project_dir)
+        {
+            ignored.push("working directory".into());
         }
         Ok(rc)
     }

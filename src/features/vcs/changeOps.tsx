@@ -44,7 +44,16 @@ import { confirmDialog, openDialog } from "./dialogs";
 import { validateBranchName } from "./branchOps";
 import { useBranches, useBranchInfo } from "./branchQueries";
 import { RepoPicker } from "./RepoPicker";
-import { addFilesTitle, baseName, committedRevisions, effectiveKind, rootOf, stripSlash, vcsNameOf } from "./model";
+import {
+  addFilesTitle,
+  baseName,
+  committedRevisions,
+  effectiveKind,
+  relTo,
+  rootOf,
+  stripSlash,
+  vcsNameOf,
+} from "./model";
 import { completedText, errorMessage, logConsole, notify, runOp, saveAll, stoppedText } from "./ops";
 import { ensureCommitIdentity } from "./commitIdentity";
 import { startPostCommitChecks, startPostCommitTests } from "./postCommitChecks";
@@ -80,6 +89,8 @@ import {
   selectedApplyOperations,
   hasSelectedApplyOperation,
   addToVcsTargets,
+  ignoredAddTargets,
+  unlistedSelections,
 } from "./changeTargets";
 
 export interface CommittedRepository {
@@ -1017,8 +1028,13 @@ function RollbackDialog({
 
 /** Puts unversioned files under version control (`git add`, `svn add`). */
 export async function addToVcs(paths: readonly string[]) {
-  const targets = addToVcsTargets(paths, useVcs.getState().status);
-  if (!targets.length) {
+  const status = useVcs.getState().status;
+  const targets = addToVcsTargets(paths, status);
+  // Git hides an ignored file from the status list, so Add finds nothing to do and says the file is
+  // already tracked. IDEA names the ignored ones, asks, and force-adds them; do the same.
+  const hidden = unlistedSelections(paths, status);
+  const ignored = hidden.length ? ignoredAddTargets(hidden, await ignoredFilesQuietly()) : [];
+  if (!targets.length && !ignored.length) {
     notifications().notify({
       group: "vcs",
       level: "info",
@@ -1026,6 +1042,7 @@ export async function addToVcs(paths: readonly string[]) {
     });
     return;
   }
+  const forced = ignored.length && (await confirmIgnoredAdd(ignored)) ? ignored : [];
   const project = useProject.getState().project;
   const byRepo = new Map<string | null, string[]>();
   for (const path of targets) {
@@ -1043,7 +1060,35 @@ export async function addToVcs(paths: readonly string[]) {
     // oxlint-disable-next-line no-await-in-loop -- staging runs per repository with a project-change check so a locked index in one does not skip the others
     await runOp(title, () => call(commands.vcsStage(files)), { refresh: false });
   }
+  if (forced.length) {
+    if (useProject.getState().project !== project) return;
+    const { roots, kinds } = useVcs.getState();
+    const title = addFilesTitle(forced.length, vcsNameOf(forced, roots, kinds));
+    await runOp(title, () => call(commands.vcsStageForced(forced)), { refresh: false });
+  }
   void refreshNow();
+}
+
+/** The ignored list only ever adds a choice to Add: a host that cannot answer it gets the plain Add. */
+async function ignoredFilesQuietly(): Promise<FileStatus[]> {
+  try {
+    return await call(commands.vcsIgnoredFiles());
+  } catch {
+    return [];
+  }
+}
+
+/** Names the ignored paths and asks before git's `-f`: adding them is the user's explicit call. */
+async function confirmIgnoredAdd(paths: readonly string[]): Promise<boolean> {
+  const { root, roots, kinds } = useVcs.getState();
+  const system = vcsNameOf(paths, roots, kinds);
+  const shown = paths.slice(0, 10).map((p) => relTo(rootOf(p, roots) ?? root ?? "", p));
+  if (paths.length > shown.length) shown.push("…");
+  return confirmDialog({
+    title: tx`Add Ignored Files to ${system}`,
+    message: `${tx`These files are ignored by .gitignore. Add them anyway?`}\n${shown.join("\n")}`,
+    okLabel: "Add",
+  });
 }
 
 export async function stageWithoutContent(paths: readonly string[]) {

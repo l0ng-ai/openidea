@@ -72,11 +72,11 @@ agent_mcp_remove                             always             project_host bin
 agent_mcp_save                               always             project_host bindings async
 agent_mcp_save_json                          always             project_host bindings async
 agent_mcp_set_enabled                        always             project_host bindings async
-agent_mcp_sign_in_finish                     trusted            project_host bindings async
-agent_mcp_sign_in_start                      trusted            project_host bindings async
+agent_mcp_sign_in_finish                     outside_restricted project_host bindings async
+agent_mcp_sign_in_start                      outside_restricted project_host bindings async
 agent_mcp_sign_ins                           always             project_host bindings async
 agent_mcp_sign_out                           always             project_host bindings async
-agent_mcp_test                               trusted            project_host bindings async
+agent_mcp_test                               outside_restricted project_host bindings async
 agent_memory_create                          always             project_host bindings async
 agent_memory_delete                          always             project_host bindings async
 agent_memory_list                            always             project_host bindings async
@@ -225,6 +225,7 @@ build_dotnet_t4                              trusted            project_host bin
 build_model                                  trusted            project_host bindings async
 build_run                                    trusted            project_host bindings async
 build_sync                                   trusted            project_host bindings async
+build_unreal_clean                           trusted            project_host bindings async
 caches_local_data_info                       always             desktop      bindings sync
 caches_schedule_invalidation                 always             desktop      bindings sync
 caches_set_local_data_dir                    outside_restricted desktop      bindings sync
@@ -532,6 +533,7 @@ gh_project_account_status                    outside_restricted project_host bin
 gh_set_project_account                       outside_restricted project_host bindings async
 git_credential_forget                        always             desktop      bindings sync
 git_credentials                              always             desktop      bindings sync
+git_login_set                                always             desktop      bindings sync
 go_fix_text                                  trusted            project_host bindings async
 go_playground_share                          always             project_host bindings async
 go_route_sources                             trusted            project_host bindings async
@@ -563,6 +565,7 @@ http_history_get                             trusted            project_host bin
 http_requests                                trusted            project_host bindings sync
 http_run_steps                               trusted            project_host bindings async
 http_save_response                           trusted            project_host bindings async
+http_sign_in_answer                          trusted            project_host bindings async
 http_variable_definitions                    trusted            project_host bindings async
 index_file_extensions                        always             project_host bindings sync
 index_set_paused                             always             project_host bindings sync
@@ -637,6 +640,7 @@ lsp_file_references                          trusted_file       project_host bin
 lsp_format                                   trusted_file       project_host bindings async
 lsp_format_text                              trusted            project_host bindings async
 lsp_goto                                     trusted_file       project_host bindings async
+lsp_goto_definition                          trusted_file       project_host bindings async
 lsp_goto_implementation                      trusted_file       project_host bindings async
 lsp_gotos                                    trusted_file       project_host bindings async
 lsp_hierarchy_members                        trusted_file       project_host bindings async
@@ -1310,6 +1314,7 @@ vcs_shelves                                  always             project_host bin
 vcs_signing_config                           always             project_host bindings async
 vcs_ssh_signing_keys                         trusted            project_host bindings async
 vcs_stage                                    trusted            project_host bindings async
+vcs_stage_forced                             trusted            project_host bindings async
 vcs_stage_formatted_text                     trusted            project_host bindings async
 vcs_stage_hunks                              trusted            project_host bindings async
 vcs_stage_without_content                    trusted            project_host bindings async

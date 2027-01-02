@@ -12,11 +12,13 @@ import { filesUnder } from "@/features/vcs/logChanges";
 import { KIND_COLOR, fileCount, renameFrom, type EffectiveKind } from "@/features/vcs/model";
 import type { Commit } from "@/platform/ipc";
 import { tx } from "@/platform/i18n";
-import { Icon, IconButton, Spinner, T, Tree, fileIconName, showContextMenu, type MenuItem } from "@/ui";
+import { repositoryPath } from "@/platform/paths";
+import { Icon, IconButton, Spinner, T, Tree, showContextMenu, type MenuItem } from "@/ui";
+import { ChangedFileIcon } from "@/ui/ChangedFileIcon";
 import { ChooserPopup } from "../ui/ChooserPopup";
 import { prettyDate } from "../ui/prettyDate";
 import { commitDescription } from "./model";
-import { selectCommit, useCreatePr, type CreateChange } from "./store";
+import { repoRoot, selectCommit, useCreatePr, type CreateChange } from "./store";
 import styles from "./Create.module.css";
 import { useRowHeight } from "@/ui/density";
 
@@ -248,6 +250,11 @@ function ChangesTree() {
   );
 }
 
+function inRepository(path: string): string | null {
+  const root = repoRoot();
+  return root && repositoryPath(root, path);
+}
+
 function ChangeRow({ node }: { node: FileTreeNode<CreateChange> }) {
   if (!node.file)
     return (
@@ -260,7 +267,7 @@ function ChangeRow({ node }: { node: FileTreeNode<CreateChange> }) {
   const f = node.file;
   return (
     <span className={styles.fileRow} title={f.oldPath ? `${f.oldPath} → ${f.path}` : f.path}>
-      <Icon name={fileIconName(node.name)} size={16} />
+      <ChangedFileIcon path={f.kind === "deleted" ? null : inRepository(f.path)} name={node.name} />
       <span className={styles.fileName} style={{ color: KIND_COLOR[kindOf(f)] }}>
         {node.name}
       </span>

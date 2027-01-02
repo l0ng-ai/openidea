@@ -103,7 +103,14 @@ async fn reformat_wraps_at_the_java_hard_wrap_where_editorconfig_names_no_width(
 
 async fn longest_line(host: &Host, file: &Path, source: &str) -> ide_core::IdeResult<usize> {
     let doc = ops::doc::doc_open(host, "main", file.to_path_buf()).await.unwrap().id;
-    let options = FormatOptions { tab_size: 4, insert_spaces: true, on_save: false, tool: None, lsp_only: false };
+    let options = FormatOptions {
+        tab_size: 4,
+        insert_spaces: true,
+        on_save: false,
+        tool: None,
+        lsp_only: false,
+        indent_chosen: false,
+    };
     let edits = ops::lsp::lsp_format(host, "main", doc, None, options).await?;
     let mut formatted = ide_text::Document::new(source);
     formatted.apply_edits(&edits).unwrap();

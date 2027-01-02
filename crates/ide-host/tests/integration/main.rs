@@ -9,6 +9,8 @@ mod agent_mcp;
 mod agent_model_refresh;
 #[cfg(unix)]
 mod agent_review;
+#[cfg(unix)]
+mod agent_review_background;
 mod agent_search;
 #[cfg(unix)]
 mod android_problems;
@@ -27,6 +29,8 @@ mod data_dirs;
 mod db_consoles;
 mod debug_jvm_memory_ipc;
 mod deployment_external;
+#[cfg(target_os = "linux")]
+mod devcontainer_ssh;
 mod directory_sync;
 mod distribution;
 #[cfg(unix)]
@@ -42,6 +46,7 @@ mod ilspy;
 mod java_analyzer_encoding;
 mod java_analyzer_exclusions;
 mod java_analyzer_hard_wrap;
+mod java_analyzer_profile_indent;
 mod java_build;
 mod java_builds_while_open;
 mod jdtls_excluded_checkout;
@@ -70,6 +75,7 @@ mod plugin_completion_list;
 mod plugin_completion_resolve;
 mod plugin_data_tools;
 mod plugin_database_open;
+mod plugin_definition_origin;
 mod plugin_dependencies;
 mod plugin_diagnostics;
 mod plugin_hover;
