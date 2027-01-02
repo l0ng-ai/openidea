@@ -166,6 +166,12 @@ const treeModel = {
   isOccurrence: isFailedTest,
 };
 
+// <Tree> rebuilds its row model when its getters change identity, so keep them module-level:
+// a console flush re-renders this view with the same results and must not walk the tree again.
+const getTestLabel = (n: TestNode) => n.name;
+// Tree calls loadChildren when getChildren returns undefined, so leaves must not return an empty array.
+const getTestChildren = (n: TestNode) => (n.children.length ? n.children : undefined);
+
 function suiteIds(nodes: readonly TestNode[], out: Set<string> = new Set()): Set<string> {
   for (const n of nodes) {
     if (n.children.length === 0) continue;
@@ -644,13 +650,13 @@ export function TestTreeView({
         handleRef={tree}
         focusContext={TEST_TREE_FOCUS}
         roots={roots}
-        getKey={(n) => n.id}
-        getLabel={(n) => n.name}
-        getChildren={(n) => (n.children.length ? n.children : undefined)}
-        isExpandable={(n) => n.children.length > 0}
+        getKey={treeModel.getKey}
+        getLabel={getTestLabel}
+        getChildren={getTestChildren}
+        isExpandable={treeModel.isExpandable}
         isOccurrence={isFailedTest}
         expanded={effectiveExpanded}
-        onExpandedChange={(next) => setExpanded(next)}
+        onExpandedChange={setExpanded}
         selected={selectedKeys}
         // A click selects (shows the test's output); double-click / Enter / F4 jump to the source, as in IDEA.
         onSelectionChange={(sel, lead, reason) => {

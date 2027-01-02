@@ -12,6 +12,7 @@ import {
   type TabStripHandle,
   type TabsDnd,
 } from "./Tabs";
+import { usePlatform } from "@/platform/platformInfo";
 import { useI18n } from "@/platform/i18n";
 import { setDragRequiresAlt } from "./pointerDrag";
 import styles from "./Tabs.module.css";
@@ -132,6 +133,30 @@ describe("Tabs interactions", () => {
     { id: "b", label: "B" },
     { id: "c", label: "C", closable: false },
   ];
+
+  it("owns both wheel axes on an overflowing macOS strip, including at its edges", () => {
+    const { os } = usePlatform.getState();
+    usePlatform.setState({ os: "macos" });
+    try {
+      const props = { items, activeId: "a", onSelect: vi.fn() };
+      const { rerender } = render(<Tabs {...props} />);
+      const list = screen.getByRole("tablist");
+      const wheel = (deltaX: number, deltaY: number) => fireEvent.wheel(list, { deltaX, deltaY, cancelable: true });
+      expect(wheel(10, 0)).toBe(true);
+      Object.defineProperties(list, { scrollWidth: { value: 300 }, clientWidth: { value: 200 } });
+      expect(wheel(0, 40)).toBe(false);
+      expect(list.scrollLeft).toBe(40);
+      expect(wheel(60, 2)).toBe(false);
+      expect(list.scrollLeft).toBe(100);
+      expect(wheel(10, 0)).toBe(false);
+      list.scrollLeft = 0;
+      expect(wheel(0, -10)).toBe(false);
+      rerender(<Tabs {...props} orientation="vertical" />);
+      expect(wheel(0, 30)).toBe(true);
+    } finally {
+      usePlatform.setState({ os });
+    }
+  });
 
   it("Alt+click on a close button closes the other tabs", () => {
     const onClose = vi.fn();

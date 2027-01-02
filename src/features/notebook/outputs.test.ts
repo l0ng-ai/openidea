@@ -174,6 +174,223 @@ describe("notebook output transitions", () => {
   });
 });
 
+describe("notebook output batches", () => {
+  function twoCells(): NotebookSnapshot {
+    const base = notebook();
+    return { ...base, cells: [base.cells[0]!, { ...base.cells[0]!, id: "cell-b", source: "b", outputs: [] }] };
+  }
+
+  /** A batch must fold exactly like calling `reduce` once per event. */
+  function expectSameAsSequential(initial: NotebookSnapshot, events: NotebookOutputEvent[], recovering = false) {
+    const sequential = new OutputReducer();
+    const batched = new OutputReducer();
+    if (recovering) {
+      sequential.recover();
+      batched.recover();
+    }
+    const sequentialStart = structuredClone(initial);
+    let expected = sequentialStart;
+    let refresh = false;
+    for (const item of events) {
+      const result = sequential.reduce(expected, item);
+      expected = result.snapshot;
+      refresh ||= result.refresh;
+    }
+    const batchStart = structuredClone(initial);
+    const batch = batched.reduceBatch(batchStart, events);
+    expect(batch.snapshot).toEqual(expected);
+    expect(batch.refresh).toBe(refresh);
+    expect(batch.snapshot === batchStart).toBe(expected === sequentialStart);
+  }
+
+  it("matches sequential reduce across mixed events for several cells", () => {
+    const stream = (cell: string, version: number, name: string, text: string) =>
+      event("stream", version, { name, text }, { cell, changedCells: [cell] });
+    const events: NotebookOutputEvent[] = [
+      stream("cell-a", 2, "stdout", "one "),
+      stream("cell-a", 3, "stdout", "two\n"),
+      stream("cell-a", 4, "stderr", "warn\n"),
+      event("display_data", 5, {
+        data: { "text/plain": "shown" },
+        metadata: {},
+        transient: { display_id: "display-a" },
+      }),
+      event("execute_input", 6, { execution_count: 7 }),
+      event("execution_timing", 7, { key: "iopub.status.busy", date: "t1" }),
+      event("execution_timing", 8, { key: "shell.execute_reply", date: "t2" }),
+      stream("cell-b", 9, "stdout", "other "),
+      stream("cell-b", 10, "stdout", "cell\n"),
+      stream("cell-b", 10, "stdout", "duplicate"),
+      event("stream", 11, { name: "stdout", text: "wrong document" }, { id: "old-document" }),
+      stream("cell-a", 11, "stdout", "after\n"),
+    ];
+    expectSameAsSequential(twoCells(), events);
+  });
+
+  it("matches sequential reduce when refresh events sit between applicable events", () => {
+    const stream = (version: number, text: string) => event("stream", version, { name: "stdout", text });
+    const events: NotebookOutputEvent[] = [
+      stream(2, "before "),
+      // update_display_data asks for reconciliation without advancing the revision, so
+      // the stream at the same version that follows still applies.
+      event("update_display_data", 3, {
+        data: { "text/plain": "updated" },
+        transient: { display_id: "display-a" },
+      }),
+      stream(3, "same-version\n"),
+      // A revision gap refreshes and leaves the revision where it was.
+      stream(6, "gap"),
+      stream(4, "after-gap\n"),
+      stream(4, "duplicate"),
+      event("clear_output", 5, { wait: true }),
+      stream(6, "consumes-wait\n"),
+      stream(6, "applies-again\n"),
+      event("clear_output", 7, { wait: false }),
+    ];
+    expectSameAsSequential(twoCells(), events);
+  });
+
+  it("matches sequential reduce for cross-cell changes and missing cells", () => {
+    const events: NotebookOutputEvent[] = [
+      event("display_data", 2, { data: { "text/plain": "x" }, metadata: {} }, { changedCells: ["cell-a", "cell-b"] }),
+      event("stream", 2, { name: "stdout", text: "ok\n" }),
+      event(
+        "stream",
+        3,
+        { name: "stdout", text: "elsewhere\n" },
+        { cell: "cell-missing", changedCells: ["cell-missing"], dirty: false },
+      ),
+      event("stream", 4, { name: "stdout", text: "last\n" }),
+    ];
+    expectSameAsSequential(twoCells(), events);
+  });
+
+  it("matches sequential reduce while recovering until reset", () => {
+    expectSameAsSequential(
+      twoCells(),
+      [event("stream", 2, { name: "stdout", text: "one\n" }), event("stream", 3, { name: "stdout", text: "two\n" })],
+      true,
+    );
+  });
+
+  it("matches sequential reduce when cell ids repeat in a snapshot", () => {
+    const base = notebook();
+    const duplicate: NotebookSnapshot = {
+      ...base,
+      cells: [base.cells[0]!, { ...base.cells[0]!, source: "second" }],
+    };
+    expectSameAsSequential(duplicate, [
+      event("stream", 2, { name: "stdout", text: "x" }),
+      event("stream", 3, { name: "stdout", text: "y" }),
+      event("clear_output", 4, { wait: false }),
+      event("execute_input", 5, { execution_count: 2 }),
+    ]);
+  });
+
+  it("keeps the snapshot reference when no event in the batch applies", () => {
+    const reducer = new OutputReducer();
+    const state = notebook();
+    const empty = reducer.reduceBatch(state, []);
+    expect(empty.snapshot).toBe(state);
+    expect(empty.refresh).toBe(false);
+    const result = reducer.reduceBatch(state, [
+      event("stream", 2, { name: "stdout", text: "stale" }, { id: "old-document" }),
+      event("stream", 1, { name: "stdout", text: "duplicate" }),
+      event("stream", 0, { name: "stdout", text: "older" }),
+    ]);
+    expect(result.snapshot).toBe(state);
+    expect(result.refresh).toBe(false);
+  });
+
+  it("leaves the snapshot untouched when a batch only needs reconciliation", () => {
+    const reducer = new OutputReducer();
+    const state = notebook();
+    const result = reducer.reduceBatch(state, [event("stream", 5, { name: "stdout", text: "gap" })]);
+    expect(result.refresh).toBe(true);
+    expect(result.snapshot).toBe(state);
+    expect(result.snapshot.dirty).toBe(false);
+  });
+
+  it("does not advance the revision on a refresh event, so a later event still applies", () => {
+    const reducer = new OutputReducer();
+    const state = notebook();
+    const result = reducer.reduceBatch(state, [
+      event("update_display_data", 2, {
+        data: { "text/plain": "updated" },
+        transient: { display_id: "display-a" },
+      }),
+      event("stream", 2, { name: "stdout", text: "after\n" }),
+    ]);
+    expect(result.refresh).toBe(true);
+    expect(result.snapshot.version).toBe(2);
+    expect(result.snapshot.dirty).toBe(true);
+    expect(result.snapshot.cells[0]!.outputs).toEqual([
+      { output_type: "stream", name: "stdout", text: "old\nafter\n" },
+    ]);
+  });
+
+  it("keeps an earlier applied clear when a later event in the batch triggers refresh", () => {
+    const reducer = new OutputReducer();
+    const state = notebook();
+    const result = reducer.reduceBatch(state, [
+      event("clear_output", 2, { wait: true }),
+      event("stream", 3, { name: "stdout", text: "new\n" }),
+    ]);
+    expect(result.refresh).toBe(true);
+    expect(result.snapshot.version).toBe(2);
+    expect(result.snapshot.dirty).toBe(true);
+    expect(result.snapshot.cells[0]!.outputs).toEqual(state.cells[0]!.outputs);
+  });
+
+  it("advances the revision and dirty from the last applied event even when its cell is absent", () => {
+    const reducer = new OutputReducer();
+    const state = notebook();
+    const result = reducer.reduceBatch(state, [
+      event("stream", 2, { name: "stdout", text: "here\n" }),
+      event(
+        "stream",
+        3,
+        { name: "stdout", text: "elsewhere\n" },
+        { cell: "cell-missing", changedCells: ["cell-missing"], dirty: false },
+      ),
+    ]);
+    expect(result.refresh).toBe(false);
+    expect(result.snapshot).not.toBe(state);
+    expect(result.snapshot.version).toBe(3);
+    expect(result.snapshot.dirty).toBe(false);
+    expect(result.snapshot.cells).toHaveLength(1);
+    expect(result.snapshot.cells[0]!.outputs).toEqual([{ output_type: "stream", name: "stdout", text: "old\nhere\n" }]);
+  });
+
+  it("runs deferred wait-clear side effects in event order across a batch", () => {
+    const reducer = new OutputReducer();
+    const state = notebook();
+    const result = reducer.reduceBatch(state, [
+      event("clear_output", 1, { wait: true }),
+      event("stream", 2, { name: "stdout", text: "new\n" }),
+    ]);
+    expect(result.refresh).toBe(true);
+    expect(result.snapshot).toBe(state);
+    // The stream consumed the deferred clear, so it is not waiting again afterwards.
+    const next = reducer.reduce(state, event("stream", 2, { name: "stdout", text: "new\n" }));
+    expect(next.refresh).toBe(false);
+    expect(next.snapshot.cells[0]!.outputs).toEqual([{ output_type: "stream", name: "stdout", text: "old\nnew\n" }]);
+  });
+
+  it("reconciles batches while recovering until reset", () => {
+    const reducer = new OutputReducer();
+    const state = notebook();
+    reducer.recover();
+    const recovering = reducer.reduceBatch(state, [event("stream", 2, { name: "stdout", text: "one\n" })]);
+    expect(recovering.refresh).toBe(true);
+    expect(recovering.snapshot).toBe(state);
+    reducer.reset();
+    const reset = reducer.reduceBatch(state, [event("stream", 2, { name: "stdout", text: "one\n" })]);
+    expect(reset.refresh).toBe(false);
+    expect(reset.snapshot.cells[0]!.outputs).toEqual([{ output_type: "stream", name: "stdout", text: "old\none\n" }]);
+  });
+});
+
 describe("notebook run times", () => {
   it("adds each time to metadata.execution, keeping other metadata", () => {
     const original = notebook();

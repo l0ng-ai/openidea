@@ -44,8 +44,8 @@ function continuedLine(state: EditorState, lineNumber: number): boolean {
 }
 
 /** `python-statement` at a statement position, `python-expression` where an expression belongs. */
-export function pythonTemplateContexts(state: EditorState, pos: number): string[] {
-  if (inCommentOrString(state, pos)) return [];
+export function pythonTemplateContexts(state: EditorState, pos: number, inComment?: boolean): string[] {
+  if (inComment ?? inCommentOrString(state, pos)) return [];
   const line = state.doc.lineAt(pos);
   const before = state.sliceDoc(line.from, pos);
   const word = TRAILING_WORD.exec(before)?.[0] ?? "";

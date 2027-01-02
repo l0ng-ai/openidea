@@ -7,7 +7,7 @@ import { findManage } from "@/platform/django";
 import { helperRun } from "@/platform/helperRun";
 import { dirname, useProject } from "@/platform/project";
 import { tx } from "@/platform/i18n";
-import { AnsiStream, appendSpans, type Span } from "@/ui/ansi";
+import { AnsiStream, sameStyle, type Span } from "@/ui/ansi";
 import { editorService } from "@/workbench/contributions";
 import { flaskEnv } from "./flaskApp";
 import {
@@ -84,6 +84,21 @@ export const useConsole = create<ConsoleState>(() => ({
 
 // ponytail: the oldest output goes past the cap; a virtualised list if consoles need more.
 const MAX_CHARS = 1_000_000;
+/** Longest text two same-style spans may merge into, so a plain output span stays small. */
+const MERGE_LIMIT = 16_384;
+/** Like ansi.appendSpans, but merges same-style spans only up to MERGE_LIMIT characters. */
+function mergeSpans(into: readonly Span[], spans: readonly Span[]): Span[] {
+  const out = into.slice();
+  for (const span of spans) {
+    const prev = out[out.length - 1];
+    if (prev && sameStyle(prev, span) && prev.text.length + span.text.length <= MERGE_LIMIT) {
+      out[out.length - 1] = { ...prev, text: prev.text + span.text };
+    } else {
+      out.push(span);
+    }
+  }
+  return out;
+}
 // Output waits for one animation frame, trimmed to the same tail: a paused frame
 // keeps at most MAX_CHARS UTF-16 units.
 let buffered: Span[] = [];
@@ -112,6 +127,7 @@ export function tail(spans: Span[], max = MAX_CHARS): Span[] {
   let i = spans.length;
   while (i > 0 && total + spans[i - 1]!.text.length <= max) total += spans[--i]!.text.length;
   if (i === 0) return spans;
+  if (total === max) return spans.slice(i);
   const cut = spans[i - 1]!;
   return [{ ...cut, text: cut.text.slice(cut.text.length - (max - total)) }, ...spans.slice(i)];
 }
@@ -121,7 +137,7 @@ function publishBuffer() {
   if (!buffered.length) return;
   const spans = buffered;
   buffered = [];
-  useConsole.setState({ output: tail(appendSpans(useConsole.getState().output, spans)) });
+  useConsole.setState({ output: tail(mergeSpans(useConsole.getState().output, spans)) });
 }
 
 function dropPending() {
@@ -133,7 +149,7 @@ function dropPending() {
 
 function append(spans: Span[]) {
   if (!spans.length) return;
-  buffered = tail(appendSpans(buffered, spans));
+  buffered = tail(mergeSpans(buffered, spans));
   if (!frame) frame = requestAnimationFrame(publishBuffer);
 }
 
