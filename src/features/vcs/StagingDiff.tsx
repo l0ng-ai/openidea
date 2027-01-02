@@ -157,7 +157,6 @@ export function StagingDiff({
   onJumpToSource,
   onClose,
   toolbarActions,
-  analysisChange,
   metadataLoading = false,
 }: DiffEditorProps & { metadataLoading?: boolean }) {
   const data = input.data as DiffData & { middle: DiffSide };
@@ -509,8 +508,7 @@ export function StagingDiff({
       add(names[pair === 0 ? 1 : 2], offsets.fromB, offsets.toB, bRange ? b.lineAt(bRange.from).number - 1 : 0);
     }
     const current = { ...data, left: snapshot.head, middle: snapshot.middle, right: snapshot.local };
-    const group = (analysisChange ?? data.chain)?.map((entry) => (entry.path === data.path ? current : entry));
-    const items = analyzeDiffItems(current, lines ? { [names[index]!]: lines } : {}, hunk, group);
+    const items = analyzeDiffItems(current, lines ? { [names[index]!]: lines } : {}, hunk);
     if (!items.length) return;
     event.preventDefault();
     showContextMenu(event, items);

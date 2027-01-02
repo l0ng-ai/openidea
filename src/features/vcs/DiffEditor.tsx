@@ -567,8 +567,6 @@ export interface DiffEditorProps {
   onStepDifference?: (dir: 1 | -1) => void;
   /** Delegates Next / Previous File across blocks in `CombinedDiffView`. */
   onStepFile?: (dir: 1 | -1) => void;
-  /** Files in the enclosing all-in-one comparison. */
-  analysisChange?: readonly DiffData[];
 }
 
 const VIEWER_OPTIONS = [
@@ -687,7 +685,6 @@ function TwoPaneDiff({
   onChunksChange,
   onStepDifference,
   onStepFile,
-  analysisChange,
   gitModes,
   metadataLoading,
 }: DiffEditorProps & { gitModes?: [string | null, string | null]; metadataLoading: boolean }) {
@@ -2648,11 +2645,9 @@ function TwoPaneDiff({
               ...(hunk.fromB < hunk.toB ? { [paneName(b)]: [{ first: hunk.fromB, last: hunk.toB - 1 }] } : {}),
             }
           : {},
-        analysisChange ?? input_.chain,
       );
     };
     const groups = [
-      analysisItems(),
       ...(hit ? contribs.map((c) => c.contextMenuItems?.({ side: hit.side, line }) ?? []) : []),
       originalRow ? [] : findUsagesItems(hit, pos),
       inclusion,
@@ -2696,6 +2691,7 @@ function TwoPaneDiff({
             ]
           : []),
       ],
+      analysisItems(),
     ].filter((g) => g.length);
     if (!groups.length) return;
     e.preventDefault();
