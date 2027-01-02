@@ -56,6 +56,7 @@ test("Compare Files keeps the tab title in pane order when swapping sides", asyn
   const left = toolbar.locator("..").locator(".cm-content").first();
   await expect(tab).toHaveAccessibleName("first.txt ↔ second.txt");
   await expect(left).toContainText("first file");
+  await expect(toolbar.getByRole("button", { name: "Apply All", exact: true })).toHaveCount(0);
   await swap.click();
   await expect(left).toContainText("second file");
   await expect(tab).toHaveAccessibleName("second.txt ↔ first.txt");
@@ -127,6 +128,18 @@ for (const fragment of [false, true]) {
     await expect(sides.first()).not.toContainText("const estimate = 4;");
 
     await expect(sides.last()).toHaveAttribute("contenteditable", "true");
+    const applyAll = toolbar.getByRole("button", { name: "Apply All", exact: true });
+    await toolbar.getByRole("button", { name: "Swap Sides", exact: true }).focus();
+    await page.keyboard.press("Tab");
+    await expect(applyAll).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(sides.last()).toBeFocused();
+    await expect(sides.last()).toContainText("const estimate = 3;");
+    await expect(applyAll).toBeDisabled();
+    await page.keyboard.press("Meta+z");
+    await expect(sides.last()).toContainText("const estimate = 4;");
+    await expect(applyAll).toBeEnabled();
+
     await viewer.getByTitle("Apply change to the right (Replace ›››)").first().click();
     await expect(sides.last()).toContainText("const estimate = 3;");
     if (fragment) {

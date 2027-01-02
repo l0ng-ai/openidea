@@ -12,6 +12,7 @@ import type {
 import { formatMessage, useTx } from "@/platform/i18n";
 import { commands, isCancelled, nextRequestId } from "@/platform/ipc";
 import { Button, Checkbox, Dialog, Icon, Input, Select, Tabs, T, selectableText } from "@/ui";
+import { useAgentErrorText } from "./agentErrorText";
 import type { SkillsBackend } from "./skillsModel";
 import page from "./SettingsPage.module.css";
 import styles from "./SkillsPage.module.css";
@@ -43,6 +44,7 @@ export function InstallSkillDialog({
   onClose: () => void;
 }) {
   const tx = useTx();
+  const errorText = useAgentErrorText();
   const [source, setSource] = useState("");
   const [scope, setScope] = useState<McpScope>("user");
   const [browseResult, setBrowseResult] = useState<RemoteSkillBrowseResult | null>(null);
@@ -247,7 +249,7 @@ export function InstallSkillDialog({
         {error && (
           <div className={page.error} role="alert">
             <Icon name="error" size={14} />
-            <span>{error}</span>
+            <span>{errorText(error)}</span>
           </div>
         )}
 

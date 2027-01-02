@@ -74,6 +74,7 @@ export interface DeploymentSettingsValid {
   defaultServer: string;
   defaultScope?: "project" | "global" | null;
   autoUpload: AutoUploadValid;
+  overwriteUpToDate: boolean;
   warnOnOverwrite: boolean;
   deleteRemote: boolean;
   preserveTimestamps: boolean;
@@ -142,6 +143,7 @@ export const DEFAULT_DEPLOYMENT: DeploymentSettingsValid = {
   groups: [],
   defaultServer: "",
   autoUpload: "never",
+  overwriteUpToDate: false,
   warnOnOverwrite: false,
   deleteRemote: false,
   preserveTimestamps: true,
@@ -266,6 +268,7 @@ export function validateDeployment(raw: unknown): DeploymentSettingsValid {
     defaultServer: text(o.defaultServer, d.defaultServer),
     ...(o.defaultScope === "global" || o.defaultScope === "project" ? { defaultScope: o.defaultScope } : {}),
     autoUpload: oneOf(o.autoUpload, ["never", "onExplicitSave", "always"] as const, d.autoUpload),
+    overwriteUpToDate: bool(o.overwriteUpToDate, d.overwriteUpToDate),
     warnOnOverwrite: bool(o.warnOnOverwrite, d.warnOnOverwrite),
     deleteRemote: bool(o.deleteRemote, d.deleteRemote),
     preserveTimestamps: bool(o.preserveTimestamps, d.preserveTimestamps),

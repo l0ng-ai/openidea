@@ -145,6 +145,35 @@ pub fn console_code_page() -> Option<u32> {
     }
 }
 
+/// The ANSI code page of the user's locale (936 for Chinese) when Windows' "Use Unicode UTF-8"
+/// option hides it from [`console_code_page`]. JVMs before 18 ask the locale rather than the
+/// system, so they go on writing GBK there. `None` without that option, and off Windows.
+pub fn locale_code_page() -> Option<u32> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Globalization::{GetLocaleInfoEx, LOCALE_IDEFAULTANSICODEPAGE, LOCALE_RETURN_NUMBER};
+        if console_code_page().is_some() {
+            return None;
+        }
+        let mut cp = 0u32;
+        // SAFETY: a null name is the user's locale; with LOCALE_RETURN_NUMBER the value is a
+        // DWORD, and the size is counted in UTF-16 units.
+        let written = unsafe {
+            GetLocaleInfoEx(
+                std::ptr::null(),
+                LOCALE_IDEFAULTANSICODEPAGE | LOCALE_RETURN_NUMBER,
+                (&raw mut cp).cast(),
+                (size_of::<u32>() / size_of::<u16>()) as i32,
+            )
+        };
+        (written > 0 && !matches!(cp, 0 | 65001)).then_some(cp)
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// Whether every character of code page `cp` is one byte, so text in it can be decoded
 /// piece by piece.
 #[cfg(windows)]

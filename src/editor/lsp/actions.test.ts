@@ -354,6 +354,8 @@ describe("Implement Methods and Override Methods", () => {
       action("Add unimplemented methods", "quickfix", { pid: "0", rid: "0" }),
       action("Implement missing members", "quickfix", { id: "add_impl_missing_members:QuickFix:0" }),
       action("Implement interface 'Shape'", "quickfix"),
+      action("Add missing imports", "source.addMissingImports"),
+      action("Add all missing imports", "quickfix"),
       action("Organize imports", "source.organizeImports", "opaque"),
     ];
     expect(await offered("code.implementMethods", actions)).toEqual([
@@ -361,6 +363,15 @@ describe("Implement Methods and Override Methods", () => {
       "Implement missing members",
       "Implement interface 'Shape'",
     ]);
+  });
+
+  it("does not offer Add missing imports in Generate", async () => {
+    const actions = [
+      action("Add missing imports", "source.addMissingImports"),
+      action("Add missing imports", "quickfix"),
+      action("Implement members", "quickfix"),
+    ];
+    expect(await offered("code.generate", actions)).toEqual(["Implement members"]);
   });
 
   it("does not offer implementing as overriding", async () => {

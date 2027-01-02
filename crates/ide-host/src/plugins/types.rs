@@ -202,6 +202,9 @@ pub struct PluginInfo {
     /// Setting-derived readable folders (`fs.read:setting:`), approved in Settings.
     #[serde(default)]
     pub fs_read_settings: Vec<PluginFsReadSetting>,
+    /// Saved SSH hosts the user allowed per host for `ssh.sftp` / `ssh.exec`.
+    #[serde(default)]
+    pub ssh_hosts: Vec<PluginSshHostGrant>,
     /// What it contributes while live (point + label).
     pub contributions: Vec<ContributionInfo>,
     /// `activation` events of the manifest.
@@ -220,6 +223,17 @@ pub struct PluginInfo {
     pub dependents: Vec<DependentInfo>,
     /// `[[extension-points]]` this plugin declares while it is live.
     pub extension_points: Vec<ExtensionPointInfo>,
+}
+
+/// A saved SSH configuration allowed per host for this plugin (`ssh.sftp` / `ssh.exec`, API 1.28).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginSshHostGrant {
+    pub id: String,
+    pub name: String,
+    pub label: String,
+    /// True if the SSH configuration has since been deleted or its host/port/user changed.
+    pub missing: bool,
 }
 
 /// A plugin another one requires.

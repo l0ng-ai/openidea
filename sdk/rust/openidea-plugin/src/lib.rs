@@ -380,6 +380,18 @@ pub mod diagnostics_bindings {
     });
 }
 
+/// The optional `hover-image-provider` export (API 1.28): hover that can show a picture.
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod hover_image_bindings {
+    wit_bindgen::generate!({
+        world: "hover-image-exports", path: "wit", pub_export_macro: true,
+        export_macro_name: "__export_hover_image_world",
+        default_bindings_module: "openidea_plugin::hover_image_bindings",
+        with: { "openidea:plugin/types@1.28.0": crate::bindings::openidea::plugin::types },
+    });
+}
+
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)]
 pub mod hover_bindings {
@@ -606,6 +618,9 @@ macro_rules! __optional_exports {
     };
     (rendered_doc, $plugin:ty, $component:ident) => {
         $crate::__rendered_doc_exports!($plugin, $component);
+    };
+    (hover_image, $plugin:ty, $component:ident) => {
+        $crate::__hover_image_exports!($plugin, $component);
     };
     (hover, $plugin:ty, $component:ident) => {
         $crate::__hover_exports!($plugin, $component);
@@ -1202,6 +1217,31 @@ macro_rules! __rendered_doc_exports {
     };
 }
 
+/// `register_plugin!(T, hover_image)`: `T` also exports
+/// [`HoverProvider::hover_image`](crate::hover::HoverProvider::hover_image).
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __hover_image_exports {
+    ($plugin:ty, $component:ident) => {
+        impl $crate::hover_image_bindings::exports::openidea::plugin::hover_image_provider::Guest for $component {
+            fn hover(
+                doc: $crate::hover_image_bindings::exports::openidea::plugin::hover_image_provider::Document,
+                at: $crate::bindings::openidea::plugin::types::Position,
+            ) -> ::core::option::Option<
+                $crate::hover_image_bindings::exports::openidea::plugin::hover_image_provider::HoverContent,
+            > {
+                $crate::__rt::hover_image::<$plugin>(doc, at)
+            }
+        }
+        #[allow(dead_code)]
+        fn __z_export_hover_image() {
+            $crate::hover_image_bindings::__export_hover_image_world!(
+                $component with_types_in $crate::hover_image_bindings
+            );
+        }
+    };
+}
+
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __hover_exports {
@@ -1735,6 +1775,19 @@ pub mod __rt {
         let doc = crate::providers::Document { path: d.path, language: d.language, version: d.version, text: d.text };
         with::<T, _>(|p| p.hover(&doc, at(pos)))
             .map(|h| w::HoverContent { markdown: h.markdown, range: h.range.map(crate::host::__range_to) })
+    }
+
+    pub fn hover_image<T: Plugin + crate::hover::HoverProvider + Default>(
+        d: crate::hover_image_bindings::exports::openidea::plugin::hover_image_provider::Document,
+        pos: b::types::Position,
+    ) -> Option<crate::hover_image_bindings::exports::openidea::plugin::hover_image_provider::HoverContent> {
+        use crate::hover_image_bindings::exports::openidea::plugin::hover_image_provider as w;
+        let doc = crate::providers::Document { path: d.path, language: d.language, version: d.version, text: d.text };
+        with::<T, _>(|p| p.hover_image(&doc, at(pos))).map(|h| w::HoverContent {
+            markdown: h.hover.markdown,
+            range: h.hover.range.map(crate::host::__range_to),
+            image: h.image,
+        })
     }
 
     pub fn syntax_decorations<T: Plugin + crate::syntax_decorations::SyntaxDecorations + Default>(

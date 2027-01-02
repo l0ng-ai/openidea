@@ -154,10 +154,16 @@ export function VcsFallback() {
         ref={ref}
         variant="title"
         className={styles.widget}
+        data-vcs-fallback=""
+        tooltip="Version Control"
+        aria-label={tx("Version Control")}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
       >
+        <span data-vcs-symbol="">
+          <Icon name="branch" size={16} />
+        </span>
         <span className={styles.widgetText} data-toolbar-label="">
           <T>Version Control</T>
         </span>

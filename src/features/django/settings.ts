@@ -12,6 +12,7 @@ import { call, commands, type Range } from "@/platform/ipc";
 import { ipcPath } from "@/platform/paths";
 import { useProject } from "@/platform/project";
 import { masks } from "./pyscan";
+import { templateText } from "./templateSnapshot";
 
 export interface SettingDeclaration {
   name: string;
@@ -211,7 +212,34 @@ export function settingsQualifiers(lines: readonly string[]): Set<string> {
   return out;
 }
 
+const qualifiersByDoc = new WeakMap<Text, Set<string>>();
+
+/** The file's `settings` qualifiers, read from its snapshot once and reused by probes and completion. */
+function docQualifiers(doc: Text): Set<string> {
+  let q = qualifiersByDoc.get(doc);
+  if (!q) {
+    const text = templateText(doc);
+    // Necessary condition: every recognized import contains "django". False positives only cost the scan.
+    q = text.includes("django") ? settingsQualifiers(doc.toJSON()) : new Set<string>();
+    qualifiersByDoc.set(doc, q);
+  }
+  return q;
+}
+
 const SETTING_ACCESS = /([A-Za-z_][\w.]*)\.(\w*)$/;
+
+/** Whether `offset` lies in a word on its line that is preceded by a `.` (`settings.DE|BUG`). */
+function settingWordAt(doc: Text, offset: number): boolean {
+  if (offset < 0 || offset > doc.length) return false;
+  const line = doc.lineAt(offset);
+  const text = line.text;
+  const col = offset - line.from;
+  let from = col;
+  while (from > 0 && /\w/.test(text[from - 1]!)) from--;
+  let to = col;
+  while (to < text.length && /\w/.test(text[to]!)) to++;
+  return from < to && from > 0 && text[from - 1] === ".";
+}
 
 /** `settings.DE` and its aliases before the caret, when it completes a settings attribute. */
 export function settingAccessAt(
@@ -236,8 +264,31 @@ export function settingAccessAt(
   return { qualifier, word, from: offset - word.length };
 }
 
+/** `settings.DE` and its aliases before the caret in a document snapshot, reusing its cached qualifiers. */
+export function settingAccessIn(doc: Text, offset: number): { qualifier: string; word: string; from: number } | null {
+  const start = Math.max(0, offset - 500);
+  const before = doc.sliceString(start, offset);
+  const m = SETTING_ACCESS.exec(before);
+  if (!m) return null;
+  if (!docQualifiers(doc).has(m[1]!)) return null;
+  const prefix = doc.sliceString(0, offset);
+  const at = start + m.index;
+  if (at > 0) {
+    if (/[\w.]/.test(prefix[at - 1]!)) return null;
+    let b = at - 1;
+    while (b >= 0 && /\s/.test(prefix[b]!)) b--;
+    if (b >= 0 && prefix[b] === ".") return null;
+  }
+  if (masks(prefix).bare.slice(at, offset) !== m[0]) return null;
+  return { qualifier: m[1]!, word: m[2]!, from: offset - m[2]!.length };
+}
+
 /** The setting name under `offset` (`settings.DEBUG`), when it is a module-level attribute of `settings`. */
-export function settingReferenceAt(text: string, offset: number): { name: string; from: number; to: number } | null {
+export function settingReferenceAt(
+  text: string,
+  offset: number,
+  qualifiers?: ReadonlySet<string>,
+): { name: string; from: number; to: number } | null {
   if (offset < 0 || offset > text.length) return null;
   let from = offset;
   let to = offset;
@@ -250,14 +301,32 @@ export function settingReferenceAt(text: string, offset: number): { name: string
   while (b >= 0 && /\s/.test(text[b]!)) b--;
   if (b >= 0 && text[b] === ".") return null;
   const qualifier = text.slice(qStart, from - 1);
-  if (!settingsQualifiers(text.split("\n")).has(qualifier)) return null;
+  if (!(qualifiers ?? settingsQualifiers(text.split("\n"))).has(qualifier)) return null;
   const { bare } = masks(text);
   if (bare.slice(from, to) !== text.slice(from, to) || bare.slice(qStart, from - 1) !== qualifier) return null;
   return { name: text.slice(from, to), from, to };
 }
 
+/** The setting name under `offset` in a document snapshot, reusing its cached qualifiers. */
+export function settingReferenceIn(doc: Text, offset: number): { name: string; from: number; to: number } | null {
+  if (!settingWordAt(doc, offset)) return null;
+  return settingReferenceAt(templateText(doc), offset, docQualifiers(doc));
+}
+
 export async function settingsNavigation(text: string, offset: number): Promise<NavigationMatch | null> {
   const at = settingReferenceAt(text, offset);
+  if (!at) return null;
+  const declarations = (await projectSettings()).filter((d) => d.name === at.name);
+  if (!declarations.length) return null;
+  return {
+    from: at.from,
+    to: at.to,
+    targets: declarations.map(({ path, range, name }) => ({ path, range, name })),
+  };
+}
+
+export async function settingsNavigationIn(doc: Text, offset: number): Promise<NavigationMatch | null> {
+  const at = settingReferenceIn(doc, offset);
   if (!at) return null;
   const declarations = (await projectSettings()).filter((d) => d.name === at.name);
   if (!declarations.length) return null;
@@ -277,7 +346,7 @@ export async function settingsCompletion(ctx: CompletionContext): Promise<Comple
   const before = ctx.state.sliceDoc(Math.max(0, ctx.pos - 500), ctx.pos);
   if (!SETTING_ACCESS.test(before)) return null;
   if (!mentionsDjangoSettings(ctx.state.doc)) return null;
-  const access = settingAccessAt(ctx.state.doc.toString(), ctx.pos);
+  const access = settingAccessIn(ctx.state.doc, ctx.pos);
   if (!access) return null;
   const declarations = await projectSettings();
   if (ctx.aborted || !declarations.length) return null;

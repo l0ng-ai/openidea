@@ -17,9 +17,10 @@ struct Hunk {
     base: String,
     /// The hunk's last text before it was gone.
     text: String,
-    /// The hunk was a whole file that did not exist before the agent, and whether an edit
-    /// of the agent's named it.
-    new_file: Option<bool>,
+    /// The hunk was a whole file that did not exist before the agent.
+    new_file: bool,
+    /// An edit of the agent's named the file.
+    confirmed: bool,
 }
 
 struct File {
@@ -37,8 +38,10 @@ pub(super) struct Memory {
 pub(super) struct Restored {
     /// The new text with the returned hunks still at their base: the rest of the change.
     pub rest: String,
-    /// The file is new again: whether its author was confirmed.
-    pub new_file: Option<bool>,
+    /// The file is new again.
+    pub new_file: bool,
+    /// An edit of the agent's named the file while each of the hunks waited.
+    pub confirmed: bool,
 }
 
 fn lines(text: &str) -> Vec<&str> {
@@ -71,18 +74,19 @@ impl Memory {
     pub fn restore(&mut self, path: &Path, before: &str, after: &str) -> Option<Restored> {
         let file = self.files.get_mut(path)?;
         if before.is_empty()
-            && let Some(i) = file.hunks.iter().rposition(|h| h.new_file.is_some() && h.text == after)
+            && let Some(i) = file.hunks.iter().rposition(|h| h.new_file && h.text == after)
         {
-            let new_file = file.hunks.remove(i).and_then(|h| h.new_file);
-            return Some(Restored { rest: String::new(), new_file });
+            let confirmed = file.hunks.remove(i).is_some_and(|h| h.confirmed);
+            return Some(Restored { rest: String::new(), new_file: true, confirmed });
         }
         let edits = diff_hunks(before, after);
         let (old, new) = (lines(before), lines(after));
         // Ranges of `after` and the base text they stand for.
         let mut found: Vec<(usize, usize, String)> = Vec::new();
+        let mut confirmed = true;
         for i in (0..file.hunks.len()).rev() {
             let h = &file.hunks[i];
-            if h.new_file.is_some() {
+            if h.new_file {
                 continue;
             }
             let (base, text) = (lines(&h.base), lines(&h.text));
@@ -95,6 +99,7 @@ impl Memory {
                 && new.get(end) == old.get(h.at + base.len());
             if returned && found.iter().all(|(from, until, _)| end <= *from || to >= *until) {
                 found.push((to, end, h.base.clone()));
+                confirmed &= h.confirmed;
                 file.hunks.remove(i);
             }
         }
@@ -106,7 +111,7 @@ impl Memory {
         for (from, until, base) in &found {
             rest.splice(*from..*until, lines(base));
         }
-        Some(Restored { rest: rest.concat(), new_file: None })
+        Some(Restored { rest: rest.concat(), new_file: false, confirmed })
     }
 
     /// Moves the remembered places along with a change of the file.
@@ -128,7 +133,7 @@ impl Memory {
         let mut gone = Vec::new();
         match base {
             None if after.is_empty() && !before.is_empty() => {
-                gone.push((0, String::new(), before.to_owned(), Some(confirmed)));
+                gone.push((0, String::new(), before.to_owned()));
             }
             None => {}
             Some(base) => {
@@ -143,7 +148,7 @@ impl Memory {
                     let to = moved(start, &edits);
                     let end = to + was.len();
                     if new.get(to..end) == Some(&was[..]) && new.get(end) == old.get(start + len) {
-                        gone.push((to, h.old_text.clone(), old[start..start + len].concat(), None));
+                        gone.push((to, h.old_text.clone(), old[start..start + len].concat()));
                     }
                 }
             }
@@ -154,9 +159,9 @@ impl Memory {
         let file =
             self.files.entry(path.to_owned()).or_insert_with(|| File { text: String::new(), hunks: VecDeque::new() });
         after.clone_into(&mut file.text);
-        for (at, base, text, new_file) in gone {
+        for (at, old, text) in gone {
             self.seq += 1;
-            file.hunks.push_back(Hunk { seq: self.seq, at, base, text, new_file });
+            file.hunks.push_back(Hunk { seq: self.seq, at, base: old, text, new_file: base.is_none(), confirmed });
             if file.hunks.len() > MAX_PER_FILE {
                 file.hunks.pop_front();
             }

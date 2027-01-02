@@ -25,10 +25,17 @@
   line-height: normal;
   transform: translateY(-50%);
 }
+/* xterm paints its theme background on the root, viewport and scrollable element inline. */
+.xterm {
+  background-color: var(--xterm-surface, var(--bg-console)) !important;
+}
 /* xterm draws scrollback in a sibling of this background layer. */
 .xterm .xterm-viewport {
   overflow-y: hidden;
-  background-color: var(--bg-console) !important;
+  background-color: var(--xterm-surface, var(--bg-console)) !important;
+}
+.xterm .xterm-scrollable-element {
+  background-color: var(--xterm-surface, var(--bg-console)) !important;
 }
 .xterm-screen {
   isolation: isolate;

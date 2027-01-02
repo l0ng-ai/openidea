@@ -317,6 +317,29 @@ async fn without_a_refresh_token_the_access_token_is_kept_until_it_expires() {
 }
 
 #[tokio::test]
+async fn an_expired_sign_in_is_told_once_until_the_next_one() {
+    let tmp = tempfile::tempdir().unwrap();
+    let all = sign_ins(tmp.path());
+    let server = Server::start(Setup::default()).await;
+    let mut servers = [configured(&server.url())];
+    assert!(all.newly_expired(&servers, None).is_empty(), "never signed in");
+    for _ in 0..2 {
+        *server.refusal.lock() = None;
+        sign_in(&all, &server).await.unwrap();
+        assert!(all.newly_expired(&servers, None).is_empty());
+        age(&all, Duration::from_secs(3600));
+        *server.refusal.lock() = Some("invalid_grant");
+        all.prepare(&servers, None).await;
+        servers[0].enabled = false;
+        assert!(all.newly_expired(&servers, None).is_empty(), "sessions do not get it anyway");
+        servers[0].enabled = true;
+        assert_eq!(all.newly_expired(&servers, None), [&servers[0]]);
+        all.prepare(&servers, None).await;
+        assert!(all.newly_expired(&servers, None).is_empty(), "the user knows");
+    }
+}
+
+#[tokio::test]
 async fn a_token_the_server_ended_early_is_replaced() {
     let tmp = tempfile::tempdir().unwrap();
     let all = sign_ins(tmp.path());

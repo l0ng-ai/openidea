@@ -14,14 +14,15 @@ use ide_agent::{
     AgentMarketplaceBrowseResult, AgentMemoryCatalog, AgentMemoryOverrides, AgentMemorySettings, AgentModelCatalog,
     AgentPluginCatalog, AgentPluginPreview, AgentPluginSettings, AgentProbe, AgentPrompt, AgentProvider,
     AgentProviderMemoryPolicy, AgentQueued, AgentRecordedChange, AgentRecoveryReport, AgentSkillMode, AgentSkillPolicy,
-    AgentSkillState, AgentStagedAttachment, AgentTask, AutoMemoryMode, AutomationRun, AutomationRunsPage,
-    AutomationSnapshot, AutomationTrigger, AutomationWorkspace, ClaudeAuthStatus, CopilotAuthStatus,
-    CreateAgentMemoryInput, CreateSessionScheduleInput, CustomAgentInput, ExternalSession, InstallAgentPluginRequest,
-    InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource, McpImportSelection, McpProbeResult,
-    McpRegistryPage, McpScope, McpServer, McpServerInput, McpTransport, NewAgentBatch, NewAgentBatchTarget,
-    NewAgentTask, ObservabilityCatalog, ObservabilityScope, OtelExportResult, PromoteAgentMemoryInput,
-    RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput, SessionObservabilityReport, SessionSchedule,
-    SessionScope, SkillsPolicy, WorkspaceObservabilityFilter, WorkspaceObservabilityReport,
+    AgentSkillState, AgentStagedAttachment, AgentTask, AgentTaskSearchResult, AutoMemoryMode, AutomationRun,
+    AutomationRunsPage, AutomationSnapshot, AutomationTrigger, AutomationWorkspace, ClaudeAuthStatus,
+    CopilotAuthStatus, CreateAgentMemoryInput, CreateSessionScheduleInput, CustomAgentInput, ExternalSession,
+    InstallAgentPluginRequest, InstallRemoteSkillRequest, Isolation, LoginLaunch, McpExternalSource,
+    McpImportSelection, McpProbeResult, McpRegistryPage, McpScope, McpServer, McpServerInput, McpTransport,
+    NewAgentBatch, NewAgentBatchTarget, NewAgentTask, ObservabilityCatalog, ObservabilityScope, OtelExportResult,
+    PromoteAgentMemoryInput, RemoteSkillBrowseResult, RemoteSkillPreview, SaveAutomationInput,
+    SessionObservabilityReport, SessionSchedule, SessionScope, SkillsPolicy, WorkspaceObservabilityFilter,
+    WorkspaceObservabilityReport,
 };
 use ide_command::command;
 use ide_core::error::ErrorKind;
@@ -744,6 +745,26 @@ pub async fn agent_search_history(
     let result = tokio::select! {
         () = cancel.cancelled() => Err(IdeError::cancelled()),
         result = agents.search_history(&query, limit.min(100)) => result,
+    };
+    host.end_request(request);
+    result
+}
+
+/// Searches the messages of one saved task and its subagents. `cancel_request(request)` ends it.
+#[command(trust = always)]
+pub async fn agent_search_task(
+    host: &Host,
+    window: &str,
+    request: RequestId,
+    task: String,
+    query: String,
+    limit: u32,
+) -> IdeResult<AgentTaskSearchResult> {
+    let agents = host.project(window)?.agents.clone();
+    let cancel = host.begin_project_request(window, request);
+    let result = tokio::select! {
+        () = cancel.cancelled() => Err(IdeError::cancelled()),
+        result = agents.search_task(&task, &query, limit.min(100)) => result,
     };
     host.end_request(request);
     result
@@ -4880,6 +4901,7 @@ ide_command::domain!(
     agent_rollback,
     agent_rollback_changes,
     agent_search_history,
+    agent_search_task,
     agent_send_queued_now,
     agent_session_observability,
     agent_session_schedule_create,

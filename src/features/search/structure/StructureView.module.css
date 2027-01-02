@@ -122,6 +122,9 @@
 .popupList > * {
   flex: 1;
 }
+:global(:root[data-glass]) .popupToolbar {
+  background: transparent;
+}
 .popupToolbar {
   display: flex;
   flex: none;

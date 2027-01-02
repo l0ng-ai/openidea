@@ -2845,6 +2845,83 @@ fn patch_overwrites_the_files_it_creates_only_when_asked() {
     assert!(!repo.patch_preview(created).unwrap()[0].applies);
 }
 
+fn unmerged_patch(
+    conflict: &str,
+    base: &[(&str, &str)],
+    mv: Option<(&str, &str)>,
+    patch: &[(&str, &str)],
+    extra: &[(&str, &str)],
+) -> (Fixture, Repo, String) {
+    let fx = Fixture::new();
+    let put = |f: &[(&str, &str)]| f.iter().for_each(|&(k, v)| fx.write(k, v));
+    put(base);
+    let root = fx.commit_all("base");
+    fx.git(&["switch", "-q", "-c", "patch-src"]);
+    if let Some((from, to)) = mv {
+        fx.git(&["mv", from, to]);
+    }
+    put(patch);
+    let commit = fx.commit_all("patch");
+    fx.git(&["switch", "-q", "-c", "side", &root]);
+    fx.write(conflict, "theirs\n");
+    fx.commit_all("side");
+    fx.git(&["switch", "-q", "main"]);
+    fx.write(conflict, "ours\n");
+    put(extra);
+    fx.commit_all("main");
+    let repo = fx.repo();
+    let patch = repo.create_commits_patch(&[commit], false).unwrap();
+    assert!(repo.merge("side").is_err());
+    (fx, repo, patch)
+}
+
+#[test]
+fn apply_patch_errors_when_patch_touches_an_unmerged_file() {
+    let base = [("a.txt", "base\n"), ("b.txt", "base\n")];
+    let (fx, repo, patch) = unmerged_patch("a.txt", &base, None, &[("a.txt", "pa\n"), ("b.txt", "pb\n")], &[]);
+    fx.write("b.txt", "staged\n");
+    fx.git(&["add", "b.txt"]);
+    assert!(repo.apply_patch(&patch).is_err());
+    assert_eq!(fx.read("b.txt"), "staged\n");
+    assert_eq!(fx.git(&["diff", "--cached", "--name-only", "--", "b.txt"]), "b.txt");
+    assert_eq!(fx.git(&["show", ":b.txt"]), "staged");
+}
+
+#[test]
+fn apply_patch_overwriting_restores_set_aside_files_when_patch_touches_unmerged() {
+    let (fx, repo, patch) =
+        unmerged_patch("a.txt", &[("a.txt", "base\n")], None, &[("a.txt", "pa\n"), ("new.txt", "patch\n")], &[]);
+    fx.write("new.txt", "keep me\n");
+    assert!(repo.apply_patch_overwriting(&patch, None).is_err());
+    assert_eq!(fx.read("new.txt"), "keep me\n");
+}
+
+#[test]
+fn apply_patch_allows_new_conflicts_when_another_file_is_unmerged() {
+    let base = [("a.txt", "base\n"), ("b.txt", "base\n"), ("c.txt", "base\n")];
+    let edits = [("b.txt", "patched-b\n"), ("c.txt", "patched-c\n")];
+    let (fx, repo, patch) = unmerged_patch("a.txt", &base, None, &edits, &[("c.txt", "ours-c\n")]);
+    let outcome = repo.apply_patch(&patch).unwrap();
+    assert_eq!(outcome.applied, ["b.txt"]);
+    assert_eq!(outcome.conflicts, ["c.txt"]);
+    assert_eq!(fx.read("b.txt"), "patched-b\n");
+    assert!(fx.read("c.txt").contains("<<<<<<<"));
+}
+
+#[test]
+fn apply_patch_allows_conflicting_rename_onto_unmerged_destination() {
+    let base = [("old.txt", "line1\nline2\nline3\nline4\nline5\n")];
+    let edits = [("dst.txt", "line1\nline2\nline3\nline4\nline5-patched\n")];
+    let extra = [("old.txt", "line1\nline2\nline3\nline4\nline5-ours\n")];
+    let (fx, repo, patch) = unmerged_patch("dst.txt", &base, Some(("old.txt", "dst.txt")), &edits, &extra);
+    let outcome = repo.apply_patch(&patch).unwrap();
+    assert!(outcome.applied.is_empty());
+    assert_eq!(outcome.conflicts, ["dst.txt"]);
+    assert!(!fx.exists("old.txt"));
+    let dst = fx.read("dst.txt");
+    assert!(dst.contains("line5-patched") && dst.contains("<<<<<<<"));
+}
+
 #[test]
 fn selected_patch_keeps_its_conflict_sides_as_files_are_resolved() {
     let fx = Fixture::new();

@@ -6,7 +6,8 @@
 
 use russh::server::{self, Auth, ChannelOpenHandle, Msg, Server as _, Session};
 use russh::{Channel, ChannelId};
-use russh_sftp::protocol::{Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, Status, StatusCode, Version};
+pub use russh_sftp::protocol::StatusCode;
+use russh_sftp::protocol::{Attrs, Data, File, FileAttributes, Handle, Name, OpenFlags, Status, Version};
 use std::collections::HashMap;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -43,6 +44,8 @@ struct SftpThrottleInner {
     fail_writes: bool,
     writes: AtomicU64,
     reads: AtomicU64,
+    stats: AtomicU64,
+    stat_refusal: tokio::sync::Mutex<Option<StatusCode>>,
 }
 
 impl Default for SftpThrottle {
@@ -59,6 +62,8 @@ impl SftpThrottle {
                 fail_writes,
                 writes: AtomicU64::new(0),
                 reads: AtomicU64::new(0),
+                stats: AtomicU64::new(0),
+                stat_refusal: tokio::sync::Mutex::new(None),
             }),
         }
     }
@@ -69,6 +74,16 @@ impl SftpThrottle {
 
     pub fn reads(&self) -> u64 {
         self.inner.reads.load(Ordering::SeqCst)
+    }
+
+    /// How often `SSH_FXP_STAT` was asked about something other than a folder.
+    pub fn stats(&self) -> u64 {
+        self.inner.stats.load(Ordering::SeqCst)
+    }
+
+    /// The error those requests get, if any. They wait for their answer while the guard is held.
+    pub async fn stat_refusal(&self) -> tokio::sync::MutexGuard<'_, Option<StatusCode>> {
+        self.inner.stat_refusal.lock().await
     }
 
     async fn began_write(&self) -> Result<(), StatusCode> {
@@ -447,6 +462,12 @@ impl russh_sftp::server::Handler for Sftp {
 
     async fn stat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
         let p = self.local(&path);
+        if !p.is_dir() {
+            self.throttle.inner.stats.fetch_add(1, Ordering::SeqCst);
+            if let Some(refusal) = *self.throttle.stat_refusal().await {
+                return Err(refusal);
+            }
+        }
         let attrs = std::fs::metadata(&p).map(|m| FileAttributes::from(&m)).map_err(code)?;
         Ok(Attrs { id, attrs })
     }

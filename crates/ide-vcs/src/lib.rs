@@ -1077,6 +1077,7 @@ mod conflict_resolution;
 mod diff;
 mod external_diff;
 mod history;
+mod host_login;
 mod ignore;
 mod index_writes;
 mod log_index;
@@ -1116,11 +1117,12 @@ mod write;
 pub use backend::{Backend, BackendProvider, ExternalUpdate, UpdateSummary, UpdatedItem};
 pub use cherry_pick_plan::CherryPickOptions;
 pub use cli::{
-    GitCommandObserver, askpass_env, detected_git_executable, filter_overrides_from, git_version, restrict,
-    set_askpass_env, set_default_git_executable, set_git_command_observer,
+    GitCommandObserver, LOGIN_PROGRAM, askpass_env, detected_git_executable, filter_overrides_from, git_version,
+    restrict, set_askpass_env, set_default_git_executable, set_git_command_observer,
 };
 pub use diff::build_partial_patch;
 pub use external_diff::{ExternalDiffSide, launch_external_diff};
+pub use host_login::{saved_login, user_identity};
 pub use ide_core::error::{PushRefResult, PushRefStatus, PushReport};
 pub use ignore::{IgnoreDestination, add_to_ignore};
 pub use incoming::IncomingRefsReport;

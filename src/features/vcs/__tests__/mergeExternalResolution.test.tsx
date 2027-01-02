@@ -1,3 +1,5 @@
+import { undo } from "@codemirror/commands";
+import { EditorView } from "@codemirror/view";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FileStatus, MergeVersions } from "@/bindings";
@@ -8,6 +10,8 @@ import { registerMergeActions } from "../mergeActions";
 import {
   conflictStateInVcs,
   installMergeTabSync,
+  mergeDraft,
+  setMergeDraft,
   isConflictResolvedInVcs,
   trackMountedMergeEditor,
 } from "../mergeSync";
@@ -108,8 +112,54 @@ describe("MergeEditor external conflict resolution", () => {
     unregisterActions?.();
     unregisterActions = null;
     provideEditorService(undefined);
+    setMergeDraft(mergeInput(FILE_PATH).key, null);
     resetVcs();
     vi.restoreAllMocks();
+  });
+
+  it("keeps decisions and manual edits when switching away and back to the merge tab", async () => {
+    setConflictedRepo();
+    const input = mergeInput(FILE_PATH);
+    const tab = render(<MergeEditor input={input} />);
+    await screen.findByText("No changes, 1 conflict", {}, { timeout: 5000 });
+    fireEvent.click(document.querySelector(".cm-merge-accept")!, { metaKey: true });
+    await screen.findByText("All conflicts resolved");
+    const result = () =>
+      EditorView.findFromDOM(screen.getByRole("region", { name: "Result" }).querySelector(".cm-content")!)!;
+    act(() => result().dispatch({ changes: { from: 0, insert: "manual\n" } }));
+    const edited = result().state.doc.toString();
+    expect(edited).toContain("manual\nline1\nours\n");
+
+    tab.unmount();
+    expect(mergeDraft(input.key)).toBeDefined();
+    render(<MergeEditor input={input} />);
+    await screen.findByRole("region", { name: "Result" });
+    await waitFor(() => expect(result().state.doc.toString()).toBe(edited));
+    expect(screen.getByText("All conflicts resolved")).toBeInTheDocument();
+    act(() => {
+      undo(result());
+    });
+    expect(result().state.doc.toString()).toBe(versions.ours);
+    act(() => {
+      undo(result());
+    });
+    expect(result().state.doc.toString()).toBe(versions.base);
+    expect(mergeDraft(input.key)).toBeUndefined();
+  });
+
+  it("keeps an unmounted draft read-only for Apply after the conflict changes", async () => {
+    setConflictedRepo();
+    const input = mergeInput(FILE_PATH);
+    const tab = render(<MergeEditor input={input} />);
+    await screen.findByText("No changes, 1 conflict");
+    fireEvent.click(document.querySelector(".cm-merge-accept")!, { metaKey: true });
+    await screen.findByText("All conflicts resolved");
+    tab.unmount();
+    vi.mocked(commands.vcsConflictVersions).mockResolvedValue({ status: "ok", data: { ...versions, ours: "changed" } });
+    render(<MergeEditor input={input} />);
+    await screen.findByText("Merge conflicts changed on disk.");
+    expect(screen.getByRole("button", { name: "Apply" })).toBeDisabled();
+    expect(mergeDraft(input.key)?.result.doc.toString()).toBe(versions.ours);
   });
 
   it("closes the merge editor tab when the conflict is resolved and committed externally", async () => {

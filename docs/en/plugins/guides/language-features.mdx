@@ -45,6 +45,7 @@ checks.
 | `code-actions`                                                                                                                                                                                             | `providers`, `file-actions`  | see [Diagnostics](/en/plugins/guides/diagnostics)          | 1.0  |
 | `semantic-tokens`                                                                                                                                                                                          | `semantic-tokens-provider`   | `semantic_tokens::SemanticTokens`, `semantic_tokens`       | 1.3  |
 | `hover`                                                                                                                                                                                                    | `hover-provider`             | `hover::HoverProvider`, `hover`                            | 1.3  |
+| `hover` with a picture of the project                                                                                                                                                                      | `hover-image-provider`       | `hover::HoverProvider`, `hover_image`                      | 1.28 |
 | `inlay-hints`                                                                                                                                                                                              | `inlay-hints-provider`       | `inlay_hints::InlayHints`, `inlay_hints`                   | 1.3  |
 | `diagnostics`                                                                                                                                                                                              | `diagnostics-provider`       | see [Diagnostics](/en/plugins/guides/diagnostics)          | 1.3  |
 | `formatting`, `signature-help`, `document-highlights`, `document-links`, `code-lenses`, `selection-ranges`, `folding`, `colors`, `document-symbols`, `implementation`, `type-definition`, `gutter-actions` | `language-features`          | `language_features::LanguageFeatures`, `language_features` | 1.4  |
@@ -211,6 +212,20 @@ at most 65,536 per document.
 plugins together and shows the server's hover first, then each plugin's below a rule.
 `Hover::new(markdown).range(range)` names the text the hover describes (used when the
 server names none). At most 64 KiB of Markdown per plugin.
+
+To show a picture of the project below the text (API 1.28), override `hover_image` and
+register it: `register_plugin!(T, hover_image)`.
+
+```rust
+fn hover_image(&mut self, doc: &Document, at: Position) -> Option<ImageHover> {
+    self.hover(doc, at).map(|hover| hover.image("assets/logo.png"))
+}
+```
+
+The path is absolute or relative to the project root, and the IDE reads the file: the plugin
+returns no HTML, and URLs are not fetched. It needs the `project.read` capability and a trusted
+project. PNG, JPEG, GIF and WebP files up to 10 MiB and 32 megapixels are shown; for anything
+else, and for a path outside the project, only the text shows.
 
 ## Inlay hints
 

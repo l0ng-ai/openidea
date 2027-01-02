@@ -1565,6 +1565,97 @@ pub struct DatabaseQueryResult {
     pub elapsed_ms: u64,
 }
 
+/// Authentication method configured for a saved SSH host (API 1.28).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SshAuthKind {
+    Password,
+    KeyPair,
+    #[default]
+    OpenSsh,
+}
+
+/// Non-secret summary of a saved SSH configuration (API 1.28).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshHostInfo {
+    pub id: String,
+    pub name: String,
+    pub label: String,
+    pub host: String,
+    pub port: Option<u16>,
+    pub user: String,
+    pub auth: SshAuthKind,
+    pub start_directory: String,
+    pub has_proxy: bool,
+}
+
+/// Metadata of a remote file or directory over SFTP (API 1.28).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshRemoteEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub is_symlink: bool,
+    pub size: u64,
+    pub mtime: Option<u32>,
+    pub permissions: String,
+}
+
+/// Request to upload a local file over SFTP to a saved SSH host (API 1.28).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshUploadRequest {
+    pub host_id: String,
+    pub local_path: String,
+    pub remote_path: String,
+    pub preserve_mtime: bool,
+    pub timeout_ms: Option<u32>,
+}
+
+/// Request to download a remote file over SFTP to a local path (API 1.28).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshDownloadRequest {
+    pub host_id: String,
+    pub remote_path: String,
+    pub local_path: String,
+    pub timeout_ms: Option<u32>,
+}
+
+/// Result of an SFTP upload or download (API 1.28).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshTransferResult {
+    pub remote_path: String,
+    pub bytes: u64,
+    pub elapsed_ms: u64,
+}
+
+/// Request to execute a command on a saved SSH host (API 1.28).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshExecRequest {
+    pub host_id: String,
+    pub command: String,
+    pub cwd: Option<String>,
+    pub stdin: Option<Vec<u8>>,
+    pub timeout_ms: Option<u32>,
+    pub raw: bool,
+}
+
+/// Bounded result of executing a command on a saved SSH host (API 1.28).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshExecResult {
+    pub exit_code: Option<u32>,
+    pub stdout: String,
+    pub stderr: String,
+    pub truncated: bool,
+    pub elapsed_ms: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -41,6 +41,7 @@ world plugin {
     import run;
     import run-targets;
     import database;
+    import ssh;
     import mcp;
     import settings;
     import extensions;

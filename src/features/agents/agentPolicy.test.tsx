@@ -150,6 +150,13 @@ describe("Permissions sub-page", () => {
     fireEvent.click(within(screen.getByRole("listbox", { name: "New tasks start" })).getByText("Asking for approval"));
     expect(within(policy).queryByRole("status")).toBeNull();
 
+    // In Auto the rules apply, though not to every command.
+    fireEvent.click(within(policy).getByRole("button", { name: "New tasks start" }));
+    fireEvent.click(within(screen.getByRole("listbox", { name: "New tasks start" })).getByText("Auto"));
+    expect(within(policy).getByRole("status")).toHaveTextContent(/only to the commands it asks about/);
+    expect(within(policy).getByText(/Agents without one start asking for approval/)).toBeInTheDocument();
+    expect(useFormStore.getState().approvals).toBe("auto");
+
     const addPattern = (section: string, pattern: string) => {
       const region = within(policy).getByRole("region", { name: section });
       fireEvent.click(within(region).getByRole("button", { name: "Add" }));
@@ -172,7 +179,7 @@ describe("Permissions sub-page", () => {
     expect(within(policy).getByText("git push --force*")).toBeInTheDocument();
     removePattern("Blocked Commands", "git push --force*");
     expect(within(policy).queryByText("git push --force*")).toBeNull();
-    expect(useFormStore.getState().staged).toHaveLength(5);
+    expect(useFormStore.getState().staged).toHaveLength(6);
   });
 
   it("project scope edits only this project's blocked commands", async () => {

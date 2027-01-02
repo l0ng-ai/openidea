@@ -66,10 +66,11 @@ interface ComparisonChain {
 
 function binaryParts(node: SyntaxNode): { left: SyntaxNode; op: SyntaxNode; right: SyntaxNode } | null {
   if (node.name !== "BinaryExpression") return null;
-  const children: SyntaxNode[] = [];
-  for (let child = node.firstChild; child; child = child.nextSibling) children.push(child);
-  if (children.length !== 3) return null;
-  return { left: children[0]!, op: children[1]!, right: children[2]! };
+  const left = node.firstChild;
+  const op = left?.nextSibling;
+  const right = op?.nextSibling;
+  if (!left || !op || !right || right.nextSibling) return null;
+  return { left, op, right };
 }
 
 function operandOf(state: EditorState, node: SyntaxNode): Operand {
@@ -88,11 +89,11 @@ function comparisonChain(state: EditorState, node: SyntaxNode): ComparisonChain 
 }
 
 /** Unparenthesized `and` operands flattened left to right. */
-function flattenAnd(state: EditorState, node: SyntaxNode, out: SyntaxNode[]): void {
+function flattenAnd(node: SyntaxNode, out: SyntaxNode[]): void {
   const parts = binaryParts(node);
-  if (parts && state.sliceDoc(parts.op.from, parts.op.to) === "and") {
-    flattenAnd(state, parts.left, out);
-    flattenAnd(state, parts.right, out);
+  if (parts && parts.op.name === "and") {
+    flattenAnd(parts.left, out);
+    flattenAnd(parts.right, out);
     return;
   }
   out.push(node);
@@ -244,9 +245,8 @@ function unsupportedChain(state: EditorState, node: SyntaxNode): boolean {
 }
 
 function findingForAnd(state: EditorState, node: SyntaxNode, ignoreConstant: boolean): ChainedComparisonFinding | null {
-  if (unsupportedChain(state, node)) return null;
   const conjuncts: SyntaxNode[] = [];
-  flattenAnd(state, node, conjuncts);
+  flattenAnd(node, conjuncts);
   const first = firstOperandNegated(node) ? 1 : 0;
   if (conjuncts.length - first < 2) return null;
   const leftComparison = comparisonChain(state, conjuncts[conjuncts.length - 2]!);
@@ -265,6 +265,7 @@ function findingForAnd(state: EditorState, node: SyntaxNode, ignoreConstant: boo
     start--;
   }
   if (ignoreConstant && hasConstantInMiddle(merged)) return null;
+  if (unsupportedChain(state, node)) return null;
   const prefix = state.sliceDoc(node.from, conjuncts[start]!.from);
   const suffix = state.sliceDoc(conjuncts[conjuncts.length - 1]!.to, node.to);
   return { from: node.from, to: node.to, replacement: `${prefix}${chainText(merged)}${suffix}` };
@@ -281,7 +282,7 @@ export function chainedComparisonFindings(
   const out: ChainedComparisonFinding[] = [];
   for (const node of nodesNamed(tree, "BinaryExpression")) {
     const parts = binaryParts(node);
-    if (!parts || state.sliceDoc(parts.op.from, parts.op.to) !== "and") continue;
+    if (!parts || parts.op.name !== "and") continue;
     const finding = findingForAnd(state, node, ignoreConstant);
     if (finding) out.push(finding);
   }

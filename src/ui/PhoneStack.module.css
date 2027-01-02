@@ -18,4 +18,8 @@
 }
 .detail[data-swiping="x"] {
   box-shadow: var(--shadow-popup);
+  will-change: translate;
+}
+.stack:has(> .detail[data-swiping="x"]) > .list {
+  opacity: calc(0.82 + 0.18 * var(--swipe-progress, 0));
 }

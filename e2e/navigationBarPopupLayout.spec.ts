@@ -219,6 +219,7 @@ test("the status-bar navigation list resets speed search across folders and acti
     .getByRole("button", { name: "src", exact: true });
   await anchor.click();
   const list = page.getByRole("listbox", { name: "src", exact: true });
+  await expect(list).toBeFocused();
 
   await page.keyboard.type("zzz");
   await expect(list.getByText("Nothing here")).toBeVisible();

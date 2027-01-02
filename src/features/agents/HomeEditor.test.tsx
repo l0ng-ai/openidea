@@ -308,6 +308,34 @@ it.each([
   },
 );
 
+it.each([
+  ["claude", undefined, "auto"],
+  ["claude", "plan", "plan"],
+  ["fake", undefined, "default"],
+] as const)("with new tasks in Auto, %s with mode %s picked starts in %s", async (base, picked, mode) => {
+  const provider = {
+    ...backend.providers[0]!,
+    base,
+    config: [option("mode", "mode", ["default", "plan", "auto", "bypassPermissions"], "default")],
+  };
+  useAgents.setState((s) => ({
+    providers: [provider],
+    draft: { ...s.draft, config: (picked ? { mode: picked } : {}) as Record<string, string> },
+  }));
+  const settings = useProject.getState().settings;
+  useProject.setState({
+    settings: { ...settings, agents: { ...settings?.agents, newTaskApprovals: "auto" } } as never,
+  });
+  try {
+    render(<HomeEditor />);
+    fireEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(backend.create).toHaveBeenCalled());
+    expect(backend.create.mock.calls[0]![0].config.find((c: { id: string }) => c.id === "mode")?.value).toBe(mode);
+  } finally {
+    useProject.setState({ settings });
+  }
+});
+
 it("switches Cursor per-model context and fast options cleanly without sending stale model params", async () => {
   const cursor: AgentProvider = {
     ...backend.providers[0]!,

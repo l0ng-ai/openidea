@@ -138,8 +138,16 @@ export function VimSettingsPage() {
             {rows.map((r) => (
               <tr key={r.stroke}>
                 <td className={styles.mono}>{formatBinding(r.stroke)}</td>
-                <td>{r.actions.length ? r.actions.map((id) => actions.get(id)?.title ?? id).join(", ") : "—"}</td>
                 <td>
+                  <span className={styles.mobileLabel} aria-hidden="true">
+                    <T>IDE action</T>
+                  </span>
+                  {r.actions.length ? r.actions.map((id) => actions.get(id)?.title ?? id).join(", ") : "—"}
+                </td>
+                <td>
+                  <span className={styles.mobileLabel} aria-hidden="true">
+                    <T>Vim</T>
+                  </span>
                   <T>{r.vim}</T>
                 </td>
                 <td>

@@ -291,6 +291,7 @@
 }
 /* SpeedSearch popup above the tree. */
 .speedSearch {
+  composes: glassPopup from "../styles/BackgroundImage.module.css";
   position: absolute;
   top: 0;
   left: 8px;

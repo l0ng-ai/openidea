@@ -27,9 +27,12 @@ const {
   parseSettings,
   projectSettings,
   settingAccessAt,
+  settingAccessIn,
   settingReferenceAt,
+  settingReferenceIn,
   settingsCompletion,
   settingsNavigation,
+  settingsNavigationIn,
   settingsQualifiers,
 } = await import("./settings");
 
@@ -213,6 +216,57 @@ AFTER = 3
     expect(settingReferenceAt("settings.DEBUG", 9)).toBeNull();
     expect(settingReferenceAt("from django.conf import settings\nsettings.DEBUG", 100)).toBeNull();
   });
+
+  it("finds the settings attribute being typed in a document snapshot", () => {
+    const basic = "from django.conf import settings\nsettings.DE";
+    const basicDoc = EditorState.create({ doc: basic }).doc;
+    expect(settingAccessIn(basicDoc, basic.length)).toEqual({
+      qualifier: "settings",
+      word: "DE",
+      from: basic.length - 2,
+    });
+    const empty = "from django.conf import settings\nsettings.";
+    const emptyDoc = EditorState.create({ doc: empty }).doc;
+    expect(settingAccessIn(emptyDoc, empty.length)).toEqual({ qualifier: "settings", word: "", from: empty.length });
+    const tabbed = "from\tdjango\timport\tconf\nconf.settings.DE";
+    const tabbedDoc = EditorState.create({ doc: tabbed }).doc;
+    expect(settingAccessIn(tabbedDoc, tabbed.length)).toEqual({
+      qualifier: "conf.settings",
+      word: "DE",
+      from: tabbed.length - 2,
+    });
+    const noImport = "settings.DE";
+    expect(settingAccessIn(EditorState.create({ doc: noImport }).doc, noImport.length)).toBeNull();
+    const obj = "from django.conf import settings\nobj. settings.DE";
+    expect(settingAccessIn(EditorState.create({ doc: obj }).doc, obj.length)).toBeNull();
+  });
+
+  it("finds the settings name under the offset in a document snapshot", () => {
+    const text = "from django.conf import settings\nprint(settings.DEBUG)";
+    const doc = EditorState.create({ doc: text }).doc;
+    const at = text.indexOf("DEBUG");
+    expect(settingReferenceIn(doc, at)).toEqual({ name: "DEBUG", from: at, to: at + 5 });
+    expect(settingReferenceIn(doc, at + 2)).toEqual({ name: "DEBUG", from: at, to: at + 5 });
+    expect(settingReferenceIn(doc, at + 5)).toEqual({ name: "DEBUG", from: at, to: at + 5 });
+    expect(settingReferenceIn(doc, at - 1)).toBeNull();
+    expect(settingReferenceIn(doc, 0)).toBeNull();
+    expect(settingReferenceIn(doc, doc.length)).toBeNull();
+    expect(settingReferenceIn(doc, -1)).toBeNull();
+    expect(settingReferenceIn(doc, doc.length + 1)).toBeNull();
+    const lineStart = "from django.conf import settings\nDEBUG";
+    expect(settingReferenceIn(EditorState.create({ doc: lineStart }).doc, lineStart.length - 1)).toBeNull();
+    const digits = "from django.conf import settings\nsettings.123";
+    const digitDoc = EditorState.create({ doc: digits }).doc;
+    expect(settingReferenceIn(digitDoc, digits.indexOf("2"))).toEqual({
+      name: "123",
+      from: digits.indexOf("123"),
+      to: digits.indexOf("123") + 3,
+    });
+    const obj = "from django.conf import settings\nobj.settings.DEBUG";
+    expect(settingReferenceIn(EditorState.create({ doc: obj }).doc, obj.indexOf("DEBUG") + 1)).toBeNull();
+    const str = 'from django.conf import settings\nx = "settings.DEBUG"';
+    expect(settingReferenceIn(EditorState.create({ doc: str }).doc, str.indexOf("DEBUG") + 1)).toBeNull();
+  });
 });
 
 describe("project settings", () => {
@@ -351,6 +405,78 @@ describe("project settings", () => {
     const obj = "from django.conf import settings\nobj.settings.DEBUG";
     expect(await settingsNavigation(obj, obj.indexOf("DEBUG") + 1)).toBeNull();
     expect(await settingsNavigation("settings.DEBUG", 9)).toBeNull();
+  });
+
+  it("navigates from a document snapshot with edge offsets and varied import whitespace", async () => {
+    ipc.files = { "/p/mysite/settings.py": `DEBUG = True\n` };
+    const expected = [
+      {
+        path: "/p/mysite/settings.py",
+        range: { start: { line: 0, col: 0 }, end: { line: 0, col: 5 } },
+        name: "DEBUG",
+      },
+    ];
+    const text = "from django.conf import settings\nprint(settings.DEBUG)";
+    const doc = EditorState.create({ doc: text }).doc;
+    const from = text.indexOf("DEBUG");
+    expect(await settingsNavigationIn(doc, from)).toEqual({ from, to: from + 5, targets: expected });
+    expect(await settingsNavigationIn(doc, from + 2)).toEqual({ from, to: from + 5, targets: expected });
+    expect(await settingsNavigationIn(doc, from + 5)).toEqual({ from, to: from + 5, targets: expected });
+    expect(await settingsNavigationIn(doc, from - 1)).toBeNull();
+    expect(await settingsNavigationIn(doc, 0)).toBeNull();
+    expect(await settingsNavigationIn(doc, doc.length)).toBeNull();
+    expect(await settingsNavigationIn(doc, -1)).toBeNull();
+    expect(await settingsNavigationIn(doc, doc.length + 1)).toBeNull();
+
+    const imports = [
+      "from  django  import  conf",
+      "from\tdjango\timport\tconf",
+      "from django\timport conf",
+      "from django \\\n    import conf",
+    ];
+    const results = await Promise.all(
+      imports.map(async (imported) => {
+        const variant = `${imported}\nconf.settings.DEBUG`;
+        expect([...settingsQualifiers(variant.split("\n"))], imported).toEqual(["conf.settings"]);
+        const variantDoc = EditorState.create({ doc: variant }).doc;
+        const at = variant.indexOf("DEBUG");
+        expect(settingReferenceIn(variantDoc, at + 1), imported).toEqual({
+          name: "DEBUG",
+          from: at,
+          to: at + "DEBUG".length,
+        });
+        return settingsNavigationIn(variantDoc, at + 1);
+      }),
+    );
+    for (const [i, imported] of imports.entries()) {
+      const at = `${imported}\nconf.settings.DEBUG`.indexOf("DEBUG");
+      expect(results[i], imported).toEqual({ from: at, to: at + "DEBUG".length, targets: expected });
+    }
+  });
+
+  it("skips non-Django navigation in large documents", async () => {
+    ipc.files = { "/p/mysite/settings.py": `DEBUG = True\n` };
+    const filler = "value = 1\n".repeat(5000);
+    const attribute = `import os\n${filler}self.DE`;
+    const attributeDoc = EditorState.create({ doc: attribute }).doc;
+    expect(await settingsNavigationIn(attributeDoc, attribute.length)).toBeNull();
+    const word = `import os\n${filler}DE`;
+    const wordDoc = EditorState.create({ doc: word }).doc;
+    expect(await settingsNavigationIn(wordDoc, word.length)).toBeNull();
+    const django = `from django.conf import settings\n${filler}settings.DEBUG`;
+    const djangoDoc = EditorState.create({ doc: django }).doc;
+    const from = django.length - "DEBUG".length;
+    expect(await settingsNavigationIn(djangoDoc, from + 2)).toEqual({
+      from,
+      to: from + "DEBUG".length,
+      targets: [
+        {
+          path: "/p/mysite/settings.py",
+          range: { start: { line: 0, col: 0 }, end: { line: 0, col: 5 } },
+          name: "DEBUG",
+        },
+      ],
+    });
   });
 
   it("asks the index again when it had no settings yet, and drops navigation's hits when settings change", async () => {

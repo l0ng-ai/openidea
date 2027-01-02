@@ -13,6 +13,15 @@
   --tab-selected-border: var(--border-tab-selected-inactive);
   --tab-selected-underline: var(--tab-underline-selected-inactive);
 }
+/* Glass: the selected tab's fill must not cover the window image. */
+:global(:root[data-glass]) .strip {
+  --tab-selected-bg: color-mix(in srgb, var(--bg-tab-selected) 62%, transparent);
+  --tab-selected-border: color-mix(in srgb, var(--border-tab-selected) 75%, transparent);
+}
+:global(:root[data-glass]) :where([data-focus-scope]:not([data-focus-active])) .strip {
+  --tab-selected-bg: color-mix(in srgb, var(--bg-tab-selected-inactive) 55%, transparent);
+  --tab-selected-border: color-mix(in srgb, var(--border-tab-selected-inactive) 65%, transparent);
+}
 /* Islands tabs: the selected tab is a rounded pill (tab-selected-bg / -border); no underline, no separators.
    EditorTabs.tabInsets -6,8,-6,8 (tabInsets.compact -2,6,-2,4) put 8px (6px compact) around the tab label. */
 .editor {

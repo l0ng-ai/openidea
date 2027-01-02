@@ -118,6 +118,7 @@ agent_review_undo_files                      trusted            project_host bin
 agent_rollback                               trusted            project_host bindings async
 agent_rollback_changes                       trusted            project_host bindings async
 agent_search_history                         always             project_host bindings async
+agent_search_task                            always             project_host bindings async
 agent_send_queued_now                        trusted            project_host bindings async
 agent_session_id                             always             project_host bindings sync
 agent_session_observability                  always             project_host bindings async
@@ -533,6 +534,7 @@ gh_project_account_status                    outside_restricted project_host bin
 gh_set_project_account                       outside_restricted project_host bindings async
 git_credential_forget                        always             desktop      bindings sync
 git_credentials                              always             desktop      bindings sync
+git_login_set                                always             desktop      bindings sync
 go_fix_text                                  trusted            project_host bindings async
 go_playground_share                          always             project_host bindings async
 go_route_sources                             trusted            project_host bindings async
@@ -865,6 +867,7 @@ plugin_review_report                         always             desktop      bin
 plugin_review_save                           always             desktop      bindings async
 plugin_reviews                               always             desktop      bindings async
 plugin_revoke_net_host                       outside_restricted desktop      bindings async
+plugin_revoke_ssh_host                       outside_restricted desktop      bindings async
 plugin_roll_back                             outside_restricted desktop      bindings async
 plugin_run_anything_run                      trusted            project_host bindings async
 plugin_run_anything_suggest                  trusted            project_host bindings async
@@ -970,6 +973,10 @@ remote_rename                                trusted            project_host bin
 remote_resolve_root                          always             project_host bindings async
 remote_stop_backend                          always             desktop      bindings async
 remote_stop_forwarding                       trusted            desktop      bindings async
+remote_tree_cache_delete                     always             desktop      bindings async
+remote_tree_cache_delete_prefix              always             desktop      bindings async
+remote_tree_cache_read                       always             desktop      bindings async
+remote_tree_cache_write                      always             desktop      bindings async
 remote_trust_remove_location                 always             desktop      bindings sync
 remote_trust_set                             always             desktop      bindings sync
 remote_trust_status                          always             desktop      bindings sync

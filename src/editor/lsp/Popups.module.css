@@ -66,6 +66,7 @@
 }
 /* Placed from the list's padding box: 1px is its border. Below the caret both share the top edge, above it the bottom one. */
 .previewPanel {
+  composes: glassPopup from "../../styles/BackgroundImage.module.css";
   --beside-list: calc(100% + 1px + var(--space-1));
   position: absolute;
   top: -1px;
@@ -458,6 +459,7 @@
   color: var(--fg-faint);
 }
 .docFindBar {
+  composes: glassPopup from "../../styles/BackgroundImage.module.css";
   flex: none;
   display: flex;
   align-items: center;
@@ -490,6 +492,7 @@
   color: var(--danger);
 }
 .docToolbar {
+  composes: glassPopup from "../../styles/BackgroundImage.module.css";
   position: sticky;
   bottom: 0;
   display: flex;
@@ -523,6 +526,27 @@
 .docBody {
   padding: 10px 14px;
 }
+/* A plugin's picture, on the image viewer's checkerboard so that a transparent one is seen in
+   either theme. */
+.docImage {
+  max-width: 100%;
+  margin-top: var(--space-2);
+  border-radius: var(--radius-small);
+  overflow: hidden;
+  background-color: var(--bg-elev);
+  background-image:
+    linear-gradient(45deg, var(--bg-hover) 25%, transparent 25%, transparent 75%, var(--bg-hover) 75%),
+    linear-gradient(45deg, var(--bg-hover) 25%, transparent 25%, transparent 75%, var(--bg-hover) 75%);
+  background-size: 16px 16px;
+  background-position:
+    0 0,
+    8px 8px;
+}
+.docImage img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
 .docBody :global(mark[data-doc-search-match]) {
   border-radius: 2px;
   background: var(--bg-search-match);
@@ -550,6 +574,7 @@
   overflow: hidden;
 }
 .defHeader {
+  composes: glassPopup from "../../styles/BackgroundImage.module.css";
   min-height: var(--h-field);
   flex: none;
   display: flex;
@@ -632,6 +657,7 @@
   flex-direction: column;
 }
 .filePreviewHeader {
+  composes: glassPopup from "../../styles/BackgroundImage.module.css";
   min-height: var(--h-field);
   flex: none;
   display: flex;
@@ -662,6 +688,7 @@
   height: 100%;
 }
 .filePreviewStatus {
+  composes: glassPopup from "../../styles/BackgroundImage.module.css";
   position: absolute;
   inset: 0;
   display: flex;

@@ -42,13 +42,32 @@ pub(crate) fn no_isolated_projects(dir: &Path, env: &BTreeMap<String, String>) -
 /// Whether the build at `dir` enables Isolated Projects, which Gradle refuses to run without the
 /// configuration cache. Gradle 9 still reads the Gradle 8 name.
 pub(crate) fn enables_isolated_projects(dir: &Path, env: &BTreeMap<String, String>) -> bool {
+    isolated_projects(dir, user_home_of(dir, env).as_deref())
+}
+
+/// The Maven repository `mavenLocal()` of the build at `dir` is when a `gradle.properties` moves it
+/// (`systemProp.maven.repo.local`). `None`: where Maven's own settings say.
+pub fn moved_maven_local(dir: &Path) -> Option<PathBuf> {
+    maven_local_in(dir, user_home_of(dir, &BTreeMap::new()).as_deref())
+}
+
+fn maven_local_in(dir: &Path, user_home: Option<&Path>) -> Option<PathBuf> {
+    const KEY: &str = "systemProp.maven.repo.local";
+    // As for every property, the user home's file wins.
+    let repo = user_home
+        .and_then(|home| file_properties(home).remove(KEY))
+        .or_else(|| file_properties(dir).remove(KEY))
+        .filter(|repo| !repo.is_empty())?;
+    Some(dir.join(repo))
+}
+
+fn user_home_of(dir: &Path, env: &BTreeMap<String, String>) -> Option<PathBuf> {
     // The variable as the Gradle process gets it: the project's and the login shell's environment too.
     let inherited = ide_core::process::host_vars_in(dir)
         .chain(ide_core::process::shell_env_in(dir))
         .find(|(key, _)| key == "GRADLE_USER_HOME")
         .map(|(_, value)| value);
-    let home = user_home(dir, env, inherited, dirs::home_dir());
-    isolated_projects(dir, home.as_deref())
+    user_home(dir, env, inherited, dirs::home_dir())
 }
 
 fn user_home(
@@ -2537,6 +2556,22 @@ dependencies {
         assert!(enabled(Some(&home)), "the user home's gradle.properties, Gradle 8 name");
         std::fs::write(build.join("gradle.properties"), "org.gradle.isolated-projects=false\n").unwrap();
         assert!(!enabled(Some(&home)), "disabled under either name wins");
+    }
+
+    #[test]
+    fn gradle_properties_move_the_local_maven_repository() {
+        let temp = tempfile::tempdir().unwrap();
+        let (build, home) = (temp.path().join("build"), temp.path().join("home"));
+        for dir in [&build, &home] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        assert_eq!(maven_local_in(&build, Some(&home)), None);
+        std::fs::write(build.join("gradle.properties"), "systemProp.maven.repo.local=repo\n").unwrap();
+        assert_eq!(maven_local_in(&build, Some(&home)), Some(build.join("repo")));
+        let moved = temp.path().join("moved");
+        let text = format!("systemProp.maven.repo.local={}\n", moved.to_string_lossy().replace('\\', "/"));
+        std::fs::write(home.join("gradle.properties"), text).unwrap();
+        assert_eq!(maven_local_in(&build, Some(&home)), Some(moved));
     }
 
     #[test]

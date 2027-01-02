@@ -538,6 +538,7 @@ pub fn client_accepts(event: &IdeEvent, trusted: bool) -> bool {
         | IdeEvent::AutomationsChanged
         | IdeEvent::PlotAdded { .. }
         | IdeEvent::ProjectTrustChanged { .. }
+        | IdeEvent::McpSignInExpired { .. }
         | IdeEvent::FileTrustChanged
         | IdeEvent::AndroidSdkChanged { .. }
         | IdeEvent::AndroidPreviewAnimation { .. }
@@ -779,6 +780,12 @@ impl Handler for ServerHandler {
                 serde_json::to_value(server_info(self.daemon.as_ref().map(|d| d.idle_policy))).map_err(internal)
             }
             "commands" => serde_json::to_value(self.dispatcher.commands()).map_err(internal),
+            #[cfg(unix)]
+            crate::git_logins::GIT_IDENTITY => {
+                let identity = serde_json::from_value(params).map_err(|e| (codes::INVALID_PARAMS, e.to_string()))?;
+                crate::git_logins::add_identity(&identity).map_err(|e| (codes::INTERNAL_ERROR, e.message))?;
+                Ok(Value::Null)
+            }
             "shutdown" => {
                 if let Some((daemon, generation)) = daemon {
                     self.stop.store(daemon.shutdown(&self.host, generation), std::sync::atomic::Ordering::Release);
@@ -1037,6 +1044,7 @@ mod tests {
             IdeEvent::VcsLogFilterChanged { root: "/srv/app".into(), branches: Some(vec!["main".into()]), paths: None },
             IdeEvent::Notify { level: NotifyLevel::Info, title: "Build".into(), body: None },
             IdeEvent::ProjectTrustChanged { root: "/srv/app".into(), trusted: true },
+            IdeEvent::McpSignInExpired { id: "user::tracker".into(), name: "tracker".into() },
         ] {
             assert!(client_accepts(&event, false), "{event:?}");
             assert!(client_accepts(&event, true), "{event:?}");

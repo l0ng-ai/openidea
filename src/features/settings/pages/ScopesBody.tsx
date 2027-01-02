@@ -13,13 +13,14 @@ import { useSetting } from "../components/context";
 import styles from "./Workflow.module.css";
 import own from "./Scopes.module.css";
 
-/** Toolbar of an ordered list: add, remove, move up / down. */
+/** Toolbar of an ordered list: add, remove, copy when offered, move up / down. */
 export function ListToolbar({
   label,
   index,
   count,
   onAdd,
   onRemove,
+  onCopy,
   onMove,
 }: {
   label: string;
@@ -27,12 +28,14 @@ export function ListToolbar({
   count: number;
   onAdd: () => void;
   onRemove: () => void;
+  onCopy?: () => void;
   onMove: (d: -1 | 1) => void;
 }) {
   return (
     <div className={styles.toolbar} role="toolbar" aria-label={tx(label)}>
       <IconButton icon="plus" title="Add" size="small" onClick={onAdd} />
       <IconButton icon="minus" title="Remove" size="small" disabled={index < 0} onClick={onRemove} />
+      {onCopy && <IconButton icon="copy" title="Copy" size="small" onClick={onCopy} />}
       <IconButton icon="arrow-up" title="Move Up" size="small" disabled={index <= 0} onClick={() => onMove(-1)} />
       <IconButton
         icon="arrow-down"

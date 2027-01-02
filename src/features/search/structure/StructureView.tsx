@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import clsx from "clsx";
-import { shortcutLabel } from "@/platform/keymap";
+import { isJumpToSourceKey, shortcutLabel } from "@/platform/keymap";
 import {
   Checkbox,
   Dialog,
@@ -564,9 +564,8 @@ function FileStructureDialog() {
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     const lead = tree.current?.leadKey() ?? null;
     const node = lead ? byKey.get(lead) : undefined;
-    switch (e.key) {
+    switch (isJumpToSourceKey(e) ? "Enter" : e.key) {
       case "Enter":
-      case "F4":
         choose(node);
         break;
       case "Escape":

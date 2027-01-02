@@ -118,6 +118,7 @@
 }
 
 .dropdownMenu {
+  composes: glassPopup from "../../../../styles/BackgroundImage.module.css";
   position: absolute;
   top: calc(100% + 4px);
   left: 0;
@@ -158,6 +159,7 @@
 }
 
 .popoverBar {
+  composes: glassPopup from "../../../../styles/BackgroundImage.module.css";
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -168,6 +170,7 @@
 }
 
 .inlinePopover {
+  composes: glassPopup from "../../../../styles/BackgroundImage.module.css";
   display: inline-flex;
   align-items: center;
   flex-wrap: wrap;
@@ -232,6 +235,7 @@
 
 /* Floating two-state hyperlink popover */
 .linkPreviewPill {
+  composes: glassPopup from "../../../../styles/BackgroundImage.module.css";
   z-index: var(--z-popup);
   display: inline-flex;
   align-items: center;
@@ -360,6 +364,9 @@
   line-height: 1.3;
 }
 
+:global(:root[data-glass]) .linkSuggestions {
+  background: transparent;
+}
 .linkSuggestions {
   display: flex;
   flex-direction: column;

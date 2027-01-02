@@ -38,6 +38,7 @@ import { changeLane, overviewLane } from "./lanes";
 import { cornerInset } from "./cornerInset";
 import { foldingExtension } from "./folding";
 import { syntaxHighlightField } from "./syntaxHighlight";
+import type { HighlightingLevel } from "@/platform/highlightingLevels";
 import { highlightingLevelField } from "./localAppearance";
 import { indentGuides, rainbowIndentGuides, rainbowIndentGuidesFill } from "./indentGuides";
 import { rainbowBrackets } from "./rainbowBrackets";
@@ -62,6 +63,7 @@ import { jsxCodeComments } from "./comments";
 import { bracketSyntax, commentTokens } from "./languages";
 import { multiCaretMouse } from "./multiCaret";
 import { columnModeExtension } from "./columnMode";
+import { statementSelect } from "./statementSelect";
 import { bracketBlockSelect } from "./bracketBlockSelect";
 import { visibleGoalColumns } from "./verticalMotion";
 import { deletePairBackward, tabKeymap } from "./smartKeys";
@@ -399,6 +401,7 @@ export interface SetupOptions {
   wrapOverride?: boolean | null;
   /** Rendered doc comments toggled for this file (View › Active Editor › Render Documentation Comments). */
   renderedDocsOverride?: boolean | null;
+  highlightingLevel?: HighlightingLevel;
   /** Extra extensions owned by the slot (update listeners, focus handlers). */
   extra?: Extension;
   /** Standalone value editors supply their own extensions without file-backed contributions. */
@@ -435,6 +438,7 @@ const tooltipSpace = tooltips({
 });
 
 export function baseExtensions(o: SetupOptions): Extension {
+  const level = o.highlightingLevel ?? "inspections";
   return [
     recordedInput,
     tooltipSpace,
@@ -460,6 +464,7 @@ export function baseExtensions(o: SetupOptions): Extension {
     multiCaretMouse,
     columnModeExtension,
     bracketBlockSelect,
+    statementSelect,
     visibleGoalColumns,
     occurrenceSearch,
     overwriteField,
@@ -473,8 +478,8 @@ export function baseExtensions(o: SetupOptions): Extension {
     primarySelectionYield,
     indentOnInput(),
     syntaxHighlightField,
-    highlightingLevelField,
-    compartments.highlighting.of(boundedSyntaxHighlighting()),
+    level === "inspections" ? highlightingLevelField : highlightingLevelField.init(() => level),
+    compartments.highlighting.of(level === "none" ? [] : boundedSyntaxHighlighting()),
     closeBrackets(),
     caretRowHighlight,
     fontZoom,

@@ -155,6 +155,10 @@ export interface Guide {
   to: number;
 }
 
+/** Guide objects are allocated fresh on every scan; compare them by value. */
+const sameGuide = (a: Guide | null, b: Guide | null) =>
+  a === b || (a !== null && b !== null && a.level === b.level && a.from === b.from && a.to === b.to);
+
 /** The guide line `start` opens at column `col` (its indentation): down to the last deeper line, at most `limit`. */
 function blockGuide(
   state: EditorState,
@@ -304,12 +308,18 @@ interface BracketCache {
   depths: (number | undefined)[][];
 }
 
+interface BuildResult {
+  decorations: DecorationSet;
+  caret: Guide | null;
+  brace: Guide | null;
+}
+
 function build(
   view: EditorView,
   scanner: BracketScanner | null,
   brackets: BracketCache[],
   lineVars: Map<number, { images: string; positions: string; sizes?: string }>,
-): DecorationSet {
+): BuildResult {
   const state = view.state;
   const step = Math.max(1, getIndentUnit(state));
   const rainbow = state.facet(rainbowGuides);
@@ -363,7 +373,7 @@ function build(
       pos = line.to + 1;
     }
   }
-  return b.finish();
+  return { decorations: b.finish(), caret, brace };
 }
 
 export const indentGuides: Extension = [
@@ -371,6 +381,8 @@ export const indentGuides: Extension = [
   ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
+      private caret: Guide | null = null;
+      private brace: Guide | null = null;
       private brackets: BracketCache[] = [];
       /** Guide variables of each decorated line, by its start: code lens rows above it repeat them. */
       private lineVars = new Map<number, { images: string; positions: string; sizes?: string }>();
@@ -378,7 +390,10 @@ export const indentGuides: Extension = [
       constructor(readonly view: EditorView) {
         const scanner = bracketScanner(view);
         this.scanner = scanner;
-        this.decorations = build(view, scanner, this.brackets, this.lineVars);
+        const built = build(view, scanner, this.brackets, this.lineVars);
+        this.decorations = built.decorations;
+        this.caret = built.caret;
+        this.brace = built.brace;
         this.syncLenses();
       }
       /** Gives code lens rows the guides of the line they annotate, once they are in the DOM. */
@@ -421,17 +436,35 @@ export const indentGuides: Extension = [
         this.scanner = scanner;
         const rainbow = u.state.facet(rainbowGuides);
         const fill = u.state.facet(rainbowGuidesFill);
-        if (
+        const mustBuild =
           u.docChanged ||
-          u.selectionSet ||
           u.viewportChanged ||
           bracketsChanged ||
           u.startState.tabSize !== u.state.tabSize ||
+          getIndentUnit(u.startState) !== getIndentUnit(u.state) ||
           u.startState.facet(rainbowGuides) !== rainbow ||
           u.startState.facet(rainbowGuidesFill) !== fill ||
-          (rainbow && scanner && syntaxTree(u.startState) !== syntaxTree(u.state))
-        )
-          this.decorations = build(u.view, scanner, this.brackets, this.lineVars);
+          (rainbow && scanner && syntaxTree(u.startState) !== syntaxTree(u.state));
+        let built: BuildResult | null = null;
+        if (mustBuild) {
+          built = build(u.view, scanner, this.brackets, this.lineVars);
+        } else if (u.selectionSet) {
+          // A selection-only update that leaves the caret and brace guides where they were draws
+          // the same guides: keep the previous decoration set instead of scanning every visible line.
+          const state = u.state;
+          const step = Math.max(1, getIndentUnit(state));
+          const lastRange = u.view.visibleRanges[u.view.visibleRanges.length - 1];
+          const lastVisible = lastRange ? state.doc.lineAt(lastRange.to).number : 0;
+          const caret = caretGuide(state, step, lastVisible);
+          const brace = braceGuide(state, step, lastVisible);
+          if (!sameGuide(caret, this.caret) || !sameGuide(brace, this.brace))
+            built = build(u.view, scanner, this.brackets, this.lineVars);
+        }
+        if (built) {
+          this.decorations = built.decorations;
+          this.caret = built.caret;
+          this.brace = built.brace;
+        }
         // Lens rows change with transactions (new lenses) and scrolling (new rows rendered).
         if (u.transactions.length || u.viewportChanged) this.syncLenses();
       }

@@ -491,6 +491,9 @@ impl Manifest {
             if matches!(cap, Capability::FsReadSetting(_)) {
                 self.needs_api(&format!("capability `{cap}`"), 27)?;
             }
+            if matches!(cap, Capability::SshRead | Capability::SshSftp | Capability::SshExec) {
+                self.needs_api(&format!("capability `{cap}`"), 28)?;
+            }
             if matches!(cap, Capability::JavaAgent) {
                 return Err(
                     "`java.agent` comes from `[[contributes.javaAgents]]`: remove it from [capabilities]".into()
@@ -1491,6 +1494,20 @@ mod net_ask_api_tests {
         let parse = |engine| Manifest::parse(&format!("{manifest}\nengines.openidea = '{engine}'"));
         assert!(parse("^1.26").unwrap_err().contains("new in plugin API 1.27"));
         parse("^1.27").unwrap();
+    }
+
+    #[test]
+    fn ssh_capabilities_require_api_1_28() {
+        for cap in ["ssh.read", "ssh.sftp", "ssh.exec"] {
+            let manifest = |engine: &str| {
+                format!(
+                    "id='test'\nname='Test'\nversion='1.0.0'\nwasm='plugin.wasm'\nengines.openidea='{engine}'\n[capabilities]\nrequired=['{cap}']\n"
+                )
+            };
+            let error = Manifest::parse(&manifest("^1.27")).unwrap_err();
+            assert!(error.contains("new in plugin API 1.28"), "{cap}: {error}");
+            Manifest::parse(&manifest("^1.28")).unwrap();
+        }
     }
 
     #[test]

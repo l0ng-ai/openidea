@@ -56,7 +56,7 @@ pub(crate) fn completion(language: &LanguageId, text: &str, offset: usize, pos: 
 /// Hover documentation for a USS or UXML document.
 pub(crate) fn hover(language: &LanguageId, text: &str, offset: usize) -> Option<Hover> {
     let (markdown, range) = ui_toolkit::hover(language.as_str(), text, offset)?;
-    Some(Hover { contents: Markup { kind: "markdown".into(), value: markdown }, range: Some(range) })
+    Some(Hover { contents: Markup { kind: "markdown".into(), value: markdown }, range: Some(range), image: None })
 }
 
 #[cfg(test)]

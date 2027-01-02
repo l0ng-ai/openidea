@@ -830,6 +830,41 @@ describe("table and column comments", () => {
     expect(alterTableSql("sqlite", "main", "t", "t", p, table)).toEqual([]);
   });
 
+  it("keeps what MySQL would drop from a changed column", () => {
+    const base = { dataType: "int", nullable: false, default: null, primaryKey: false };
+    const change = (c: Partial<DbColumnInfo>, edit: Partial<ColumnDraft>) =>
+      alterTableSql("mysql", "app", "t", "t", [{ ...draftOf({ ...base, name: "c", ...c }, 0), ...edit }]);
+    const counted = { primaryKey: true, generation: "generated", generationKind: "byDefault" } as const;
+    expect(change(counted, { dataType: "bigint" })).toEqual([
+      "alter table app.t change column c c bigint not null auto_increment;",
+    ]);
+    expect(change(counted, { name: "id", comment: "Key" })).toEqual([
+      "alter table app.t change column c id int not null auto_increment comment 'Key';",
+    ]);
+    const total = { nullable: true, generation: "computed", generationKind: "stored" } as const;
+    expect(change({ ...total, generationExpression: "(`price` * 2)" }, { dataType: "bigint" })).toEqual([
+      "alter table app.t change column c c bigint generated always as ((`price` * 2)) stored;",
+    ]);
+    expect(change(total, { dataType: "bigint" })).toEqual([
+      "-- c is left as it is: the expression of this generated column is not known",
+    ]);
+    const time = { dataType: "datetime", default: "CURRENT_TIMESTAMP", attributes: "on update CURRENT_TIMESTAMP" };
+    expect(change(time, { comment: "Saved" })).toEqual([
+      "alter table app.t change column c c datetime default CURRENT_TIMESTAMP not null on update CURRENT_TIMESTAMP comment 'Saved';",
+    ]);
+    expect(change(time, { dataType: "datetime(3)", default: "" })).toEqual([
+      "alter table app.t change column c c datetime(3) not null on update CURRENT_TIMESTAMP(3);",
+    ]);
+    expect(change({ ...time, attributes: `${time.attributes} invisible` }, { dataType: "int", default: "" })).toEqual([
+      "alter table app.t change column c c int not null invisible;",
+    ]);
+    const text = { dataType: "varchar(10)", collation: "latin1_bin" };
+    expect(change(text, { dataType: "varchar(20)" })).toEqual([
+      "alter table app.t change column c c varchar(20) collate latin1_bin not null;",
+    ]);
+    expect(change(text, { dataType: "int" })).toEqual(["alter table app.t change column c c int not null;"]);
+  });
+
   it("keeps an unchanged comment, and comments a renamed column by its new name", () => {
     const p = commented.map(draftOf);
     expect(alterTableSql("postgres", "public", "t", "t", p, { original: "Orders", value: "Orders" })).toEqual([]);
