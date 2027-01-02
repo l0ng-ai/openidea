@@ -19684,6 +19684,11 @@ export type NotificationLevel = "info" | "warning" | "error";
 export type NotificationSettings = {
 	balloons?: boolean,
 	sound?: boolean,
+	/**
+	 *  Volume of the IDE chime and the agent sounds, in percent. 50 preserves the original sound
+	 *  level (the same curve as the terminal bell's volume).
+	 */
+	volume?: number,
 	/**  Sounds of agent events, whatever `sound` and the popup type of their group say. */
 	agentSounds?: AgentSoundSettings,
 	/**  Mirror balloon notifications to the OS when no OpenIDEA window is focused. */
