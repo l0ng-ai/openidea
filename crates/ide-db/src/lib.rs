@@ -273,7 +273,7 @@ pub struct ConnectedSourceInfo {
     pub database: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 #[serde(rename = "DbColumnInfo")]
 pub struct ColumnInfo {
@@ -294,22 +294,41 @@ pub struct ColumnInfo {
     #[serde(default)]
     #[specta(optional)]
     pub generation: Option<DbColumnGeneration>,
+    /// How a computed column is kept, or which kind of identity it is; `None` for a sequence's default.
+    #[serde(default)]
+    #[specta(optional)]
+    pub generation_kind: Option<DbGenerationKind>,
+    /// A computed column's expression as the database prints it; `None` where it can't be read (SQLite).
+    /// Oracle has it in `default` too.
+    #[serde(default)]
+    #[specta(optional)]
+    pub generation_expression: Option<String>,
+    /// Where an identity starts and its step, as SQL Server's `IDENTITY(…)` takes them (`1, 1`); `None` on
+    /// the engines that don't tell (MySQL, SQLite).
+    #[serde(default)]
+    #[specta(optional)]
+    pub identity_seed: Option<String>,
 }
 
 impl ColumnInfo {
     /// A row of [`sql::columns`], or of the JDBC bridge's `columns`, which ends at the comment.
     fn from_row(row: Vec<Option<String>>) -> Option<Self> {
         let mut it = row.into_iter();
-        Some(Self {
+        let mut column = Self {
             name: it.next().flatten()?,
             data_type: it.next().flatten().unwrap_or_default(),
             nullable: flag(&it.next().flatten()),
             default: it.next().flatten(),
             primary_key: flag(&it.next().flatten()),
             comment: it.next().flatten().filter(|c| !c.is_empty()),
-            generation: DbColumnGeneration::from_catalog(it.next().flatten().as_deref()),
-            default_constraint: it.next().flatten(),
-        })
+            ..Default::default()
+        };
+        (column.generation, column.generation_kind) = generation(it.next().flatten().as_deref());
+        column.default_constraint = it.next().flatten();
+        // PostgreSQL starts a `CASE` on a new line.
+        column.generation_expression = it.next().flatten().map(|e| e.trim().to_owned());
+        column.identity_seed = it.next().flatten();
+        Some(column)
     }
 }
 
@@ -325,14 +344,30 @@ pub enum DbColumnGeneration {
     Generated,
 }
 
-impl DbColumnGeneration {
-    /// The [`sql::columns`] mark: `c` (computed), `g` (generated).
-    fn from_catalog(v: Option<&str>) -> Option<Self> {
-        match v {
-            Some("c") => Some(Self::Computed),
-            Some("g") => Some(Self::Generated),
-            _ => None,
-        }
+/// More about a [`DbColumnGeneration`]: the first two are of a computed column, the last two of an identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DbGenerationKind {
+    /// The value is kept in the table.
+    Stored,
+    /// The value is computed when it is read.
+    Virtual,
+    /// The database refuses a written value.
+    Always,
+    /// A written value is kept: also MySQL's and SQLite's auto-increment.
+    ByDefault,
+}
+
+/// What the mark of [`sql::columns`] tells.
+fn generation(mark: Option<&str>) -> (Option<DbColumnGeneration>, Option<DbGenerationKind>) {
+    use DbColumnGeneration::{Computed, Generated};
+    match mark {
+        Some("s") => (Some(Computed), Some(DbGenerationKind::Stored)),
+        Some("v") => (Some(Computed), Some(DbGenerationKind::Virtual)),
+        Some("a") => (Some(Generated), Some(DbGenerationKind::Always)),
+        Some("d") => (Some(Generated), Some(DbGenerationKind::ByDefault)),
+        Some("g") => (Some(Generated), None),
+        _ => (None, None),
     }
 }
 
@@ -2062,7 +2097,7 @@ impl DbManager {
             },
             _ => pool.rows(&sql::columns(driver, schema, table), MAX_META_ROWS).await?,
         };
-        let columns = rows.into_iter().filter_map(ColumnInfo::from_row).collect();
+        let mut columns: Vec<ColumnInfo> = rows.into_iter().filter_map(ColumnInfo::from_row).collect();
         if driver == DbDriver::Jdbc {
             return Ok(TableDetails { columns, ..Default::default() });
         }
@@ -2128,6 +2163,18 @@ impl DbManager {
             },
             |rows| rows.into_iter().next().and_then(|r| r.into_iter().next().flatten()).filter(|c| !c.is_empty()),
         );
+        let ddl = ddl_rows.unwrap_or_else(|e| {
+            tracing::warn!("table definition: {}", e.message);
+            Vec::new()
+        });
+        let ddl = ddl.first().and_then(|r| r.get(1)).and_then(|d| d.as_deref());
+        for c in columns.iter_mut().filter(|c| c.generation == Some(DbColumnGeneration::Computed)) {
+            match driver {
+                DbDriver::Mysql => c.generation_expression = ddl.and_then(|d| sql::mysql_ddl_expression(d, &c.name)),
+                DbDriver::Oracle => c.generation_expression = c.default.as_deref().map(|d| d.trim().to_owned()),
+                _ => {}
+            }
+        }
         let mut details =
             TableDetails { comment, columns, indexes, foreign_keys, triggers, checks, ..Default::default() };
         match property_rows {
@@ -2147,11 +2194,6 @@ impl DbManager {
                     } else if driver == DbDriver::SqlServer {
                         read_sqlserver_properties(&mut details, row);
                     } else if driver == DbDriver::Mysql {
-                        let ddl = ddl_rows.unwrap_or_else(|e| {
-                            tracing::warn!("table definition: {}", e.message);
-                            Vec::new()
-                        });
-                        let ddl = ddl.first().and_then(|r| r.get(1)).and_then(|d| d.as_deref());
                         read_mysql_properties(&mut details, row, ddl);
                     } else {
                         read_table_properties(&mut details, row);
@@ -3610,12 +3652,19 @@ mod tests {
         };
         let base = [Some("total"), Some("int"), Some("YES"), None, Some("0")];
         // Every driver's query ends in the same mark after the comment; SQL Server adds the constraint.
-        let computed = column(&[base.as_slice(), &[Some("in cents"), Some("c"), None]].concat());
+        let computed = column(&[base.as_slice(), &[Some("in cents"), Some("s"), None, Some("\nprice * 3")]].concat());
         assert_eq!(computed.comment.as_deref(), Some("in cents"));
         assert_eq!(computed.generation, Some(DbColumnGeneration::Computed));
+        assert_eq!(computed.generation_kind, Some(DbGenerationKind::Stored));
+        assert_eq!(computed.generation_expression.as_deref(), Some("price * 3"));
         assert_eq!(computed.default_constraint, None);
-        let generated = column(&[base.as_slice(), &[None, Some("g")]].concat());
-        assert_eq!(generated.generation, Some(DbColumnGeneration::Generated));
+        let identity = column(&[base.as_slice(), &[None, Some("a"), None, None, Some("1000, 5")]].concat());
+        assert_eq!(identity.generation, Some(DbColumnGeneration::Generated));
+        assert_eq!(identity.generation_kind, Some(DbGenerationKind::Always));
+        assert_eq!(identity.identity_seed.as_deref(), Some("1000, 5"));
+        // A sequence's default is no identity.
+        let serial = column(&[base.as_slice(), &[None, Some("g")]].concat());
+        assert_eq!((serial.generation, serial.generation_kind), (Some(DbColumnGeneration::Generated), None));
         let plain = column(&[base.as_slice(), &[None, None, Some("df_total")]].concat());
         assert_eq!(plain.generation, None);
         assert_eq!(plain.default_constraint.as_deref(), Some("df_total"));
