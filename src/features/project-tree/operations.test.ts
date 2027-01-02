@@ -220,20 +220,57 @@ describe("OS file imports", () => {
   });
 
   it("applies one answer to the remaining conflicts, merging a folder file by file", async () => {
+    useRemote.setState({ session: null });
     await fs.createFileBytes("/p/target/local.txt", new Uint8Array(3));
     await fs.createFileBytes("/p/target/dir/old.txt", new Uint8Array(4));
-    await fs.createFileBytes("/p/dir/new.txt", new Uint8Array(5));
+    await fs.createFileBytes("/elsewhere/local.txt", new Uint8Array(6));
+    await fs.createFileBytes("/elsewhere/dir/new.txt", new Uint8Array(5));
     await loadDir("/p/target");
     const imported = vi.spyOn(fs, "importLocal");
     const deleted = vi.spyOn(fs, "delete");
     askMock.mockResolvedValueOnce({ button: "overwrite", checked: true });
-    await importExternal(["/p/local.txt", "/p/dir"], "/p/target");
+    await importExternal(["/elsewhere/local.txt", "/elsewhere/dir"], "/p/target");
     expect(askMock).toHaveBeenCalledTimes(1);
     expect(askMock).toHaveBeenCalledWith(expect.objectContaining({ checkbox: "Do this for the other conflicts" }));
     expect(imported.mock.calls.map((c) => c[1])).toEqual(["/p/target/local.txt", "/p/target/dir/new.txt"]);
     expect(deleted.mock.calls.map((c) => c[0])).toEqual(["/p/target/local.txt"]);
     expect(fs.nodes.has("/p/target/dir/new.txt")).toBe(true);
     expect(fs.nodes.has("/p/target/dir/old.txt")).toBe(true);
+  });
+
+  it("falls back to a renamed copy for an unreadable remote folder after a file overwrite-for-all", async () => {
+    await fs.createFileBytes("/p/target/local.txt", new Uint8Array(3));
+    await fs.createFileBytes("/p/target/dir/old.txt", new Uint8Array(4));
+    await fs.createFileBytes("/client/local.txt", new Uint8Array(6));
+    await fs.createDir("/client/dir");
+    await loadDir("/p/target");
+    const real = fs.readDir.bind(fs);
+    vi.spyOn(fs, "readDir").mockImplementation(async (path) => {
+      if (path === "/client" || path === "/client/dir")
+        throw new IpcError({ kind: "notFound", message: "a client path" });
+      return real(path);
+    });
+    const imported = vi.spyOn(fs, "importLocal");
+    const deleted = vi.spyOn(fs, "delete");
+    askMock
+      .mockResolvedValueOnce({ button: "overwrite", checked: true })
+      .mockResolvedValueOnce({ button: "copy", checked: false });
+    await importExternal(["/client/local.txt", "/client/dir"], "/p/target");
+    expect(askMock).toHaveBeenCalledTimes(2);
+    expect(askMock.mock.calls[0]![0]).toEqual(expect.objectContaining({ title: "File Already Exists" }));
+    expect(askMock.mock.calls[1]![0]).toEqual(
+      expect.objectContaining({
+        title: "Folder Already Exists",
+        buttons: [
+          { id: "skip", label: "Skip" },
+          { id: "copy", label: "Create Copy", primary: true },
+        ],
+      }),
+    );
+    expect(deleted.mock.calls.map((c) => c[0])).toEqual(["/p/target/local.txt"]);
+    expect(imported.mock.calls.map((c) => c[1])).toEqual(["/p/target/local.txt", "/p/target/dir copy"]);
+    expect(fs.nodes.has("/p/target/dir/old.txt")).toBe(true);
+    expect(fs.nodes.has("/p/target/dir copy")).toBe(true);
   });
 
   it("stops the import when the conflict question is cancelled", async () => {

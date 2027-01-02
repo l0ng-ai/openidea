@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { IpcError } from "@/platform/ipc";
+import { usePlatform } from "@/platform/platformInfo";
 import { useRemote } from "@/platform/remote";
 import { provideEditorService, provideNotificationService, type EditorService } from "@/workbench/contributions";
 import { setOsClipboardForTests } from "./clipboard";
@@ -49,12 +50,15 @@ beforeEach(async () => {
   await loadDir("/p/src");
 });
 
+const platform = usePlatform.getState();
+
 afterEach(() => {
   closeFileRefactorDialog();
   cleanup();
   vi.restoreAllMocks();
   provideEditorService(undefined as unknown as EditorService);
   setOsClipboardForTests(null);
+  usePlatform.setState(platform);
   useRemote.setState({ session: null });
   setProjectFsForTests(null);
   initProjectTree(null);
@@ -485,21 +489,231 @@ describe("a pasted or dropped folder over an existing folder", () => {
     );
   });
 
-  it("replaces the folder wholesale when the incoming one cannot be read", async () => {
+  it("keeps the existing folder under a renamed copy when the incoming one cannot be read", async () => {
     useRemote.setState({
       session: { target: { kind: "ssh", config: "ssh" }, root: "/p", host: "host", os: "linux", commands: ["fs_copy"] },
     });
     const real = fs.readDir.bind(fs);
     vi.spyOn(fs, "readDir").mockImplementation(async (path) => {
-      if (path === "/elsewhere/lib") throw new IpcError({ kind: "notFound", message: "a client path" });
+      if (path === "/elsewhere" || path === "/elsewhere/lib")
+        throw new IpcError({ kind: "notFound", message: "a client path" });
       return real(path);
     });
     const imported = vi.spyOn(fs, "importLocal");
-    askMock.mockResolvedValue({ button: "overwrite", checked: false });
+    const deleted = vi.spyOn(fs, "delete");
+    askMock.mockResolvedValueOnce({ button: "copy", checked: false });
     await transfer(["/elsewhere/lib"], "/p/src", "copy", undefined, "local");
-    expect(askMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ title: "Folder Already Exists" }));
-    expect(imported).toHaveBeenCalledExactlyOnceWith("/elsewhere/lib", "/p/src/lib", expect.anything());
-    expect(fs.nodes.has("/p/src/lib/new.txt")).toBe(true);
-    expect(fs.nodes.has("/p/src/lib/old.txt")).toBe(false);
+    expect(askMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        title: "Folder Already Exists",
+        buttons: [
+          { id: "skip", label: "Skip" },
+          { id: "copy", label: "Create Copy", primary: true },
+        ],
+      }),
+    );
+    expect(deleted).not.toHaveBeenCalled();
+    expect(imported).toHaveBeenCalledExactlyOnceWith("/elsewhere/lib", "/p/src/lib copy", expect.anything());
+    expect(fs.nodes.has("/p/src/lib copy/new.txt")).toBe(true);
+    expect(fs.nodes.has("/p/src/lib/old.txt")).toBe(true);
+  });
+
+  it.each(["transfer", "importExternal"] as const)(
+    "never carries a file overwrite-for-all answer onto an unreadable remote folder (%s)",
+    async (entry) => {
+      useRemote.setState({
+        session: {
+          target: { kind: "ssh", config: "ssh" },
+          root: "/p",
+          host: "host",
+          os: "linux",
+          commands: ["fs_copy"],
+        },
+      });
+      const real = fs.readDir.bind(fs);
+      vi.spyOn(fs, "readDir").mockImplementation(async (path) => {
+        if (path === "/elsewhere" || path === "/elsewhere/lib")
+          throw new IpcError({ kind: "notFound", message: "a client path" });
+        return real(path);
+      });
+      const imported = vi.spyOn(fs, "importLocal");
+      const deleted = vi.spyOn(fs, "delete");
+      askMock.mockResolvedValueOnce({ button: "overwrite", checked: true }).mockResolvedValueOnce({
+        button: "copy",
+        checked: false,
+      });
+      const paths = ["/elsewhere/a.txt", "/elsewhere/lib"];
+      if (entry === "transfer") await transfer(paths, "/p/src", "copy", undefined, "local");
+      else await importExternal(paths, "/p/src");
+      expect(askMock).toHaveBeenCalledTimes(2);
+      expect(askMock.mock.calls[0]![0]).toEqual(
+        expect.objectContaining({
+          title: "File Already Exists",
+          checkbox: "Do this for the other conflicts",
+        }),
+      );
+      expect(askMock.mock.calls[1]![0]).toEqual(
+        expect.objectContaining({
+          title: "Folder Already Exists",
+          buttons: [
+            { id: "skip", label: "Skip" },
+            { id: "copy", label: "Create Copy", primary: true },
+          ],
+        }),
+      );
+      expect(deleted.mock.calls.map((c) => c[0])).toEqual(["/p/src/a.txt"]);
+      expect(imported.mock.calls.map((c) => c[1])).toEqual(["/p/src/a.txt", "/p/src/lib copy"]);
+      expect(size("/p/src/a.txt")).toBe(11);
+      expect(fs.nodes.has("/p/src/lib/old.txt")).toBe(true);
+      expect(size("/p/src/lib/old.txt")).toBe(3);
+      expect(fs.nodes.has("/p/src/lib copy/new.txt")).toBe(true);
+    },
+  );
+
+  it("still keeps the target folder as a renamed copy if a remote folder answer says overwrite", async () => {
+    useRemote.setState({
+      session: { target: { kind: "ssh", config: "ssh" }, root: "/p", host: "host", os: "linux", commands: ["fs_copy"] },
+    });
+    const real = fs.readDir.bind(fs);
+    vi.spyOn(fs, "readDir").mockImplementation(async (path) => {
+      if (path === "/elsewhere" || path === "/elsewhere/lib")
+        throw new IpcError({ kind: "notFound", message: "a client path" });
+      return real(path);
+    });
+    const deleted = vi.spyOn(fs, "delete");
+    askMock.mockResolvedValueOnce({ button: "overwrite", checked: true }).mockResolvedValueOnce({
+      button: "overwrite",
+      checked: false,
+    });
+    await importExternal(["/elsewhere/a.txt", "/elsewhere/lib"], "/p/src");
+    expect(deleted.mock.calls.map((c) => c[0])).toEqual(["/p/src/a.txt"]);
+    expect(fs.nodes.has("/p/src/lib/old.txt")).toBe(true);
+    expect(fs.nodes.has("/p/src/lib copy/new.txt")).toBe(true);
+  });
+
+  it("scopes a folder conflict answer to remaining remote folders, not following files", async () => {
+    useRemote.setState({
+      session: { target: { kind: "ssh", config: "ssh" }, root: "/p", host: "host", os: "linux", commands: ["fs_copy"] },
+    });
+    await fs.createFileBytes("/p/src/pkg/old2.txt", new Uint8Array(3));
+    await fs.createFileBytes("/elsewhere/pkg/new2.txt", new Uint8Array(4));
+    await loadDir("/p/src", true);
+    const real = fs.readDir.bind(fs);
+    vi.spyOn(fs, "readDir").mockImplementation(async (path) => {
+      if (path === "/elsewhere" || path.startsWith("/elsewhere/"))
+        throw new IpcError({ kind: "notFound", message: "a client path" });
+      return real(path);
+    });
+    const imported = vi.spyOn(fs, "importLocal");
+    askMock
+      .mockResolvedValueOnce({ button: "copy", checked: true })
+      .mockResolvedValueOnce({ button: "overwrite", checked: false });
+    await importExternal(["/elsewhere/lib", "/elsewhere/pkg", "/elsewhere/a.txt"], "/p/src");
+    expect(askMock).toHaveBeenCalledTimes(2);
+    expect(askMock.mock.calls[0]![0].title).toBe("Folder Already Exists");
+    expect(askMock.mock.calls[1]![0].title).toBe("File Already Exists");
+    expect(imported.mock.calls.map((c) => c[1])).toEqual(["/p/src/lib copy", "/p/src/pkg copy", "/p/src/a.txt"]);
+    expect(fs.nodes.has("/p/src/lib/old.txt")).toBe(true);
+    expect(fs.nodes.has("/p/src/pkg/old2.txt")).toBe(true);
+    expect(size("/p/src/a.txt")).toBe(11);
+  });
+});
+
+describe("copying and dropping folders on case-insensitive hosts", () => {
+  beforeEach(async () => {
+    await fs.createFileBytes("/p/other/Lib/old.txt", new Uint8Array(3));
+    await fs.createFileBytes("/p/other/Lib/Nested/Deep.txt", new Uint8Array(2));
+    await fs.createFileBytes("/p/other/Lib/Shared1.txt", new Uint8Array(1));
+    await fs.createFileBytes("/p/other/Lib/Shared2.txt", new Uint8Array(2));
+    await fs.createFileBytes("/elsewhere/lib/new.txt", new Uint8Array(4));
+    await fs.createFileBytes("/elsewhere/lib/nested/fresh.txt", new Uint8Array(6));
+    await fs.createFileBytes("/elsewhere/lib/shared1.txt", new Uint8Array(5));
+    await fs.createFileBytes("/elsewhere/lib/shared2.txt", new Uint8Array(7));
+    await loadDir("/p/other");
+  });
+
+  it.each(["macos", "windows"] as const)(
+    "merges lib into existing Lib on %s when overwriting via transfer",
+    async (os) => {
+      usePlatform.setState({ os });
+      const deleted = vi.spyOn(fs, "delete");
+      askMock.mockResolvedValue({ button: "overwrite", checked: true });
+      expect(await transfer(["/elsewhere/lib"], "/p/other", "copy", "lib", "project", true)).toBe("/p/other/Lib");
+      expect(askMock).toHaveBeenCalledTimes(1);
+      expect(askMock.mock.calls[0]![0].checkbox).toBe("Do this for the other conflicts");
+      expect(deleted.mock.calls.map((c) => c[0])).toEqual(["/p/other/Lib/Shared1.txt", "/p/other/Lib/Shared2.txt"]);
+      expect(size("/p/other/Lib/old.txt")).toBe(3);
+      expect(size("/p/other/Lib/new.txt")).toBe(4);
+      expect(size("/p/other/Lib/Nested/Deep.txt")).toBe(2);
+      expect(size("/p/other/Lib/Nested/fresh.txt")).toBe(6);
+      expect(size("/p/other/Lib/shared1.txt")).toBe(5);
+      expect(size("/p/other/Lib/shared2.txt")).toBe(7);
+    },
+  );
+
+  it.each(["macos", "windows"] as const)(
+    "merges lib into existing Lib on %s when dropped from outside via importExternal",
+    async (os) => {
+      usePlatform.setState({ os });
+      const deleted = vi.spyOn(fs, "delete");
+      const imported = vi.spyOn(fs, "importLocal");
+      askMock.mockResolvedValue({ button: "overwrite", checked: true });
+      await importExternal(["/elsewhere/lib"], "/p/other");
+      expect(askMock).toHaveBeenCalledTimes(1);
+      expect(askMock.mock.calls[0]![0].title).toBe("File Already Exists");
+      expect(askMock.mock.calls[0]![0].checkbox).toBe("Do this for the other conflicts");
+      expect(deleted.mock.calls.map((c) => c[0])).toEqual(["/p/other/Lib/Shared1.txt", "/p/other/Lib/Shared2.txt"]);
+      expect(imported.mock.calls.map((c) => c[1])).toEqual([
+        "/p/other/Lib/Nested/fresh.txt",
+        "/p/other/Lib/new.txt",
+        "/p/other/Lib/shared1.txt",
+        "/p/other/Lib/shared2.txt",
+      ]);
+      expect(size("/p/other/Lib/old.txt")).toBe(3);
+      expect(size("/p/other/Lib/Nested/Deep.txt")).toBe(2);
+    },
+  );
+
+  it("keeps target case-variant files when skipping inside a case-insensitive merge", async () => {
+    usePlatform.setState({ os: "macos" });
+    const deleted = vi.spyOn(fs, "delete");
+    askMock.mockResolvedValue({ button: "skip", checked: false });
+    expect(await transfer(["/elsewhere/lib"], "/p/other", "copy", "lib", "project", true)).toBe("/p/other/Lib");
+    expect(askMock).toHaveBeenCalledTimes(2);
+    expect(deleted).not.toHaveBeenCalled();
+    expect(size("/p/other/Lib/Shared1.txt")).toBe(1);
+    expect(size("/p/other/Lib/Shared2.txt")).toBe(2);
+    expect(size("/p/other/Lib/new.txt")).toBe(4);
+    expect(size("/p/other/Lib/Nested/fresh.txt")).toBe(6);
+  });
+
+  it("replaces a single file whose existing name differs only in case on macOS", async () => {
+    usePlatform.setState({ os: "macos" });
+    await fs.createFileBytes("/p/other/Note.txt", new Uint8Array(9));
+    await fs.createFileBytes("/elsewhere/note.txt", new TextEncoder().encode("new content"));
+    await loadDir("/p/other", true);
+    const deleted = vi.spyOn(fs, "delete");
+    expect(await transfer(["/elsewhere/note.txt"], "/p/other", "copy", "note.txt", "project", true)).toBe(
+      "/p/other/note.txt",
+    );
+    expect(deleted).toHaveBeenCalledExactlyOnceWith("/p/other/Note.txt");
+    expect(size("/p/other/note.txt")).toBe(11);
+    expect(fs.nodes.has("/p/other/Note.txt")).toBe(false);
+  });
+
+  it.each(["transfer", "importExternal"] as const)("keeps exact-case matching on linux (%s)", async (entry) => {
+    usePlatform.setState({ os: "linux" });
+    const deleted = vi.spyOn(fs, "delete");
+    if (entry === "transfer") {
+      expect(await transfer(["/elsewhere/lib"], "/p/other", "copy", "lib", "project", true)).toBe("/p/other/lib");
+    } else {
+      await importExternal(["/elsewhere/lib"], "/p/other");
+    }
+    expect(askMock).not.toHaveBeenCalled();
+    expect(deleted).not.toHaveBeenCalled();
+    expect(size("/p/other/Lib/old.txt")).toBe(3);
+    expect(size("/p/other/Lib/Shared1.txt")).toBe(1);
+    expect(size("/p/other/lib/new.txt")).toBe(4);
+    expect(size("/p/other/lib/shared1.txt")).toBe(5);
   });
 });
