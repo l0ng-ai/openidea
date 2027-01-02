@@ -1505,6 +1505,51 @@ export function activate(): () => void {
         },
       },
       {
+        id: "run.pluginBuildBeforeDebug",
+        title: "Build Plugin Configuration",
+        category: "Run",
+        hidden: true,
+        when: "projectOpen",
+        run: async ({ arg }) => {
+          const { config, show, onBuilt } = arg as {
+            config: RunConfig;
+            show?: boolean;
+            onBuilt: (id: import("@/bindings").RunId) => void;
+          };
+          const build = JSON.parse(config.params?.["plugin.launchBuilt"] ?? "{}") as {
+            program: string;
+            args: string[];
+          };
+          if (!build.program || !Array.isArray(build.args)) throw new Error("Missing plugin build command");
+          const buildConfig: RunConfig = {
+            id: `${config.id}:launch-built-build`,
+            name: config.name,
+            kind: "plugin",
+            command: build.program,
+            args: build.args,
+            cwd: config.cwd,
+            env: config.env,
+            detected: false,
+            isTest: false,
+            debugAdapter: null,
+            allowParallel: false,
+          };
+          let finish!: (success: boolean) => void;
+          const exited = new Promise<boolean>((resolve) => (finish = resolve));
+          const session = await startRun(buildConfig, undefined, undefined, {
+            show,
+            prepared: true,
+            noDevice: true,
+            onExit: (code, stopped) => finish(code === 0 && !stopped),
+          });
+          if (session?.status === "finished") finish(session.exitCode === 0 && !session.stopped);
+          if (!session || session.status === "failed" || session.runId === null || !(await exited)) {
+            throw new Error("Plugin build failed");
+          }
+          onBuilt(session.runId);
+        },
+      },
+      {
         id: "run.pluginStart",
         title: "Run Plugin Configuration",
         category: "Run",

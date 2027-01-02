@@ -54,6 +54,8 @@ Optional `definition-origin-provider` export (`Providers::definition_origin`, `r
 
 `fs.source-version-of` and `fs.begin-write` support [streaming replacements and Save As](/en/plugins/guides/file-actions#rewriting-large-files-api-128) without sending the whole file through the plugin.
 
+`editor.language-for-path` (`host::language_for_path`) returns the language id the IDE assigns to an arbitrary path by file name and extension only (including user File Types and enabled plugins), or `None` for plain text and unknown paths, without reading the file or requiring trust. See [Embedded languages](/en/plugins/guides/language-features#embedded-languages-injections).
+
 The full list of what each version added is in [`plugins/README.md`](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md).
 
 ## Declaring what you need
@@ -99,6 +101,8 @@ engines.openidea = "^1.4"
 | `markdown.codeBlock` menu                                                                                                                                                                                                                                                                                                                                             | `^1.28`  |
 | `dismissOnOutsideClick` on `[[contributes.dialogs]]`                                                                                                                                                                                                                                                                                                                  | `^1.28`  |
 | optional `definition-origin-provider` export                                                                                                                                                                                                                                                                                                                          | `^1.28`  |
+| `editor.language-for-path` (`host::language_for_path`)                                                                                                                                                                                                                                                                                                                | `^1.28`  |
+| `Debugger::LaunchBuilt` (Debug builds first, then starts the program)                                                                                                                                                                                                                                                                                                 | `^1.28`  |
 
 ## The component's own version
 

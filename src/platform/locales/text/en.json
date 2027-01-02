@@ -6267,6 +6267,7 @@
   "Run Maven Goal": "Run Maven Goal",
   "Run Now": "Run Now",
   "Run Once At": "Run Once At",
+  "Build Plugin Configuration": "Build Plugin Configuration",
   "Run Plugin Configuration": "Run Plugin Configuration",
   "Run Plugin Maven Goal": "Run Plugin Maven Goal",
   "Run Python tests with python -m unittest": "Run Python tests with python -m unittest",
@@ -10917,5 +10918,19 @@
   "The agents that keep no trash delete their sessions permanently, and it cannot be undone.": "The agents that keep no trash delete their sessions permanently, and it cannot be undone.",
   "This agent keeps no trash of its sessions, so deleting them cannot be undone.": "This agent keeps no trash of its sessions, so deleting them cannot be undone.",
   "It includes the session records of {subagents} subagent sessions.": "It includes the session records of {subagents} subagent sessions.",
-  "It includes the session record of {subagents} subagent session.": "It includes the session record of {subagents} subagent session."
+  "It includes the session record of {subagents} subagent session.": "It includes the session record of {subagents} subagent session.",
+  "This also rebuilds the Unreal Engine, because the project shares its build with the engine. {count} files and folders of the engine will be deleted first.": "This also rebuilds the Unreal Engine, because the project shares its build with the engine. {count} files and folders of the engine will be deleted first.",
+  "This also deletes the build of the Unreal Engine, because the project shares its build with the engine. {count} files and folders will be deleted.": "This also deletes the build of the Unreal Engine, because the project shares its build with the engine. {count} files and folders will be deleted.",
+  "This also rebuilds {count} files of the Unreal Engine, because the project shares its build with the engine.": "This also rebuilds {count} files of the Unreal Engine, because the project shares its build with the engine.",
+  "The Unreal Editor won't start until the engine is built again.": "The Unreal Editor won't start until the engine is built again.",
+  "Rebuild the Engine Too?": "Rebuild the Engine Too?",
+  "Building the engine again can take a long time.": "Building the engine again can take a long time.",
+  "Delete Engine Files?": "Delete Engine Files?",
+  "Rebuild Engine Files?": "Rebuild Engine Files?",
+  "Delete and Rebuild": "Delete and Rebuild",
+  "Clean completed": "Clean completed",
+  "Clean failed": "Clean failed",
+  "Build Unreal project": "Build Unreal project",
+  "Select an Unreal Engine project": "Select an Unreal Engine project",
+  "Deletes the build output of the Unreal Engine project": "Deletes the build output of the Unreal Engine project"
 }
