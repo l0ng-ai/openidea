@@ -140,6 +140,7 @@ import {
   saveLastChoice,
   save,
   saveComposerDraftsImmediate,
+  saveQueuedEditDrafts,
   updateStashes,
   savedDraft,
   scheduleSaveComposerDraft,
@@ -158,6 +159,7 @@ export {
   flushComposerDrafts,
   loadSavedComposerDrafts,
   loadSavedStashes,
+  saveQueuedEditDrafts,
   savedDraft,
   sessionLocation,
   useAgents,
@@ -1264,6 +1266,7 @@ type PhoneDrafts = Pick<
   | "lastTask"
 >;
 const phoneDrafts = new Map<string, PhoneDrafts>();
+let leavingWorkspace = false;
 
 function leaveWorkspace() {
   const workspace = draftWorkspace();
@@ -1285,21 +1288,26 @@ function leaveWorkspace() {
   setDraftWorkspace(null);
   submittedDrafts.clear();
   shellRuns.clear();
-  useAgents.setState({
-    draft: savedDraft({}),
-    composers: new Map(),
-    stashes: [],
-    history: [],
-    queuedEdits: new Map(),
-    scrollPositions: new Map(),
-    shellRunning: new Set(),
-    lastComposer: HOME,
-    lastTask: null,
-    homeOpen: false,
-    homeGroup: null,
-    docked: null,
-    focus: null,
-  });
+  leavingWorkspace = true;
+  try {
+    useAgents.setState({
+      draft: savedDraft({}),
+      composers: new Map(),
+      stashes: [],
+      history: [],
+      queuedEdits: new Map(),
+      scrollPositions: new Map(),
+      shellRunning: new Set(),
+      lastComposer: HOME,
+      lastTask: null,
+      homeOpen: false,
+      homeGroup: null,
+      docked: null,
+      focus: null,
+    });
+  } finally {
+    leavingWorkspace = false;
+  }
 }
 
 export function disconnect() {
@@ -3260,6 +3268,25 @@ function settled(task: string, timeoutMs = 15_000): Promise<void> {
 /** Sends an earlier message again (queued while the agent works). */
 export const resendMessage = (task: string, text: string) =>
   call(commands.agentPrompt(task, { text, files: [], images: [] }, false));
+
+/**
+ * Keeps the draft preserved by each queued edit in storage. A reload moves it into Stashed
+ * Prompts (`loadSavedStashes`): the edit itself survives as the task's composer draft, and the
+ * original queued message stays unqueued instead of coming back through a restored Cancel.
+ */
+useAgents.subscribe((s, prev) => {
+  if (leavingWorkspace || s.queuedEdits === prev.queuedEdits) return;
+  const changes = new Map<string, ComposerDraft | null>();
+  for (const [task, edit] of s.queuedEdits) {
+    if (edit !== prev.queuedEdits.get(task)) {
+      changes.set(task, edit.stashed && canSend(edit.stashed) ? edit.stashed : null);
+    }
+  }
+  for (const task of prev.queuedEdits.keys()) {
+    if (!s.queuedEdits.has(task)) changes.set(task, null);
+  }
+  if (changes.size) saveQueuedEditDrafts(changes);
+});
 
 /** Takes a queued message into the composer to edit it without losing any current draft or prior edit. */
 export async function editQueued(task: string, queued: string): Promise<void> {
