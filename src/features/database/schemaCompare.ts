@@ -3,21 +3,25 @@
  * target schema — tables, columns, indexes and foreign keys — and the migration SQL that
  * makes the chosen parts of the target match the source. Pure functions; nothing is run.
  */
-import type { DbColumnInfo, DbDriver, DbForeignKey, DbIndexInfo, DbTableKind } from "@/platform/ipc";
+import type { DbColumnInfo, DbDriver, DbForeignKey, DbIndexInfo, DbKeyKind, DbTableKind } from "@/platform/ipc";
 import {
   addForeignKeySql,
+  addKeySql,
   alterTableSql,
   createIndexSql,
   createTableKeySql,
   createTableSql,
   draftOf,
   dropIndexSql,
+  dropKeySql,
   filledDefinition,
   ident,
   identityKindSql,
   identitySql,
   identityStart,
   indexDraftOf,
+  keyName,
+  keySupport,
   literal,
   qualifiedName,
   type ColumnDraft,
@@ -89,6 +93,35 @@ function pair<T>(
   }
   for (const t of target) if (left.has(t)) out.push([undefined, t]);
   return out;
+}
+
+/**
+ * Pairs indexes: one that enforces a key by its kind and columns, since its name is often the
+ * server's (PostgreSQL `orders_pkey`, SQL Server `PK__orders__…`, Oracle `SYS_C…`); the rest by name.
+ */
+function pairIndexes(source: readonly DbIndexInfo[], target: readonly DbIndexInfo[]) {
+  const left = new Set(target);
+  const take = (of: (t: DbIndexInfo) => boolean) => {
+    const t = [...left].find(of);
+    if (t) left.delete(t);
+    return t;
+  };
+  const columns = (i: DbIndexInfo) => norm(i.columns.join(","));
+  const sameKeys = new Map(
+    source.flatMap((s) => {
+      const t = s.key && take((x) => x.key === s.key && columns(x) === columns(s));
+      return t ? [[s, t] as const] : [];
+    }),
+  );
+  const pairs = source.map((s): [DbIndexInfo | undefined, DbIndexInfo | undefined] => [
+    s,
+    sameKeys.get(s) ??
+      // A table has one primary key: another one replaces it.
+      (s.key === "primary"
+        ? take((t) => t.key === "primary")
+        : (take((t) => t.name === s.name) ?? take((t) => t.name.toLowerCase() === s.name.toLowerCase()))),
+  ]);
+  return [...pairs, ...[...left].map((t): [undefined, DbIndexInfo] => [undefined, t])];
 }
 
 function stateOf(source: unknown, target: unknown, changes: string[]): DiffState {
@@ -179,11 +212,12 @@ export function diffSchemas(source: readonly TableSnapshot[], target: readonly T
           changes,
         };
       });
-      const indexes = pair((keys && s?.indexes) || [], (keys && t?.indexes) || [], (i) => i.name).map(([a, b]) => {
+      const indexes = pairIndexes((keys && s?.indexes) || [], (keys && t?.indexes) || []).map(([a, b]) => {
         const changes: string[] = [];
         if (a && b) {
           if (a.unique !== b.unique) changes.push("unique");
           if (norm(a.columns.join(",")) !== norm(b.columns.join(","))) changes.push("columns");
+          if (a.key && b.key && a.key !== b.key) changes.push("primary key");
         }
         return {
           key: `i:${name}.${(a ?? b)!.name}`,
@@ -351,10 +385,29 @@ export function migrationSql(
   const last: string[] = [];
   const foreign = new Set(diffs.filter((d) => (d.target ?? d.source)?.kind === "foreignTable").map((d) => d.name));
   // An unnamed key without actions: the comparison matches keys by their columns alone.
-  const addKeySql = (table: string, k: DbForeignKey) =>
+  const addForeignKeyConstraint = (table: string, k: DbForeignKey) =>
     foreign.has(refName(k))
       ? `-- no foreign key ${fkName(k)} on ${qualifiedName(driver, schema, table)}: a key cannot reference a foreign table`
       : addForeignKeySql(driver, schema, table, { ...k, name: null, onDelete: null, onUpdate: null });
+  const supported = (key: DbKeyKind) => keySupport(driver)[key === "primary" ? "primaryKey" : "uniqueKey"];
+  const keyLabel = (i: DbIndexInfo) => `${i.key === "primary" ? "primary" : "unique"} key`;
+  /** An index, or the key that one enforces. */
+  const addIndex = (table: string, i: DbIndexInfo) => {
+    if (i.key && supported(i.key)) return addKeySql(driver, schema, table, i.key, i.name, i.columns);
+    if (i.key === "primary") {
+      const columns = i.columns.map((c) => ident(driver, c)).join(", ");
+      return `-- cannot add the primary key (${columns}) to ${qualifiedName(driver, schema, table)}: rebuild the table`;
+    }
+    // A unique index does the key's work. SQLite keeps the names of its own for itself.
+    const name = /^sqlite_/i.test(i.name) ? keyName(driver, table, `${i.columns.join("_")}_uindex`) : i.name;
+    return createIndexSql(driver, schema, table, { ...i, name });
+  };
+  const dropIndex = (table: string, i: DbIndexInfo) => {
+    if (!i.key) return dropIndexSql(driver, schema, table, i.name);
+    return supported(i.key)
+      ? dropKeySql(driver, schema, table, i.key, i.name)
+      : `-- cannot drop the ${keyLabel(i)} ${i.name} of ${qualifiedName(driver, schema, table)}: rebuild the table`;
+  };
   for (const t of diffs) {
     const pick = (d: ItemDiff<unknown>) => selected.has(d.key) && d.state !== "same";
     if (t.state === "added") {
@@ -369,7 +422,7 @@ export function migrationSql(
       const key = t.source.columns.filter((c) => c.primaryKey).map((c) => norm(c.name));
       const isKey = (i: DbIndexInfo) =>
         i.unique && i.columns.length === key.length && i.columns.every((c) => key.includes(norm(c)));
-      const indexes = t.source.indexes.filter((i) => !isKey(i));
+      const indexes = t.source.indexes.filter((i) => i.key !== "primary" && (i.key === "unique" || !isKey(i)));
       // MySQL takes an auto-increment only on the first column of a key. A column that doesn't start the primary key
       // gets it once its own index is there.
       const late = driver === "mysql" && t.source.columns.find((c) => identityKind(c) && norm(c.name) !== key[0]);
@@ -380,12 +433,12 @@ export function migrationSql(
           : newDraft(driver, s!, i, false),
       );
       tables.push(createTableSql(driver, schema, t.name, drafts).trimEnd());
-      (indexed ? tables : last).push(...indexes.map((i) => createIndexSql(driver, schema, t.name, i)));
+      (indexed ? tables : last).push(...indexes.map((i) => addIndex(t.name, i)));
       if (indexed) {
         const draft = { ...draftOf(late, 0), filled: filledDefinition(driver, late) ?? null };
         tables.push(...alterTableSql(driver, schema, t.name, t.name, [draft]));
       }
-      for (const k of t.source.foreignKeys) last.push(addKeySql(t.name, k));
+      for (const k of t.source.foreignKeys) last.push(addForeignKeyConstraint(t.name, k));
       continue;
     }
     if (t.state === "removed") {
@@ -399,8 +452,7 @@ export function migrationSql(
           `-- drop the foreign key ${k.name} of ${qualifiedName(driver, schema, t.name)} (constraint name differs per database)`,
         );
     for (const i of t.indexes)
-      if (pick(i) && (i.state === "removed" || i.state === "changed"))
-        first.push(dropIndexSql(driver, schema, t.name, i.target!.name));
+      if (pick(i) && (i.state === "removed" || i.state === "changed")) first.push(dropIndex(t.name, i.target!));
     // A computed column reads others, in MySQL also computed ones before it: it is dropped before they are, and
     // added after they are. So the steps are, below 0: drop computed columns, the last one first, 0: drop others to
     // add them as computed ones, 1: add and change others, 2: add and change computed ones, 3: drop others.
@@ -460,15 +512,23 @@ export function migrationSql(
           tables.push(
             `-- SQLite cannot alter ${qualifiedName(driver, schema, t.name)}.${ident(driver, c.name)} (${c.changes.join(", ")}): rebuild the table`,
           );
-    for (const c of t.columns)
-      if (pick(c) && (c.changes.includes("primary key") || (isRebuilt([c.name]) && c.target!.primaryKey)))
+    // MySQL's added auto-increment column brings the key along.
+    const withKey = steps.some(([, d]) => !d.original && !d.dropped && d.filled?.endsWith(" primary key"));
+    const added = t.indexes.filter((i) => pick(i) && (i.state === "added" || i.state === "changed"));
+    const newKey = withKey || added.some((i) => i.source!.key === "primary");
+    for (const c of t.columns) {
+      if (!pick(c) || newKey) continue;
+      if (c.changes.includes("primary key") || (isRebuilt([c.name]) && c.target!.primaryKey))
         last.push(`-- the primary key of ${qualifiedName(driver, schema, t.name)} changes at ${ident(driver, c.name)}`);
-    for (const i of t.indexes)
-      if (pick(i) && (i.state === "added" || i.state === "changed"))
-        last.push(createIndexSql(driver, schema, t.name, i.source!));
+      else if (c.state === "added" && c.source!.primaryKey)
+        last.push(
+          `-- ${ident(driver, c.name)} is not in the primary key of ${qualifiedName(driver, schema, t.name)} yet`,
+        );
+    }
+    for (const { source: i } of added) if (!(withKey && i!.key === "primary")) last.push(addIndex(t.name, i!));
     for (const k of t.foreignKeys)
       if (pick(k) ? k.state === "added" : k.target && isRebuilt(k.target.columns))
-        last.push(addKeySql(t.name, (k.source ?? k.target)!));
+        last.push(addForeignKeyConstraint(t.name, (k.source ?? k.target)!));
   }
   const all = [...first, ...tables, ...last];
   return all.length ? `${all.join("\n")}\n` : "";
