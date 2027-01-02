@@ -130,7 +130,28 @@ pub(crate) fn run(
     cancel: &CancellationToken,
     on_line: impl FnMut(Stream, &str),
 ) -> IdeResult<Output> {
-    run_with_env(program, args, cwd, env, false, cancel, on_line)
+    run_with_env_capture(program, args, cwd, env, RunOptions::default(), cancel, on_line)
+}
+
+/// Like [`run`], associating any Gradle daemon started by `program` with `owner_root`.
+pub(crate) fn run_for_project(
+    owner_root: &Path,
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+    cancel: &CancellationToken,
+    on_line: impl FnMut(Stream, &str),
+) -> IdeResult<Output> {
+    run_with_env_capture(
+        program,
+        args,
+        cwd,
+        env,
+        RunOptions { gradle_owner: Some(owner_root), ..Default::default() },
+        cancel,
+        on_line,
+    )
 }
 
 /// Like [`run`], but bounds both the per-line buffer and the retained copy. For callers
@@ -147,6 +168,27 @@ pub(crate) fn run_bounded(
     run_with_env_capture(program, args, cwd, env, RunOptions { bounded: true, ..Default::default() }, cancel, on_line)
 }
 
+/// Like [`run_bounded`], associating any Gradle daemon started by `program` with `owner_root`.
+pub(crate) fn run_bounded_for_project(
+    owner_root: &Path,
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+    cancel: &CancellationToken,
+    on_line: impl FnMut(Stream, &str),
+) -> IdeResult<Output> {
+    run_with_env_capture(
+        program,
+        args,
+        cwd,
+        env,
+        RunOptions { bounded: true, gradle_owner: Some(owner_root), ..Default::default() },
+        cancel,
+        on_line,
+    )
+}
+
 pub(crate) fn run_with_env(
     program: &str,
     args: &[String],
@@ -160,9 +202,10 @@ pub(crate) fn run_with_env(
 }
 
 #[derive(Clone, Copy, Default)]
-struct RunOptions {
+struct RunOptions<'a> {
     clear_env: bool,
     bounded: bool,
+    gradle_owner: Option<&'a Path>,
 }
 
 fn run_with_env_capture(
@@ -170,12 +213,20 @@ fn run_with_env_capture(
     args: &[String],
     cwd: &Path,
     env: &BTreeMap<String, String>,
-    options: RunOptions,
+    options: RunOptions<'_>,
     cancel: &CancellationToken,
     mut on_line: impl FnMut(Stream, &str),
 ) -> IdeResult<Output> {
-    let RunOptions { clear_env, bounded } = options;
+    let RunOptions { clear_env, bounded, gradle_owner } = options;
     tracing::info!("build: {program} {} (in {})", args.join(" "), cwd.display());
+    let mut owned_env;
+    let env = if !clear_env && ide_core::gradle_daemon::is_gradle_command(program) {
+        owned_env = env.clone();
+        ide_core::gradle_daemon::prepare_gradle_env(gradle_owner, cwd, program, &mut owned_env);
+        &owned_env
+    } else {
+        env
+    };
     // Output is read as UTF-8: JVMs on Windows are told to write it (see `ide_core::output_encoding`).
     let encoding =
         ide_core::output_encoding::fix(program, args, env, |k| std::env::var(k).ok(), "UTF-8", cfg!(windows));

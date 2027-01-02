@@ -469,13 +469,21 @@ impl Host {
                     (Some(ext), true) => ide_sdk::apply::WorkspaceTrust::TrustedExternal(ext.as_path()),
                     (None, true) => ide_sdk::apply::WorkspaceTrust::Trusted,
                 };
+                let project_root = root.as_path();
                 let root = member.as_deref().unwrap_or(window_root);
                 let build_cache = caches.join(project_key(window_root)).join("build");
                 if matches!(cfg.name.as_str(), "vue-language-server" | "vtsls" | "typescript-language-server") {
                     configure_vue_release(cfg, &mut effective, root, &data_dir);
                 }
                 ide_sdk::apply::server_launch_overrides(cfg, &effective);
-                ide_sdk::apply::configure_server_with_trust(cfg, root, server_root, &effective, workspace_trust);
+                ide_sdk::apply::configure_server_with_trust_for_project(
+                    cfg,
+                    project_root,
+                    root,
+                    server_root,
+                    &effective,
+                    workspace_trust,
+                );
                 if matches!(cfg.name.as_str(), ide_sdk::docker::MODERN_SERVER | ide_sdk::docker::LEGACY_SERVER) {
                     let docker_bin = ide_docker::docker_executable();
                     let docker_env = dockerfile_server_env(&data_dir);
@@ -600,7 +608,13 @@ impl Host {
                         lang_level,
                     );
                     let generated_workspace = !cfg.args.iter().any(|arg| arg == "-data");
-                    ide_sdk::apply::configure_gradle_runtime(cfg, root, server_root, &effective);
+                    ide_sdk::apply::configure_gradle_runtime_for_project(
+                        cfg,
+                        project_root,
+                        root,
+                        server_root,
+                        &effective,
+                    );
                     ide_sdk::java::configure_jdtls(
                         cfg,
                         server_root,
@@ -670,7 +684,7 @@ impl Host {
                 ide_sdk::apply::server_protocol_overrides(cfg, &effective);
                 ide_tools::Tools::configure_node_server(&data_dir, cfg, server_root, &effective.tool_downloads);
                 #[cfg(unix)]
-                crate::android_env::kotlin::configure(cfg, root, server_root, &build_cache, &effective);
+                crate::android_env::kotlin::configure(cfg, project_root, root, server_root, &build_cache, &effective);
                 // After the overrides: the PHP version they may set decides the storage.
                 ide_sdk::php::configure_intelephense_storage(cfg, &data_dir);
                 let java = effective.editor.code_style.languages.get("java");

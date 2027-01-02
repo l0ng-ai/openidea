@@ -6,7 +6,14 @@ use ide_language::LanguageServerConfig;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-pub(crate) fn configure(cfg: &mut LanguageServerConfig, root: &Path, build: &Path, cache: &Path, settings: &Settings) {
+pub(crate) fn configure(
+    cfg: &mut LanguageServerConfig,
+    owner_root: &Path,
+    root: &Path,
+    build: &Path,
+    cache: &Path,
+    settings: &Settings,
+) {
     if cfg.name != "kotlin-language-server" {
         return;
     }
@@ -22,7 +29,13 @@ pub(crate) fn configure(cfg: &mut LanguageServerConfig, root: &Path, build: &Pat
     }
     let command = ide_sdk::apply::gradle_command(root, build, settings);
     let release = ide_sdk::java::project_java_version(module);
-    let env = ide_sdk::apply::gradle_build_env(root, build, &command.to_string_lossy(), settings, release);
+    let mut env = ide_sdk::apply::gradle_build_env(root, build, &command.to_string_lossy(), settings, release);
+    for target in [ide_core::gradle_daemon::GRADLE_OPTS_ENV, ide_core::gradle_daemon::JAVA_OPTS_ENV] {
+        if let Some((_, existing)) = cfg.env.iter().find(|(k, _)| k.eq_ignore_ascii_case(target)) {
+            env.insert(target.into(), existing.clone());
+        }
+    }
+    ide_core::gradle_daemon::prepare_gradle_env(Some(owner_root), build, &command.to_string_lossy(), &mut env);
     for (key, value) in env {
         // The language server itself may need a newer JVM than Gradle.
         let key = if key == "JAVA_HOME" { "OPENIDEA_GRADLE_JAVA_HOME" } else { &key };

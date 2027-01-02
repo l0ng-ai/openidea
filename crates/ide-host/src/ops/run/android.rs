@@ -255,8 +255,15 @@ fn run_phases(plan: &Plan, say: &Say, cancel: &CancellationToken) -> IdeResult<(
         || system(say, "Waiting for the running Gradle build…"),
         || {
             system(say, format!("Building {} ({variant}): {}", plan.module.path, command_line(&plan.gradle)));
+            let mut env = plan.gradle.env.clone();
+            ide_core::gradle_daemon::prepare_gradle_env(
+                Some(&plan.project_root),
+                &plan.build_root,
+                &plan.gradle.command,
+                &mut env,
+            );
             let mut cmd = std::process::Command::new(&plan.gradle.command);
-            cmd.args(&plan.gradle.args).envs(&plan.gradle.env).current_dir(&plan.build_root);
+            cmd.args(&plan.gradle.args).envs(&env).current_dir(&plan.build_root);
             let (ok, _) = GRADLE.stream(cmd, cancel, &mut line(say))?;
             Ok(ok)
         },

@@ -234,6 +234,7 @@ struct ShutdownWork {
     terminals: Option<ide_terminal::DetachedTerminals>,
     processes: Option<ide_run::DetachedProcessKills>,
     retired: Option<Arc<Project>>,
+    gradle_daemon_root: Option<std::path::PathBuf>,
 }
 
 /// `projects` without the repeats of a project shown in several windows.
@@ -686,9 +687,10 @@ impl Host {
             plugins.invalidate_client_navigation(&project.root, Some(window), None);
             plugins.set_active_file(window, None, None);
         }
+        let last_for_root = self.windows_for_root(&project.root).is_empty();
         if !project.light {
             self.environment.project_closed();
-            if self.windows_for_root(&project.root).is_empty() {
+            if last_for_root {
                 self.environment.direnv_closed(&project.root);
                 crate::android_env::project_closed(&project);
                 crate::github_auth::clear_project_env(&project);
@@ -737,6 +739,7 @@ impl Host {
             agent_reason,
             terminals: Some(terminals),
             processes: Some(processes),
+            gradle_daemon_root: last_for_root.then(|| project.root.clone()),
             retired: Some(project),
         });
         Some(DetachedClose { root, handle })
@@ -838,6 +841,12 @@ impl Host {
             if let Some(retired) = retired {
                 let _ = retired.join();
             }
+            // Retire IDE-owned Gradle daemon registries only after owned build processes and
+            // language servers (jdtls, kotlin-lsp, metals) have stopped so none can recreate
+            // `registry.bin` during shutdown.
+            if let Some(root) = work.gradle_daemon_root {
+                ide_core::gradle_daemon::project_closed(&root);
+            }
             // The project's buffers, index and caches are dropped: hand their pages back.
             ide_core::memory::release_free_pages_soon();
         })
@@ -918,6 +927,7 @@ impl Host {
                 terminals: None,
                 processes: None,
                 retired: None,
+                gradle_daemon_root: None,
             }));
         }
         let deadline = std::time::Instant::now() + EXIT_SHUTDOWN_WAIT;
@@ -975,6 +985,7 @@ impl Host {
         self.processes.kill_all();
         self.terminals.kill_all();
         self.java_build.servers.shutdown();
+        ide_core::gradle_daemon::shutdown_all();
         for project in self.projects() {
             project.flutter.kill();
             project.devtools.kill();
@@ -1094,6 +1105,7 @@ impl Host {
             }
         };
         tokio::join!(stop_processes, stop_kernels, stop_lsp);
+        ide_core::gradle_daemon::shutdown_all();
     }
 
     // ---- cancellable requests: the UI allocates ids, `cancel_request` cancels ----
@@ -1565,6 +1577,61 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "cargo build script pid {build_pid} outlived cancellation");
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn closing_last_project_retires_shared_gradle_daemon_registry_and_exit_retires_all() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let proj_a = base.join("gradle-a");
+        let proj_b = base.join("gradle-b");
+        for dir in [&proj_a, &proj_b] {
+            std::fs::create_dir_all(dir.join("gradle/wrapper")).unwrap();
+            std::fs::write(
+                dir.join("gradle/wrapper/gradle-wrapper.properties"),
+                r"distributionUrl=https\://services.gradle.org/distributions/gradle-8.10.2-openidea-test-bin.zip\n",
+            )
+            .unwrap();
+        }
+
+        let host = Host::new(HostConfig { local_data_dir: base.join("local"), ..HostConfig::for_test(&base) });
+        host.open_project("win-a", &proj_a).unwrap();
+        host.open_project("win-b", &proj_b).unwrap();
+
+        let mut env_a = std::collections::BTreeMap::new();
+        let mut env_b = std::collections::BTreeMap::new();
+        let reg_a = ide_core::gradle_daemon::prepare_gradle_env(Some(&proj_a), &proj_a, "./gradlew", &mut env_a)
+            .expect("global gradle daemon manager available");
+        let reg_b = ide_core::gradle_daemon::prepare_gradle_env(Some(&proj_b), &proj_b, "./gradlew", &mut env_b)
+            .expect("global gradle daemon manager available");
+        assert_eq!(reg_a, reg_b, "both open projects using the same wrapper share a daemon registry");
+
+        let version_dir = reg_a.join("8.10.2");
+        std::fs::create_dir_all(&version_dir).unwrap();
+        let reg_file = version_dir.join("registry.bin");
+        std::fs::write(&reg_file, b"registry").unwrap();
+
+        // Closing one project leaves the shared daemon registry active for the other open window.
+        host.close_project("win-a");
+        assert!(reg_file.exists(), "shared daemon registry must stay alive while win-b is still open");
+
+        // Closing the last project using that installation retires the registry immediately.
+        host.close_project("win-b");
+        assert!(!reg_file.exists(), "closing the last project must remove registry.bin so idle daemons expire");
+
+        // Opening a project again and exiting the host retires all tracked registries via stop_processes_on_exit.
+        host.open_project("win-a", &proj_a).unwrap();
+        let mut env_c = std::collections::BTreeMap::new();
+        let reg_c = ide_core::gradle_daemon::prepare_gradle_env(Some(&proj_a), &proj_a, "./gradlew", &mut env_c)
+            .expect("fresh registry after reopen");
+        assert_ne!(reg_c, reg_a);
+        let reg_file_c = reg_c.join("8.10.2").join("registry.bin");
+        std::fs::create_dir_all(reg_file_c.parent().unwrap()).unwrap();
+        std::fs::write(&reg_file_c, b"registry").unwrap();
+
+        host.stop_processes_on_exit();
+        assert!(!reg_file_c.exists(), "stop_processes_on_exit must retire all IDE-owned daemon registries");
+        host.close_project("win-a");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

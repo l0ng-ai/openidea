@@ -647,6 +647,19 @@ pub fn gradle_env(
 /// fails on the JDK jdtls itself runs on. The wrapper stays jdtls's default unless a local
 /// distribution is chosen.
 pub fn configure_gradle_runtime(cfg: &mut LanguageServerConfig, root: &Path, build_dir: &Path, s: &Settings) {
+    configure_gradle_runtime_for_project(cfg, root, root, build_dir, s);
+}
+
+/// Like [`configure_gradle_runtime`], associating any IDE-owned Gradle daemon registry with
+/// `owner_root` (the open window/project root closed by the host, which may enclose a workspace
+/// member `root`).
+pub fn configure_gradle_runtime_for_project(
+    cfg: &mut LanguageServerConfig,
+    owner_root: &Path,
+    root: &Path,
+    build_dir: &Path,
+    s: &Settings,
+) {
     if cfg.name != "jdtls" {
         return;
     }
@@ -661,6 +674,7 @@ pub fn configure_gradle_runtime(cfg: &mut LanguageServerConfig, root: &Path, bui
     let gradle_build = ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"]
         .iter()
         .any(|f| build_dir.join(f).is_file());
+    let mut daemon_registry = None;
     let env = if gradle_build {
         let command = jdtls_gradle_command(root, build_dir, s);
         let command = command.to_string_lossy();
@@ -673,6 +687,12 @@ pub fn configure_gradle_runtime(cfg: &mut LanguageServerConfig, root: &Path, bui
         {
             env.insert("JAVA_HOME".into(), jdk.home.to_string_lossy().into_owned());
         }
+        if !jdtls_has_gradle_registry_override(cfg) {
+            let mut reg_env = env.clone();
+            copy_gradle_opts_from_env(&cfg.env, &mut reg_env);
+            daemon_registry =
+                ide_core::gradle_daemon::register_registry_dir(Some(owner_root), build_dir, &command, &reg_env);
+        }
         env
     } else {
         gradle_env(root, s, Default::default())
@@ -683,10 +703,53 @@ pub fn configure_gradle_runtime(cfg: &mut LanguageServerConfig, root: &Path, bui
     if let Some(home) = env.get("JAVA_HOME") {
         gradle.insert("java".into(), json!({"home": home}));
     }
+    if let Some(registry) = daemon_registry {
+        // JDT LS imports Gradle builds in-process through Gradle's Tooling API, which inherits
+        // `org.gradle.daemon.registry.base` from the JDT LS JVM's system properties. Passing it
+        // via `--jvm-arg` avoids Buildship's whitespace splitting on `java.import.gradle.*` and
+        // preserves any user-configured string/array Gradle settings untouched.
+        cfg.args.push(format!(
+            "--jvm-arg=-D{}={}",
+            ide_core::gradle_daemon::REGISTRY_BASE_PROPERTY,
+            registry.to_string_lossy()
+        ));
+    }
     if gradle.is_empty() {
         return;
     }
     merge(cfg.settings.get_or_insert_with(|| json!({})), json!({"java": {"import": {"gradle": gradle}}}));
+}
+
+fn jdtls_has_gradle_registry_override(cfg: &LanguageServerConfig) -> bool {
+    let in_args = cfg.args.iter().enumerate().any(|(i, a)| {
+        let value =
+            a.strip_prefix("--jvm-arg=").or_else(|| (i > 0 && cfg.args[i - 1] == "--jvm-arg").then_some(a.as_str()));
+        value.is_some_and(ide_core::gradle_daemon::has_registry_base_option)
+    });
+    if in_args {
+        return true;
+    }
+    let setting_has = |pointer: &str| {
+        cfg.settings.as_ref().and_then(|s| s.pointer(pointer)).is_some_and(|v| match v {
+            serde_json::Value::String(s) => ide_core::gradle_daemon::has_registry_base_option(s),
+            serde_json::Value::Array(arr) => {
+                arr.iter().any(|item| item.as_str().is_some_and(ide_core::gradle_daemon::has_registry_base_option))
+            }
+            _ => false,
+        })
+    };
+    setting_has("/java/import/gradle/jvmArguments") || setting_has("/java/import/gradle/arguments")
+}
+
+fn copy_gradle_opts_from_env(
+    src: &std::collections::BTreeMap<String, String>,
+    dst: &mut std::collections::BTreeMap<String, String>,
+) {
+    for target in [ide_core::gradle_daemon::GRADLE_OPTS_ENV, ide_core::gradle_daemon::JAVA_OPTS_ENV] {
+        if let Some((_, value)) = src.iter().find(|(k, _)| k.eq_ignore_ascii_case(target)) {
+            dst.insert(target.into(), value.clone());
+        }
+    }
 }
 
 /// The Gradle jdtls's import runs, to choose the JDK for: with the wrapper on, Buildship runs the
@@ -1717,6 +1780,19 @@ pub fn configure_server_with_trust(
     s: &Settings,
     trust: WorkspaceTrust<'_>,
 ) {
+    configure_server_with_trust_for_project(cfg, root, root, server_root, s, trust);
+}
+
+/// Like [`configure_server_with_trust`], associating any IDE-owned Gradle daemon registry with
+/// `owner_root` (the open window/project root closed by the host).
+pub fn configure_server_with_trust_for_project(
+    cfg: &mut LanguageServerConfig,
+    owner_root: &Path,
+    root: &Path,
+    server_root: &Path,
+    s: &Settings,
+    trust: WorkspaceTrust<'_>,
+) {
     let trusted = trust.is_trusted();
     let ts_root = trust.ts_root(root);
     let mut path_dirs: Vec<PathBuf> = Vec::new();
@@ -1907,6 +1983,32 @@ pub fn configure_server_with_trust(
         let gradle = resolve_gradle_command(root, server_root, s, false);
         let tools = [plain_maven(root, s), Some(gradle).filter(|p| p.is_file())];
         path_dirs.extend(tools.iter().flatten().filter_map(|tool| tool.parent()).map(Path::to_path_buf));
+        let has_gradle_build = ["settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"]
+            .iter()
+            .any(|f| server_root.join(f).is_file());
+        if has_gradle_build {
+            let gradle_cmd = gradle_command(root, server_root, s);
+            let mut gradle_opts = std::collections::BTreeMap::new();
+            copy_gradle_opts_from_env(&cfg.env, &mut gradle_opts);
+            if let Some(home) = setting_path(root, &s.languages.java.gradle.user_home) {
+                gradle_opts.insert("GRADLE_USER_HOME".into(), home.to_string_lossy().into_owned());
+            }
+            ide_core::gradle_daemon::prepare_gradle_env(
+                Some(owner_root),
+                server_root,
+                &gradle_cmd.to_string_lossy(),
+                &mut gradle_opts,
+            );
+            if let Some(opts) = gradle_opts.remove(ide_core::gradle_daemon::GRADLE_OPTS_ENV) {
+                let key = cfg
+                    .env
+                    .keys()
+                    .find(|k| k.eq_ignore_ascii_case(ide_core::gradle_daemon::GRADLE_OPTS_ENV))
+                    .cloned()
+                    .unwrap_or_else(|| ide_core::gradle_daemon::GRADLE_OPTS_ENV.into());
+                cfg.env.insert(key, opts);
+            }
+        }
     }
 
     if name == "jdtls" {
@@ -3922,6 +4024,48 @@ mod maven_linkage_tests {
         let mut nowhere = custom_server("jdtls", &LanguageServerSettings::default());
         configure_gradle_classpath(&mut nowhere, &[spaced]);
         assert!(nowhere.settings.is_none(), "no usable directory: the import runs without it");
+    }
+
+    #[test]
+    fn gradle_runtime_passes_registry_base_via_jdtls_jvm_arg_and_tracks_owner_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let window_root = dir.path().join("workspace root");
+        let member = window_root.join("subproject");
+        std::fs::create_dir_all(member.join("gradle/wrapper")).unwrap();
+        std::fs::write(member.join("build.gradle"), "").unwrap();
+        std::fs::write(
+            member.join("gradle/wrapper/gradle-wrapper.properties"),
+            r"distributionUrl=https\://services.gradle.org/distributions/gradle-8.10.2-apply-test-bin.zip\n",
+        )
+        .unwrap();
+
+        let s = Settings::default();
+        let mut cfg = custom_server("jdtls", &LanguageServerSettings::default());
+        cfg.settings = Some(json!({ "java": { "import": { "gradle": { "arguments": "--info" } } } }));
+        configure_gradle_runtime_for_project(&mut cfg, &window_root, &member, &member, &s);
+
+        // User's string `java.import.gradle.arguments` stays untouched; registry base goes to `--jvm-arg`.
+        assert_eq!(cfg.settings.as_ref().unwrap().pointer("/java/import/gradle/arguments"), Some(&json!("--info")));
+        let reg_arg = cfg
+            .args
+            .iter()
+            .find(|a| a.starts_with("--jvm-arg=-Dorg.gradle.daemon.registry.base="))
+            .expect("jdtls should receive --jvm-arg=-Dorg.gradle.daemon.registry.base=...");
+        let reg_dir = PathBuf::from(reg_arg.strip_prefix("--jvm-arg=-Dorg.gradle.daemon.registry.base=").unwrap());
+        assert!(reg_dir.is_dir());
+
+        // Closing the owning window root retires the workspace member's daemon registry.
+        let retired = ide_core::gradle_daemon::project_closed(&window_root);
+        assert!(retired.contains(&reg_dir));
+
+        // Explicit user `--jvm-arg` or `java.import.gradle.jvmArguments` override skips injection.
+        let mut overridden = custom_server("jdtls", &LanguageServerSettings::default());
+        overridden.settings = Some(json!({
+            "java": { "import": { "gradle": { "jvmArguments": "-Dorg.gradle.daemon.registry.base=/user/reg" } } }
+        }));
+        configure_gradle_runtime_for_project(&mut overridden, &window_root, &member, &member, &s);
+        assert!(overridden.args.iter().all(|a| !a.contains("org.gradle.daemon.registry.base")));
+        assert!(ide_core::gradle_daemon::project_closed(&window_root).is_empty());
     }
 
     #[test]

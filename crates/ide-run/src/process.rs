@@ -763,6 +763,12 @@ impl ProcessManager {
         // A terminal re-encodes output itself; pipes carry the process's bytes as they are.
         let notice =
             if extras.emulate_terminal { None } else { match_console_encoding(&mut inv, &mut env, config, options) };
+        if !env.clear && !inv.shell {
+            let program = inv.program.to_string_lossy();
+            if ide_core::gradle_daemon::is_gradle_command(&program) {
+                ide_core::gradle_daemon::prepare_gradle_env(Some(root), &cwd, &program, &mut env.vars);
+            }
+        }
         let temp = shorten_java(&mut inv, config, &cwd)?;
         sh_for_unexecutable(&mut inv);
         #[cfg(windows)]
