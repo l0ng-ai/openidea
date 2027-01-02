@@ -64,6 +64,7 @@ pub use observability::*;
 pub use provider::{LoginLaunch, gh_authenticated_accounts, gh_login_launch};
 pub use search::{
     AgentHistorySearchResult, AgentSearchHighlight, AgentSearchHit, AgentSearchHitKind, AgentSearchTaskResult,
+    AgentTaskSearchResult,
 };
 pub use skill_installer::{
     InstallRemoteSkillRequest, RemoteSkillBrowseResult, RemoteSkillCandidate, RemoteSkillFile, RemoteSkillPreview,
@@ -6508,6 +6509,21 @@ impl AgentManager {
     /// Searches what the user and the agents wrote in the store's saved conversations.
     pub async fn search_history(&self, query: &str, limit: u32) -> IdeResult<AgentHistorySearchResult> {
         self.shared.search.search(query, limit).await
+    }
+
+    /// Searches what the user and the agents wrote in one task and its subagents, including live
+    /// in-memory messages while a non-ephemeral turn is still writing.
+    pub async fn search_task(&self, task: &str, query: &str, limit: u32) -> IdeResult<AgentTaskSearchResult> {
+        let live = self.tasks.read().get(task).cloned().and_then(|handle| {
+            let s = handle.state.lock();
+            if s.ephemeral || !s.history.is_loaded() {
+                return None;
+            }
+            let dirty = matches!(s.task.status, AgentStatus::Running | AgentStatus::NeedsInput)
+                || handle.save_scheduled.load(Ordering::Acquire);
+            dirty.then(|| search::messages_from_entries(s.history.conversation.timelines()))
+        });
+        self.shared.search.search_task(task, live, query, limit).await
     }
 
     /// Drops what the store keeps for `id` and tells the views: the record, its turn directory and

@@ -1,4 +1,4 @@
-import type { AgentEntry, AgentImage, AgentTask, ConversationWidth } from "@/bindings";
+import type { AgentEntry, AgentImage, AgentSearchHit, AgentTask, ConversationWidth } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { useFormFactor } from "@/platform/formFactor";
 import { canRevealInFileManager, revealInFileManager, revealInFileManagerLabel } from "@/platform/fileManager";
@@ -50,7 +50,8 @@ import { clearConversationJump } from "../historySearch";
 import { useObservabilityUi } from "../observabilityModel";
 import { agentIcon, loadEarlierEntries, useAgents } from "../store";
 import { loadBoard, swarmBriefReply, useBoard, useSwarm } from "../swarm";
-import { formatClockTooltip, formatTimeDivider } from "../conversation";
+import { findRangeFilter, findWordRanges, formatClockTooltip, formatTimeDivider } from "../conversation";
+import { usePaneHighlights } from "@/ui/paneHighlights";
 import { computeTimeDividers, thoughtDurations, type TimeDivider } from "../timeline";
 import {
   conversationRows,
@@ -343,8 +344,10 @@ interface StreamProps {
   rootCardIndex?: number;
   onOpenSubagent: (id: string) => void;
   traceEntry?: number;
-  searchJump?: { entryIndex: number; seq: number } | null;
+  searchJump?: { entryIndex: number; query: string; seq: number } | null;
   initialFindQuery?: string;
+  subagentTitles?: ReadonlyMap<string, string>;
+  onJumpSearchHit?: (hit: AgentSearchHit, query: string) => void;
   finding: boolean;
   /** Bumped by Find in Conversation: focus the find field again. */
   findFocus: number;
@@ -445,6 +448,8 @@ export function Stream({
   traceEntry,
   searchJump,
   initialFindQuery,
+  subagentTitles,
+  onJumpSearchHit,
   finding: findOpen,
   findFocus,
   turnsRequest,
@@ -1270,7 +1275,10 @@ export function Stream({
   }, [jumpToTurn, start, offset]);
   // A trace or history-search hit can target a folded entry in a page that hasn't been mounted yet.
   const jumpEntry = searchJump ? searchJump.entryIndex : traceEntry;
+  const jumpQuery = searchJump?.query ?? "";
   const jumpSeq = searchJump?.seq;
+  const [hitHighlight, setHitHighlight] = useState<{ entryIndex: number; query: string } | null>(null);
+  const setSearchHitHighlights = usePaneHighlights(visible && hitHighlight !== null);
   useEffect(() => {
     const el = ref.current;
     if (!el || !entries || jumpEntry == null) return;
@@ -1308,6 +1316,7 @@ export function Stream({
         void target.offsetWidth;
         target.setAttribute("data-search-hit", "");
         clearHitTimer = setTimeout(() => target.removeAttribute("data-search-hit"), 1800);
+        setHitHighlight(jumpQuery ? { entryIndex: jumpEntry, query: jumpQuery } : null);
       }
       follow.release(el.scrollTop);
       updateJumpVisibility(el);
@@ -1316,7 +1325,34 @@ export function Stream({
       cancelAnimationFrame(frame);
       if (clearHitTimer !== null) clearTimeout(clearHitTimer);
     };
-  }, [jumpEntry, jumpSeq, task.id, child, entries, offset, start, follow, updateJumpVisibility]);
+  }, [jumpEntry, jumpQuery, jumpSeq, task.id, child, entries, offset, start, follow, updateJumpVisibility]);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !visible || !hitHighlight) return;
+    const group = [...el.querySelectorAll<HTMLElement>(":scope > [data-entry-index]")].find(
+      (row) =>
+        Number(row.dataset.entryIndex) <= hitHighlight.entryIndex &&
+        Number(row.dataset.entryEnd ?? row.dataset.entryIndex) >= hitHighlight.entryIndex,
+    );
+    if (!group) {
+      setSearchHitHighlights("agent-search-hit", el, []);
+      return;
+    }
+    const localIndex = hitHighlight.entryIndex - offset;
+    const target = group.querySelector<HTMLElement>(`[data-entry-index="${localIndex}"]`) ?? group;
+    const shownRange = findRangeFilter(el);
+    setSearchHitHighlights("agent-search-hit", el, findWordRanges(target, hitHighlight.query).filter(shownRange));
+  }, [hitHighlight, visible, entries, revision, offset, setSearchHitHighlights]);
+
+  const handleCloseFind = useCallback(() => {
+    setHitHighlight(null);
+    onCloseFind();
+  }, [onCloseFind]);
+  const handleFindQueryChange = useCallback((trimmedQuery: string) => {
+    setHitHighlight((prev) => (prev && prev.query !== trimmedQuery ? null : prev));
+  }, []);
+  const searchRefreshKey = `${entries?.length ?? 0}:${revision}:${task.updatedMs ?? 0}:${task.status}:${task.subagents?.length ?? 0}`;
   const paintRow = useCallback(
     (row: ConversationRow) => {
       const index = subagent ? (rootCardIndex ?? -1) : offset + row.index;
@@ -1403,7 +1439,17 @@ export function Stream({
       <KeepFoldHeader.Provider value={keepFoldHeader}>
         <div className={styles.streamArea}>
           {findOpen && (
-            <FindBar streamRef={ref} focus={findFocus} initialQuery={initialFindQuery} onClose={onCloseFind} />
+            <FindBar
+              streamRef={ref}
+              focus={findFocus}
+              initialQuery={initialFindQuery}
+              taskId={task.id}
+              refreshKey={searchRefreshKey}
+              subagentTitles={subagentTitles}
+              onJumpHit={onJumpSearchHit}
+              onQueryChange={handleFindQueryChange}
+              onClose={handleCloseFind}
+            />
           )}
           <div
             ref={ref}

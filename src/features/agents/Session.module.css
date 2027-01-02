@@ -729,6 +729,11 @@
   }
 }
 
+.findBarWrap {
+  position: relative;
+  flex: none;
+  z-index: 6;
+}
 .findBar {
   flex: none;
   display: flex;
@@ -749,11 +754,171 @@
   font-size: var(--fs-small);
   white-space: nowrap;
 }
+.findRankedToggle {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: var(--h-control-small);
+  padding: 0 var(--space-1-5);
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--fg-secondary);
+  font-family: inherit;
+  font-size: var(--fs-small);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.findRankedToggle:hover {
+  background: var(--bg-hover);
+  color: var(--fg);
+}
+.findRankedToggle:focus-visible {
+  outline: 1px solid var(--focus-ring);
+  outline-offset: -1px;
+}
+.findRankedToggleActive,
+.findRankedToggleActive:hover {
+  background: var(--bg-selected);
+  border-color: color-mix(in srgb, var(--accent) 40%, transparent);
+  color: var(--fg-strong);
+}
+.findRankedPanel {
+  position: absolute;
+  top: calc(100% + var(--space-1));
+  left: var(--space-2);
+  right: var(--space-2);
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  max-height: min(280px, 45vh);
+  overflow: hidden;
+  border: 1px solid var(--border-popup);
+  border-radius: var(--radius-popup);
+  background: var(--bg-popup);
+  box-shadow: var(--shadow-popup);
+  color: var(--fg);
+}
+.findRankedHeader {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1-5) var(--space-2);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elev);
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+}
+.findRankedTitle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.findRankedTitle strong {
+  color: var(--fg-secondary);
+  font-weight: 600;
+}
+.findRankedScope,
+.findRankedIndexing {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--fg-subtle);
+  white-space: nowrap;
+}
+.findRankedList {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-1);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.findRankedRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1-5);
+  width: 100%;
+  min-height: 28px;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-row);
+  background: transparent;
+  color: var(--fg);
+  font-family: inherit;
+  font-size: var(--fs-small);
+  text-align: left;
+}
+.findRankedRow:hover {
+  background: var(--bg-tree-hover);
+}
+.findRankedRowSelected,
+.findRankedRowSelected:hover {
+  background: var(--bg-selected);
+  color: var(--fg-strong);
+}
+.findHitKind {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-small);
+  background: var(--bg-elev);
+  color: var(--fg-muted);
+  font-size: var(--fs-tiny);
+  white-space: nowrap;
+}
+.findRankedRowSelected .findHitKind {
+  background: color-mix(in srgb, var(--bg-app) 75%, transparent);
+  color: var(--fg-secondary);
+}
+.findHitSubagent {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 140px;
+  height: 16px;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-small);
+  background: color-mix(in srgb, var(--accent) 13%, var(--bg-elev));
+  color: var(--link);
+  font-size: var(--fs-tiny);
+  white-space: nowrap;
+}
+.findHitSubagentName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.findHitSnippet {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+.findRankedRowSelected .findHitSnippet {
+  color: var(--fg-strong);
+}
 
 .stream ::highlight(agent-find) {
   background-color: var(--bg-text-search-result);
 }
-.stream ::highlight(agent-find-current) {
+.stream ::highlight(agent-find-current),
+.stream ::highlight(agent-search-hit) {
   background-color: var(--bg-text-search-result-current);
 }
 
