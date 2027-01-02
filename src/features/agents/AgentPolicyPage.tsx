@@ -19,13 +19,14 @@ import styles from "./AgentPolicy.module.css";
 
 const APPROVAL_OPTIONS: ReadonlyArray<SelectOption<string>> = [
   { value: "bypass", label: "Without asking for approval" },
+  { value: "auto", label: "Auto" },
   { value: "ask", label: "Asking for approval" },
 ];
 
 export function AgentPolicyPage() {
   const form = useSettingsForm();
   const rawApprovals = form.useValue("agents.newTaskApprovals");
-  const newTaskApprovals = rawApprovals === "ask" ? "ask" : "bypass";
+  const newTaskApprovals = rawApprovals === "ask" || rawApprovals === "auto" ? rawApprovals : "bypass";
   const rawSecurity = form.useValue("agentSecurity");
   const policy = useMemo(() => validateAgentSecurity(rawSecurity), [rawSecurity]);
   const bypassed = newTaskApprovals === "bypass";
@@ -39,7 +40,11 @@ export function AgentPolicyPage() {
           <Section title="Default Approval Mode" stackFields>
             <Row
               label="New tasks start"
-              hint="Controls whether agents pause to ask before running shell commands or tools."
+              hint={
+                newTaskApprovals === "auto"
+                  ? "The agent's auto mode decides what to ask you about (Claude Code's Auto, Codex's Auto review). Agents without one start asking for approval."
+                  : "Controls whether agents pause to ask before running shell commands or tools."
+              }
             >
               <Select
                 aria-label={tx("New tasks start")}
@@ -58,6 +63,18 @@ export function AgentPolicyPage() {
                   <T>
                     Command rules are skipped while new tasks start without asking for approval. Switch above to “Asking
                     for approval” to enforce these patterns.
+                  </T>
+                </span>
+              </div>
+            )}
+
+            {newTaskApprovals === "auto" && (
+              <div className={styles.notice} role="status">
+                <Icon name="warning" size={14} />
+                <span>
+                  <T>
+                    In an agent's auto mode, command rules apply only to the commands it asks about. It can run a
+                    blocked command without asking.
                   </T>
                 </span>
               </div>
