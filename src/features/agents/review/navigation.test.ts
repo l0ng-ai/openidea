@@ -155,6 +155,41 @@ describe("moving between the changes", () => {
     expect(backend.agentReviewKeep).not.toHaveBeenCalled();
   });
 
+  describe("from a file outside the queue", () => {
+    /** `m.ts` is open and has no changes; by path it stands between the files that wait. */
+    async function outside(...queue: AgentReviewFile[]) {
+      backend.agentReviewHunks.mockImplementation(async (path) => {
+        const text = views.get(path)?.state.doc.toString() ?? "";
+        return { path, revision: 7, pending: false, text, exact: true, hunks: path === "/p/m.ts" ? [] : HUNKS };
+      });
+      mount("/p/m.ts");
+      receiveReview(queue);
+      await vi.advanceTimersByTimeAsync(400);
+    }
+    const queue = [file("/p/a.ts"), file("/p/b.ts"), file("/p/z.ts")];
+
+    it.each([
+      ["the next file", () => goToFile(1), "/p/a.ts", "1:4"],
+      ["the next change", () => goToChange(1), "/p/a.ts", "1:4"],
+      ["the previous file", () => goToFile(-1), "/p/z.ts", "1:4"],
+      ["the previous change", () => goToChange(-1), "/p/z.ts", "7:4"],
+    ])("leads %s to an end of the queue, not to a neighbour by path", async (_, move, path, place) => {
+      await outside(...queue);
+      await move();
+      await vi.advanceTimersByTimeAsync(400);
+      expect(workbench.openFile).toHaveBeenLastCalledWith(path, expect.anything());
+      expect(caret(views.get(path)!)).toBe(place);
+    });
+
+    it("leads both ways to the only file that waits", async () => {
+      await outside(file("/p/z.ts"));
+      const here = { view: views.get("/p/m.ts")!, ctx: context("/p/m.ts") };
+      await goToFile(-1, here);
+      await goToFile(1, here);
+      expect(workbench.openFile.mock.calls.map(([path]) => path)).toEqual(["/p/z.ts", "/p/z.ts"]);
+    });
+  });
+
   it("moves an editor that is shown only after the file has been opened", async () => {
     const view = await open();
     at(view, 0);
@@ -253,6 +288,18 @@ describe("after Keep and Undo", () => {
 
   it("opens the next file after the whole of this one is kept", async () => {
     const view = await open(file("/p/a.ts"), file("/p/b.ts"));
+    await keepInEditor(view, context("/p/a.ts"));
+    await vi.advanceTimersByTimeAsync(400);
+    expect(workbench.openFile).toHaveBeenLastCalledWith("/p/b.ts", expect.anything());
+  });
+
+  it("opens the next file by path, not the first of the queue, once this one is kept", async () => {
+    const view = await open(file("/p/A.ts"), file("/p/a.ts"), file("/p/b.ts"));
+    // The queue without this file comes before the move, as from the backend.
+    backend.agentReviewKeep.mockImplementation(async () => {
+      receiveReview([file("/p/A.ts"), file("/p/b.ts")]);
+      return [];
+    });
     await keepInEditor(view, context("/p/a.ts"));
     await vi.advanceTimersByTimeAsync(400);
     expect(workbench.openFile).toHaveBeenLastCalledWith("/p/b.ts", expect.anything());

@@ -21,12 +21,6 @@
 .count {
   font-variant-numeric: tabular-nums;
 }
-.waiting {
-  min-width: 0;
-  margin-left: var(--space-1);
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 .late {
   animation: appear 0s 400ms backwards;
 }
@@ -55,7 +49,8 @@
   font: inherit;
   opacity: 0.8;
 }
-.more {
+.more,
+.tight {
   display: none;
 }
 @container (max-width: 719.98px) {
@@ -68,12 +63,16 @@
 }
 @container (max-width: 479.98px) {
   .long,
+  .roomy,
   .undoFile,
   .key {
     display: none;
   }
   .short {
     display: inline;
+  }
+  .tight {
+    display: inline-flex;
   }
   .row {
     gap: var(--space-0-5);

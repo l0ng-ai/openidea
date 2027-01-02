@@ -1,15 +1,17 @@
 /** Keep of pending hunks: what was shown is accepted as it is; no file is written. */
 import type { EditorView } from "@codemirror/view";
 import type { AgentReviewKeep } from "@/bindings";
-import { whenSynced, type EditorDocContext } from "@/editor/api";
+import { activeEditor, whenSynced, type EditorDocContext } from "@/editor/api";
 import { useDocMeta } from "@/editor/core/model/document";
 import { isSvgPath } from "@/platform/fileTypes";
+import { tx } from "@/platform/i18n";
 import { call, commands } from "@/platform/ipc";
 import { notifications } from "@/workbench/contributions";
+import { confirm } from "@/workbench/messages";
 import type { Mark } from "./answers";
-import { reviewField, setReview, type ReviewHunk } from "./hunks";
+import { reviewField, reviewHunks, setReview, type ReviewHunk } from "./hunks";
 import { planAfter } from "./navigation";
-import { keepTargets, queuedFile, queuePath } from "./store";
+import { keepTargets, queuedFile, queueFiles, queuePath, useReview } from "./store";
 
 const warn = (title: string, body?: string) => notifications().notify({ level: "warning", title, body });
 const failed = (e: unknown) =>
@@ -45,6 +47,34 @@ export async function keepFiles(targets: readonly AgentReviewKeep[]): Promise<vo
   } catch (e) {
     failed(e);
   }
+}
+
+/**
+ * Keeps the whole queue. Nothing takes Keep back, so it is confirmed first where no change is on
+ * screen: always with `unseen`, else when the active editor shows none.
+ */
+export async function keepAll(unseen = false): Promise<void> {
+  // As listed when asked: what the agent edits behind the question still waits.
+  const targets = [...useReview.getState().files.values()].map(({ path, revision }) => ({
+    path,
+    revision,
+    hunk: null,
+  }));
+  const count = queueFiles().length;
+  const editor = activeEditor();
+  if (count && (unseen || !editor || !reviewHunks(editor.view.state).length)) {
+    const confirmed = await confirm({
+      title: "Keep All Agent Changes",
+      message:
+        count === 1
+          ? tx`The agent's changes in ${count} file will be kept. They are not shown here, and Keep can't be undone.`
+          : tx`The agent's changes in ${count} files will be kept. They are not shown here, and Keep can't be undone.`,
+      ok: "Keep All",
+      focusCancel: true,
+    });
+    if (!confirmed) return;
+  }
+  await keepFiles(targets);
 }
 
 /**
