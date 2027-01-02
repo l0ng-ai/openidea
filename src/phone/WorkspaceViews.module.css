@@ -100,6 +100,7 @@
   gap: var(--space-1);
   padding: max(var(--space-2), calc((var(--phone-hit, 44px) - 30px) / 2)) var(--space-3);
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   scrollbar-width: none;
   border-bottom: 1px solid var(--border);
 }
@@ -127,7 +128,11 @@
   transition:
     background-color var(--dur-fast) var(--ease),
     box-shadow var(--dur-fast) var(--ease),
-    color var(--dur-fast) var(--ease);
+    color var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+.chip:active {
+  transform: scale(0.97);
 }
 
 .chip::after {
@@ -222,6 +227,7 @@
   flex: 1;
   overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior-y: contain;
   padding: 0 0 var(--space-4);
 }
 

@@ -1,0 +1,34 @@
+.scroller {
+  position: relative;
+  overscroll-behavior-y: contain;
+}
+.indicator {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  margin-left: -14px;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-tooltip);
+  color: var(--fg-muted);
+  --icon-color: var(--fg-muted);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 2;
+}
+.armed {
+  color: var(--accent);
+  --icon-color: var(--accent);
+  border-color: var(--accent);
+}
+.refreshing {
+  color: var(--accent);
+}
+.content {
+  min-height: 100%;
+}

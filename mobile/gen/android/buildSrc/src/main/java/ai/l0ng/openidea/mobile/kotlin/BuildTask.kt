@@ -23,9 +23,18 @@ abstract class BuildTask : DefaultTask() {
 
     @TaskAction
     fun assemble() {
+        val rootDirRel = rootDirRel ?: throw GradleException("rootDirRel cannot be null")
+        val workDir = File(projectDir, rootDirRel)
+        if (Os.isFamily(Os.FAMILY_WINDOWS)) {
+            val localTauri = File(workDir, "../node_modules/.bin/tauri.cmd").canonicalFile
+            if (localTauri.exists()) {
+                runTauriCli(localTauri.absolutePath, emptyList())
+                return
+            }
+        }
         val executable = """pnpm""";
         try {
-            runTauriCli(executable)
+            runTauriCli(executable, listOf("exec", "tauri"))
         } catch (e: Exception) {
             if (Os.isFamily(Os.FAMILY_WINDOWS)) {
                 // Try different Windows-specific extensions
@@ -38,7 +47,7 @@ abstract class BuildTask : DefaultTask() {
                 var lastException: Exception = e
                 for (fallback in fallbacks) {
                     try {
-                        runTauriCli(fallback)
+                        runTauriCli(fallback, listOf("exec", "tauri"))
                         return
                     } catch (fallbackException: Exception) {
                         lastException = fallbackException
@@ -51,11 +60,11 @@ abstract class BuildTask : DefaultTask() {
         }
     }
 
-    fun runTauriCli(executable: String) {
+    fun runTauriCli(executable: String, prefix: List<String>) {
         val rootDirRel = rootDirRel ?: throw GradleException("rootDirRel cannot be null")
         val target = target ?: throw GradleException("target cannot be null")
         val release = release ?: throw GradleException("release cannot be null")
-        val args = listOf("exec", "tauri", "android", "android-studio-script");
+        val args = prefix + listOf("android", "android-studio-script");
 
         execOperations.exec {
             workingDir(File(projectDir, rootDirRel))

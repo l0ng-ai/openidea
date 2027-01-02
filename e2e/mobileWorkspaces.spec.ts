@@ -214,6 +214,12 @@ const widget = (p: Page, name: RegExp) =>
   p.getByRole("banner").getByRole("button", { name, description: "Switch Project…" });
 async function photo(page: Page, info: TestInfo, name: string, minimum = 44) {
   await waitForPhoneSheetLayout(page);
+  // A screen that is still sliding in has its edge controls partly off the page.
+  await page.waitForFunction(() =>
+    document
+      .getAnimations()
+      .every((a) => a.playState !== "running" || a.effect?.getComputedTiming().iterations === Infinity),
+  );
   const small = [];
   for (const control of await page.locator("[data-phone-bar-surface] :is(button,input,[role=tab])").all()) {
     if (!(await control.isVisible()) || !(await control.evaluate(onScreen))) continue;
