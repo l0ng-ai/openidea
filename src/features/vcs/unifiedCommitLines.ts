@@ -125,7 +125,7 @@ function selectsRow(range: Range, row: Element): boolean {
 }
 
 /** Deleted rows are widgets in the working editor. Their line numbers are in the original document. */
-export function unifiedCommitLines(view: EditorView, target: Element): DiffLineSelection | null {
+export function unifiedCommitLines(view: EditorView, target: Element, selectionOnly = false): DiffLineSelection | null {
   const clicked = rowAt(view, target);
   if (!clicked) return null;
   const dragged = view.plugin(crossSideSelection)?.selectionAt(clicked);
@@ -135,10 +135,17 @@ export function unifiedCommitLines(view: EditorView, target: Element): DiffLineS
   const rows =
     range && view.contentDOM.contains(range.commonAncestorContainer) && selectsRow(range, clicked)
       ? [...view.contentDOM.querySelectorAll(diffRow)].filter((row) => selectsRow(range, row))
-      : [clicked];
+      : selectionOnly
+        ? []
+        : [clicked];
   if (!rows.some((row) => row.matches(deletedRow))) return null;
   const mapped = selectionOfRows(view, rows);
   return mapped.old.length ? mapped : null;
+}
+
+export function unifiedOriginalLine(view: EditorView, target: Element): number | undefined {
+  const row = rowAt(view, target);
+  return row?.matches(deletedRow) ? selectionOfRows(view, [row]).old[0]?.first : undefined;
 }
 
 function selectionOfRows(view: EditorView, rows: Element[]) {

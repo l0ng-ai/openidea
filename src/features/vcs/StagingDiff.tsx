@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent } from "react";
 import { EditorView } from "@codemirror/view";
 import { useStore } from "zustand";
 import type { StagedText } from "@/bindings";
@@ -27,7 +27,7 @@ import {
   type DiffSide,
 } from "./diffInput";
 import { focusedDiffNavigator, setFocusedDiffNavigator, type DiffNavigator } from "./diffNavigator";
-import { transferChunk } from "./diffOptions";
+import { chunkLines, transferChunk } from "./diffOptions";
 import { errorMessage, runOp } from "./ops";
 import { refreshNow, statusOf, useVcs } from "./store";
 import { stagingVersions } from "./stagingVersions";
@@ -41,7 +41,8 @@ import {
   type StagedDocument,
 } from "./stagedDocument";
 import { stripSlash } from "./model";
-import { diffDocument } from "./diffControls";
+import { chunkAt, diffDocument } from "./diffControls";
+import { analyzeDiffItems, diffSelection } from "./analyzeDiff";
 import {
   compareThreeTexts,
   ThreePaneDiff,
@@ -64,6 +65,7 @@ interface Snapshot {
   index: StagedText | null;
   indexPath: string;
   head: DiffSide;
+  middle: DiffSide;
   local: DiffSide;
 }
 
@@ -103,7 +105,7 @@ async function loadSnapshot(
   ]);
   const indexText = index?.text ?? (await readDiffSide(data.path, middle));
   const model = compareThreeTexts([headText, indexText, localText]);
-  return { model, index, indexPath, head, local };
+  return { model, index, indexPath, head, middle, local };
 }
 
 async function applyChange(
@@ -245,6 +247,7 @@ export function StagingDiff({
           prev?.index?.version === next.index?.version &&
           prev?.indexPath === next.indexPath &&
           sideKey(prev.head) === sideKey(next.head) &&
+          sideKey(prev.middle) === sideKey(next.middle) &&
           sideKey(prev.local) === sideKey(next.local) &&
           next.model.texts.every((text, i) => prev.model.texts[i] === text)
             ? prev
@@ -471,11 +474,51 @@ export function StagingDiff({
     setContext("diffEditorFocus", false);
   };
   useEffect(() => clearFocus, []);
+  const onContextMenu = (event: MouseEvent) => {
+    const panes = views.current;
+    if (event.defaultPrevented || !panes || !snapshot || !full || gitlink || snapshot.model.binary) return;
+    const pane = panes.find((view) => view.dom.contains(event.target as Node));
+    if (!pane) return;
+    const index = panes.indexOf(pane);
+    const names = ["left", "middle", "right"] as const;
+    const pos = pane.posAtCoords({ x: event.clientX, y: event.clientY }, false);
+    const lines = pos === null ? undefined : diffSelection(pane, pane.state.doc.lineAt(pos).number - 1);
+    const { model } = snapshot;
+    const hunk: Partial<Record<(typeof names)[number], { first: number; last: number }[]>> = {};
+    for (const { pair, chunk } of model.changes) {
+      if (pos === null || (index !== pair && index !== pair + 1)) continue;
+      const a = model.docs[pair];
+      const b = model.docs[pair === 0 ? 1 : 2];
+      const aRange = model.ranges?.[pair];
+      const bRange = model.ranges?.[pair === 0 ? 1 : 2];
+      const side = index === pair ? "a" : "b";
+      const range = side === "a" ? aRange : bRange;
+      if (range && (pos < range.from || pos > range.to)) continue;
+      const length = range ? range.to - range.from : pane.state.doc.length;
+      if (chunkAt([chunk], side, pos - (range?.from ?? 0), length) < 0) continue;
+      const offsets = chunkLines(
+        chunk,
+        aRange ? a.slice(aRange.from, aRange.to) : a,
+        bRange ? b.slice(bRange.from, bRange.to) : b,
+      );
+      const add = (name: (typeof names)[number], first: number, to: number, lineOffset: number) => {
+        if (first < to) (hunk[name] ??= []).push({ first: first + lineOffset, last: to + lineOffset - 1 });
+      };
+      add(names[pair], offsets.fromA, offsets.toA, aRange ? a.lineAt(aRange.from).number - 1 : 0);
+      add(names[pair === 0 ? 1 : 2], offsets.fromB, offsets.toB, bRange ? b.lineAt(bRange.from).number - 1 : 0);
+    }
+    const current = { ...data, left: snapshot.head, middle: snapshot.middle, right: snapshot.local };
+    const items = analyzeDiffItems(current, lines ? { [names[index]!]: lines } : {}, hunk);
+    if (!items.length) return;
+    event.preventDefault();
+    showContextMenu(event, items);
+  };
   return (
     <div
       ref={root}
       className={styles.root}
       tabIndex={-1}
+      onContextMenu={onContextMenu}
       onFocusCapture={() => {
         setFocusedDiffNavigator(navigator.current);
         setContext("diffEditorFocus", true);
