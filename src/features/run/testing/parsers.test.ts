@@ -968,4 +968,96 @@ describe("TestResults", () => {
     r.finish(1);
     expect(r.get("s\u0000a")?.own).toBe("skipped");
   });
+
+  it("bumps a node's revision on its own or a descendant's change, not an unrelated test's", () => {
+    const r = new TestResults();
+    expect(r.revision("a\u0000t")).toBe(0);
+    r.apply([
+      { type: "result", path: ["a", "t"], status: "passed" },
+      { type: "result", path: ["a", "u"], status: "passed" },
+      { type: "result", path: ["b", "x"], status: "passed" },
+    ]);
+    const t = r.revision("a\u0000t");
+    const group = r.revision("a");
+    const other = r.revision("b");
+    expect(t).toBeGreaterThan(0);
+    expect(group).toBeGreaterThan(0);
+
+    // A sibling's result leaves the test's own revision alone but changes the group's.
+    r.apply([{ type: "result", path: ["a", "u"], status: "failed" }]);
+    expect(r.revision("a\u0000t")).toBe(t);
+    expect(r.revision("a")).toBeGreaterThan(group);
+
+    // A test in another group changes neither.
+    const groupAfter = r.revision("a");
+    r.apply([{ type: "result", path: ["b", "x"], status: "failed" }]);
+    expect(r.revision("a\u0000t")).toBe(t);
+    expect(r.revision("a")).toBe(groupAfter);
+    expect(r.revision("b")).toBeGreaterThan(other);
+
+    // Output on the test changes it and its group.
+    r.apply([{ type: "output", path: ["a", "t"], line: "printed" }]);
+    expect(r.revision("a\u0000t")).toBeGreaterThan(t);
+    expect(r.revision("a")).toBeGreaterThan(groupAfter);
+  });
+
+  it("gives a new node and its groups a revision", () => {
+    const r = new TestResults();
+    r.apply([{ type: "result", path: ["a", "t"], status: "passed" }]);
+    const group = r.revision("a");
+    const created = r.node(["a", "u"]);
+    expect(r.revision(created.id)).toBeGreaterThan(0);
+    expect(r.revision("a")).toBeGreaterThan(group);
+    expect(r.revision("a\u0000missing")).toBe(0);
+  });
+
+  it("bumps the nodes a move merges into and the removed source's parent", () => {
+    const r = new TestResults();
+    r.apply([
+      { type: "output", path: ["Old", "suite", "a"], line: "old line" },
+      { type: "result", path: ["Old", "suite", "a"], status: "failed" },
+      { type: "output", path: ["New", "suite", "a"], line: "kept line" },
+      { type: "result", path: ["New", "suite", "a"], status: "passed" },
+      { type: "result", path: ["Other", "x"], status: "passed" },
+    ]);
+    const oldRoot = r.revision("Old");
+    const targetSuite = r.revision("New\u0000suite");
+    const targetChild = r.revision("New\u0000suite\u0000a");
+    const other = r.revision("Other\u0000x");
+
+    r.move(["Old", "suite"], ["New", "suite"]);
+
+    // The existing target and the child it merged into both changed.
+    expect(r.revision("New\u0000suite")).toBeGreaterThan(targetSuite);
+    expect(r.revision("New\u0000suite\u0000a")).toBeGreaterThan(targetChild);
+    expect(r.get("New\u0000suite\u0000a")?.own).toBe("failed");
+    // The removed source's parent changed too, and the source is gone.
+    expect(r.revision("Old")).toBeGreaterThan(oldRoot);
+    expect(r.revision("Old\u0000suite")).toBe(0);
+    expect(r.revision("Other\u0000x")).toBe(other);
+  });
+
+  it("bumps every affected node's revision on prepend, clear and finish", () => {
+    const r = new TestResults();
+    r.apply([
+      { type: "output", path: ["a", "t"], line: "printed" },
+      { type: "result", path: ["a", "t"], status: "failed" },
+      { type: "result", path: ["b", "u"], status: "passed" },
+    ]);
+    const t = r.revision("a\u0000t");
+    const group = r.revision("a");
+    r.prependOutput(["a", "t"], ["from the report"]);
+    expect(r.revision("a\u0000t")).toBeGreaterThan(t);
+    expect(r.revision("a")).toBeGreaterThan(group);
+
+    const beforeClear = { t: r.revision("a\u0000t"), u: r.revision("b\u0000u"), b: r.revision("b") };
+    r.clearOutput();
+    expect(r.revision("a\u0000t")).toBeGreaterThan(beforeClear.t);
+    expect(r.revision("b\u0000u")).toBeGreaterThan(beforeClear.u);
+    expect(r.revision("b")).toBeGreaterThan(beforeClear.b);
+
+    const beforeFinish = r.revision("b\u0000u");
+    r.finish(0);
+    expect(r.revision("b\u0000u")).toBeGreaterThan(beforeFinish);
+  });
 });

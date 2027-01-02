@@ -108,6 +108,9 @@ export function nodeStatus(node: TestNode, memo?: Map<TestNode, TestStatus | nul
 export class TestResults {
   readonly roots: TestNode[] = [];
   private readonly byId = new Map<string, TestNode>();
+  /** Each node's last change, from a sequence shared by the whole tree (see `revision`). */
+  private readonly revisions = new WeakMap<TestNode, number>();
+  private revisionSeq = 0;
   summary: { passed?: number; failed?: number; skipped?: number; durationMs?: number } = {};
   /** Bumped on every change (for memoised views). */
   version = 0;
@@ -121,12 +124,34 @@ export class TestResults {
     this.byId.set(id, node);
     if (path.length === 1) this.roots.push(node);
     else this.node(path.slice(0, -1)).children.push(node);
+    this.touch(node);
     this.version++;
     return node;
   }
 
   get(id: string): TestNode | undefined {
     return this.byId.get(id);
+  }
+
+  /** A number that changes when the test at `id` or one of its descendants changes; 0 when absent. */
+  revision(id: string): number {
+    const node = this.byId.get(id);
+    return node ? (this.revisions.get(node) ?? 0) : 0;
+  }
+
+  private bumpNode(node: TestNode) {
+    this.revisions.set(node, ++this.revisionSeq);
+  }
+
+  /** Bumps `node` and its ancestors: a change on a test changes what its groups show. */
+  private touch(node: TestNode) {
+    this.bumpNode(node);
+    let path = node.path;
+    while (path.length > 1) {
+      path = path.slice(0, -1);
+      const parent = this.byId.get(path.join(SEP));
+      if (parent) this.bumpNode(parent);
+    }
   }
 
   /** The test at `path` has finished with a result. */
@@ -147,6 +172,7 @@ export class TestResults {
       n.output = [...lines, ...n.output];
       cut(n);
     }
+    this.touch(n);
     this.version++;
   }
 
@@ -157,6 +183,7 @@ export class TestResults {
       if (n.comparison) n.outputCleared = true;
       n.failureLines = undefined;
       n.omittedLines = undefined;
+      this.bumpNode(n);
     }
     this.version++;
   }
@@ -179,8 +206,10 @@ export class TestResults {
     const source = this.byId.get(from.join(SEP));
     if (!source || from.join(SEP) === into.join(SEP)) return;
     this.version++;
-    const parent = from.length > 1 ? this.byId.get(from.slice(0, -1).join(SEP))?.children : this.roots;
+    const parentNode = from.length > 1 ? this.byId.get(from.slice(0, -1).join(SEP)) : undefined;
+    const parent = from.length > 1 ? parentNode?.children : this.roots;
     parent?.splice(parent.indexOf(source), 1);
+    if (parentNode) this.touch(parentNode);
     this.mergeInto(source, into);
   }
 
@@ -198,18 +227,21 @@ export class TestResults {
       target.failureLines = source.failureLines;
       target.omittedLines = source.omittedLines;
     }
+    this.touch(target);
     for (const child of source.children) this.mergeInto(child, [...into, child.name]);
   }
 
   apply(events: readonly TestEvent[]) {
     if (events.length === 0) return;
     this.version++;
+    const changed = new Set<TestNode>();
     for (const e of events) {
       switch (e.type) {
         case "start": {
           if (e.path.length === 0) break;
           const n = this.node(e.path);
           if (!n.own) n.own = "running";
+          changed.add(n);
           break;
         }
         case "result": {
@@ -224,6 +256,7 @@ export class TestResults {
             n.comparison = e.comparison;
             n.outputCleared = undefined;
           }
+          changed.add(n);
           break;
         }
         case "location": {
@@ -236,6 +269,7 @@ export class TestResults {
             (n.location.test && n.location.line === undefined && e.location.line !== undefined)
           )
             n.location = e.location;
+          changed.add(n);
           break;
         }
         case "output": {
@@ -250,6 +284,7 @@ export class TestResults {
             else n.output.push(e.line);
             cut(n);
           }
+          changed.add(n);
           break;
         }
         case "move":
@@ -269,6 +304,7 @@ export class TestResults {
           break;
       }
     }
+    for (const n of changed) this.touch(n);
   }
 
   /** Marks still-running tests as finished (skipped) when the process ends. */
@@ -277,6 +313,7 @@ export class TestResults {
     this.version++;
     for (const n of this.byId.values()) {
       if (n.own === "running") n.own = n.children.length > 0 ? null : exitCode === 0 ? "passed" : "skipped";
+      this.bumpNode(n);
     }
   }
 

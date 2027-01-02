@@ -235,11 +235,14 @@ function DefaultSessionPanel({ session, showLifecycle = true }: { session: RunSe
       : failedSelection.length > 0;
 
   // Selecting a test or a group with captured output shows just that output (like IDEA).
+  // Its own revision changes only when the test or a descendant changes, not on unrelated results.
+  const selectedNode = selectedTest ? rt?.tests?.get(selectedTest) : undefined;
+  const selectedRevision = selectedTest ? (rt?.tests?.revision(selectedTest) ?? 0) : 0;
   const testModel = useMemo(() => {
     const node = selectedTest ? rt?.tests?.get(selectedTest) : undefined;
     const model = node && testConsole([node]);
     return model?.size ? model : null;
-  }, [selectedTest, rt, testsVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [selectedTest, rt, selectedNode, selectedRevision]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const logFiles = useMemo(() => parsePluginLogFiles(session.config), [session.config]);
   const logOwner = useMemo(() => pluginOwnerFromConfig(session.config), [session.config]);
