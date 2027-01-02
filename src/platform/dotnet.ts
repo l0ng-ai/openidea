@@ -335,7 +335,7 @@ export function projectItems(
  * The first named framework of a `TargetFrameworks` list. The list may start with a separator
  * when it is built by appending (`$(ExtraFrameworks);net8.0` evaluates to `;net8.0`).
  */
-export const firstFramework = (list?: string) =>
+const firstFramework = (list?: string) =>
   list
     ?.split(";")
     .map((f) => f.trim())
