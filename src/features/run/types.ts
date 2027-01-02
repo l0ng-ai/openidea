@@ -3,7 +3,7 @@
  * Application, Spring Boot, Compound) and the helpers that turn a type's params into the launched
  * command line. Other features contribute types with `registerRunConfigType`.
  */
-import { isUProject } from "./unreal";
+import { isUProject, UNREAL_PROGRAM, unrealProjectDir } from "./unreal";
 import { isJvmApplication, parseJavaArgs } from "@/platform/javaLaunch";
 import type { RunConfig } from "@/platform/ipc";
 import { registerRunConfigType, useRunConfigTypes, type RunConfigTypeContribution } from "@/workbench/contributions";
@@ -250,6 +250,45 @@ const unreal: RunConfigTypeContribution = {
       project,
       arguments: formatArgs(c.args.filter((a) => a !== project)),
       ...(c.command !== "UnrealEditor.exe" ? { executable: c.command } : {}),
+    };
+  },
+};
+
+/**
+ * A game, client or server program an Unreal Engine project builds. Detection names the program
+ * of the chosen configuration; its before-launch tasks build it and cook its content.
+ */
+const unrealProgram: RunConfigTypeContribution = {
+  id: UNREAL_PROGRAM,
+  label: "Unreal Program",
+  icon: "file-cpp",
+  group: "Unreal",
+  description: "Run a game, client or server that an Unreal Engine project builds",
+  debugAdapter: "lldb-dap",
+  fields: [
+    {
+      key: "project",
+      label: "Project",
+      mono: true,
+      browse: "file",
+      required: true,
+      placeholder: "…/Game.uproject",
+    },
+    { key: "target", label: "Target", mono: true, required: true },
+    { key: "arguments", label: "Arguments", control: "arguments", mono: true, placeholder: "e.g. -log" },
+  ],
+  commandLine: (p) => ({
+    command: p.executable || `${unrealProjectDir(p.project ?? "")}/Binaries/Win64/${p.target ?? ""}.exe`,
+    args: parseArgs(p.arguments ?? ""),
+    cwd: null,
+  }),
+  paramsFrom(c) {
+    if (!c.params?.project || !c.params.target) return null;
+    return {
+      project: c.params.project,
+      target: c.params.target,
+      arguments: formatArgs(c.args),
+      executable: c.command,
     };
   },
 };
@@ -630,6 +669,7 @@ export const BUILTIN_TYPES: readonly RunConfigTypeContribution[] = [
   xcodeType,
   androidType,
   unreal,
+  unrealProgram,
   pythonType,
   pytest,
   unittestType,

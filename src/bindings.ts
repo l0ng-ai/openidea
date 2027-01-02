@@ -8759,7 +8759,8 @@ export type BeforeLaunchTask_Deserialize = {
 	 *  `tool` (external tool id) |
 	 *  `command` (a shell command line) | `toolWindow` (tool window id) |
 	 *  `maven` / `gradle` (goals or tasks command line) |
-	 *  `dotnetBuild` / `unrealBuild` (the configuration's own project).
+	 *  `dotnetBuild` (the configuration's own project) |
+	 *  `unrealBuild` / `unrealCook` (the name of a build target; empty = the editor's).
 	 */
 	kind: string,
 	target?: string,
@@ -8774,7 +8775,8 @@ export type BeforeLaunchTask_Serialize = {
 	 *  `tool` (external tool id) |
 	 *  `command` (a shell command line) | `toolWindow` (tool window id) |
 	 *  `maven` / `gradle` (goals or tasks command line) |
-	 *  `dotnetBuild` / `unrealBuild` (the configuration's own project).
+	 *  `dotnetBuild` (the configuration's own project) |
+	 *  `unrealBuild` / `unrealCook` (the name of a build target; empty = the editor's).
 	 */
 	kind: string,
 	target?: string,

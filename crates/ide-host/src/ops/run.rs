@@ -337,10 +337,12 @@ fn detected_configs(
         settings.languages.java.maven.auto_discover.then_some(excluded_poms.as_slice()),
         &settings.cmake,
         &settings.toolchains,
+        &settings.unreal,
         &skip_dir,
         &settings.project_structure.linked_dirs(root),
     );
     ide_run::refresh_saved_cmake_profiles(saved, &detected);
+    ide_run::refresh_saved_unreal(saved, &detected);
     let (maven_dirs, gradle_dirs) = linked_build_dirs(root, settings, gradle.as_deref(), &detected);
     // Explicit links bypass the Flutter heuristic, not the user’s run configuration preferences.
     let linked_from = detected.len();

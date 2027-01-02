@@ -694,6 +694,7 @@ fn go_modules_below_source_trees_and_nested_services_keep_their_own_configs() {
         None,
         &Default::default(),
         &[],
+        &Default::default(),
         &|path| path.ends_with("excluded"),
         &[],
     );
@@ -733,6 +734,7 @@ fn go_commands_belong_to_the_nearest_module_and_respect_exclusions() {
         None,
         &Default::default(),
         &[],
+        &Default::default(),
         &|path| path.ends_with("excluded"),
         &[],
     );

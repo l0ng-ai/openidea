@@ -111,7 +111,8 @@ pub struct BeforeLaunchTask {
     /// `tool` (external tool id) |
     /// `command` (a shell command line) | `toolWindow` (tool window id) |
     /// `maven` / `gradle` (goals or tasks command line) |
-    /// `dotnetBuild` / `unrealBuild` (the configuration's own project).
+    /// `dotnetBuild` (the configuration's own project) |
+    /// `unrealBuild` / `unrealCook` (the name of a build target; empty = the editor's).
     pub kind: String,
     #[specta(optional)]
     #[serde(default)]
@@ -388,10 +389,17 @@ pub fn detect_with_cmake_skipping(
     excluded_poms: Option<&[PathBuf]>,
     cmake: &ide_core::settings::CMakeSettings,
     toolchains: &[ide_core::settings::Toolchain],
+    unreal: &ide_core::settings::UnrealSettings,
     skip_dir: &dyn Fn(&Path) -> bool,
     linked: &[PathBuf],
 ) -> Vec<RunConfig> {
-    detect::detect_with_cmake_skipping(root, excluded_poms, cmake, toolchains, &detect::Search::new(skip_dir, linked))
+    detect::detect_with_cmake_skipping(
+        root,
+        excluded_poms,
+        cmake,
+        toolchains,
+        &detect::Search::new(skip_dir, linked).with_unreal(unreal),
+    )
 }
 
 /// Saved configurations (and removed ids) of the active CMake profile that still carry the ids
@@ -432,6 +440,11 @@ pub fn refresh_saved_cmake_profiles(saved: &mut [RunConfig], detected: &[RunConf
             detect::cmake::refresh_saved(config, fresh);
         }
     }
+}
+
+/// Keeps saved Unreal Engine configurations on the programs of the chosen configuration.
+pub fn refresh_saved_unreal(saved: &mut [RunConfig], detected: &[RunConfig]) {
+    detect::refresh_saved_unreal(saved, detected);
 }
 
 /// Configurations of the Maven / Gradle builds a user linked explicitly, at any depth below `root` or outside it.

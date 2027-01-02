@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::path::{Path, PathBuf};
 
+const TARGET_FILE: &str = ".Target.cs";
 const NO_ENGINE_CHANGES: &str = "-NoEngineChanges";
 /// UnrealBuildTool's line before the files that [`NO_ENGINE_CHANGES`] protects.
 const WOULD_MODIFY: &str = "would modify the following existing engine files";
@@ -138,7 +139,7 @@ fn scripts(dir: &Path, file: Option<&Path>, settings: &UnrealSettings) -> IdeRes
     let engine = PathBuf::from(engine.root);
     let launched = match file {
         Some(file) if unreal::is_project_file(file) => unreal::editor_target(dir),
-        Some(file) => file.file_name().and_then(|n| Some(n.to_str()?.strip_suffix(".Target.cs")?.to_owned())),
+        Some(file) => file.file_name().and_then(|n| Some(n.to_str()?.strip_suffix(TARGET_FILE)?.to_owned())),
         None => None,
     };
     let launched = launched.and_then(|name| targets::declared(dir).into_iter().find(|t| t.name == name));
@@ -188,13 +189,36 @@ pub(super) fn steps(
     settings: &UnrealSettings,
 ) -> IdeResult<Vec<BuildStep>> {
     if kind == BuildKind::Artifacts {
-        return Err(IdeError::invalid("Unreal Engine projects are packaged in the Unreal Editor"));
+        return cook_steps(dir, file, settings);
     }
     let Some(scripts) = scripts(dir, file, settings)? else { return Ok(Vec::new()) };
     Ok(match kind {
         BuildKind::Rebuild => scripts.clean_check().into_iter().chain([scripts.build("Rebuild.bat")]).collect(),
         _ => vec![scripts.build("Build.bat")],
     })
+}
+
+/// Cooks the content for the target of a `<name>.Target.cs`, which the built program reads from
+/// `Saved/Cooked`. The editor does the cooking, so its target is built first.
+fn cook_steps(dir: &Path, file: Option<&Path>, settings: &UnrealSettings) -> IdeResult<Vec<BuildStep>> {
+    let target = file.filter(|f| f.to_string_lossy().ends_with(TARGET_FILE));
+    let Some(program) = target.map(|f| scripts(dir, Some(f), settings)).transpose()?.flatten() else {
+        return Err(IdeError::invalid("Unreal Engine projects are packaged in the Unreal Editor"));
+    };
+    // The editor's own configuration has nothing to do with the one of the program.
+    let editor = scripts(dir, Some(&program.project), &UnrealSettings::default())?;
+    let platform = match program.build.target.kind {
+        targets::TargetKind::Client => "WindowsClient",
+        targets::TargetKind::Server => "WindowsServer",
+        _ => "Windows",
+    };
+    let command = program.engine.join("Engine").join("Binaries").join("Win64").join("UnrealEditor-Cmd.exe");
+    let (project, platform) = (program.project.to_string_lossy(), format!("-TargetPlatform={platform}"));
+    // Without -SkipZenStore the content goes to a server that stops with the cook, and the
+    // program then waits for it.
+    let args = [&*project, "-run=Cook", &platform, "-SkipZenStore", "-unattended", "-nop4", "-stdout"];
+    let cook = BuildStep::new(command.to_string_lossy(), &args, dir, Format::Unreal);
+    Ok(editor.iter().map(|editor| editor.build("Build.bat")).chain([cook]).collect())
 }
 
 /// Deletes the build output of the chosen target of the project in `dir`.
@@ -299,6 +323,23 @@ mod tests {
         assert_eq!(built(Some("Source/Probe.Target.cs")), "Probe Win64 Shipping");
         assert_eq!(built(Some("Probe.uproject")), "ProbeEditor Win64 Development");
         assert_eq!(unreal_clean_plan(&root, &unreal).unwrap().steps[0].args[..3].join(" "), "Probe Android Shipping");
+    }
+
+    #[test]
+    fn content_is_cooked_for_a_target_by_the_editor_built_first() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = project(temp.path(), true);
+        write(&root.join("Source/ProbeServer.Target.cs"), "Type = TargetType.Server;");
+        for (target, platform) in [("Probe", "Windows"), ("ProbeServer", "WindowsServer")] {
+            let file = root.join(format!("Source/{target}.Target.cs"));
+            let token = CancellationToken::new();
+            let model = BuildModel::default();
+            let plan = super::super::plan(&root, &model, BuildKind::Artifacts, Some(&file), None, None, &token);
+            let steps = plan.unwrap().steps;
+            assert_eq!(steps[0].args[..3], ["ProbeEditor", "Win64", "Development"]);
+            assert!(steps[1].program.ends_with("UnrealEditor-Cmd.exe"));
+            assert_eq!(steps[1].args[1..4], ["-run=Cook", &format!("-TargetPlatform={platform}"), "-SkipZenStore"]);
+        }
     }
 
     #[test]

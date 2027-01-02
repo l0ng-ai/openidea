@@ -7,6 +7,7 @@ import { useWorkflowSettings } from "@/platform/workflowSettings";
 import { Button, Dialog, Icon, IconButton, Input, Menu, Select, T, type MenuItem, type SelectOption } from "@/ui";
 import { useContributions } from "@/workbench/contributions";
 import { toolWindowTitle } from "@/workbench/toolwindows/title";
+import { UNREAL_PROGRAM } from "./unreal";
 import { TASK_LABELS, taskLabel, type BeforeLaunchKind } from "./beforeLaunch";
 import { configIcon } from "./configs";
 import { TOMCAT_BUILD_TASK } from "./tomcat";
@@ -20,6 +21,7 @@ const TASK_ICONS: Readonly<Partial<Record<string, string>>> = {
   buildArtifacts: "build-rebuild",
   dotnetBuild: "build-project",
   unrealBuild: "build-project",
+  unrealCook: "package",
   [TOMCAT_BUILD_TASK]: "build-project",
   run: "run",
   tool: "settings",
@@ -161,6 +163,13 @@ export function BeforeLaunchTasks({
       : []),
     ...(config.kind === "unreal"
       ? [{ label: TASK_LABELS.unrealBuild, icon: TASK_ICONS.unrealBuild, run: () => addTask("unrealBuild") }]
+      : []),
+    ...(config.kind === UNREAL_PROGRAM
+      ? (["unrealBuild", "unrealCook"] as const).map((kind) => ({
+          label: TASK_LABELS[kind],
+          icon: TASK_ICONS[kind],
+          run: () => addTask(kind, config.params?.target ?? ""),
+        }))
       : []),
     {
       label: TASK_LABELS.tool,

@@ -4,7 +4,7 @@ import { parseJavaArgs } from "@/platform/javaLaunch";
 import type { AttachedModule } from "@/workbench/contributions";
 import { cmakeBuildId } from "./cmake";
 import { joinPath } from "./links";
-import { isUProject, unrealProjectDir } from "./unreal";
+import { UNREAL_PROGRAM, unrealProject, unrealProjectDir } from "./unreal";
 
 export interface SelectedBuildTarget {
   /** CMake build configuration ID when the selected configuration builds through CMake. */
@@ -109,8 +109,9 @@ function targetPathFor(config: RunConfig, root: string | null, gradleModels: rea
       const raw = project || config.module || config.cwd || "";
       return resolvePath(raw, root);
     }
-    case "unreal": {
-      const project = config.args.find(isUProject);
+    case "unreal":
+    case UNREAL_PROGRAM: {
+      const project = unrealProject(config);
       // Not the file itself, which builds what the editor needs to open it.
       return project ? unrealProjectDir(resolvePath(project, root)!) : null;
     }

@@ -756,10 +756,17 @@ pub(crate) async fn resolve_jvm_application(
 }
 
 const UNREAL_BUILD: &str = "unrealBuild";
+const UNREAL_COOK: &str = "unrealCook";
 
-/// The `.uproject` that an Unreal Engine configuration opens.
-fn unreal_project(config: &RunConfig) -> Option<std::path::PathBuf> {
-    config.args.iter().map(std::path::PathBuf::from).find(|arg| ide_workspace::unreal::is_project_file(arg))
+/// What to build before an Unreal Engine configuration starts: the file of the target `task` names,
+/// or the `.uproject` that the editor opens.
+fn unreal_build(config: &RunConfig, task: &str) -> Option<std::path::PathBuf> {
+    let paths = config.args.iter().chain(config.extras.params.get("project")).map(std::path::PathBuf::from);
+    let project = paths.into_iter().find(|path| ide_workspace::unreal::is_project_file(path))?;
+    if task.is_empty() {
+        return Some(project);
+    }
+    Some(project.parent()?.join("Source").join(format!("{task}.Target.cs")))
 }
 
 /// The configuration's before-launch tasks, as the Run tool window runs them; returns why
@@ -775,15 +782,15 @@ pub(crate) async fn before_launch(
     for task in &config.extras.before_launch {
         let target = task.target.as_str();
         let (label, failure) = match task.kind.as_str() {
-            "build" | UNREAL_BUILD => {
+            "build" | UNREAL_BUILD | UNREAL_COOK => {
                 let console = Arc::new(Mutex::new(String::new()));
                 let deadline = Instant::now() + BEFORE_LAUNCH_BUILD_TIMEOUT;
-                let (label, target) = if task.kind == UNREAL_BUILD {
-                    ("Build Unreal project", unreal_project(config))
-                } else {
-                    ("Build Project", super::build::whole_project(call))
+                let (label, kind, target) = match task.kind.as_str() {
+                    UNREAL_BUILD => ("Build Unreal project", BuildKind::Build, unreal_build(config, target)),
+                    UNREAL_COOK => ("Cook Unreal content", BuildKind::Artifacts, unreal_build(config, target)),
+                    _ => ("Build Project", BuildKind::Build, super::build::whole_project(call)),
                 };
-                let failure = match build_once(call, BuildKind::Build, target, deadline, &console).await {
+                let failure = match build_once(call, kind, target, deadline, &console).await {
                     Ok(Some(r)) => {
                         for m in r.messages.iter().filter(|m| m.severity == Severity::Error) {
                             errors.errors.push(match (&m.path, m.range) {
@@ -871,6 +878,7 @@ fn describe_before_launch(
         match task.kind.as_str() {
             "build" => out.push_str(&format!("\n{indent}Build Project")),
             UNREAL_BUILD => out.push_str(&format!("\n{indent}Build Unreal project")),
+            UNREAL_COOK => out.push_str(&format!("\n{indent}Cook Unreal content")),
             "command" => out.push_str(&format!("\n{indent}Run command: {target}")),
             "run" => match configs.iter().find(|c| c.id == target) {
                 Some(other) => {

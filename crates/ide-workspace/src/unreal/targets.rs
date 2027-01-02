@@ -261,13 +261,26 @@ pub fn built_program(
     let text = std::fs::read_to_string(receipt(root, target, platform, configuration)).ok()?;
     let launch = serde_json::from_str::<Receipt>(text.trim_start_matches('\u{feff}')).ok()?.launch?;
     let path = if let Some(rest) = launch.strip_prefix("$(ProjectDir)/") {
-        root.join(rest)
+        join(root, rest)
     } else if let Some(rest) = launch.strip_prefix("$(EngineDir)/") {
-        engine.join("Engine").join(rest)
+        join(&engine.join("Engine"), rest)
     } else {
         PathBuf::from(launch)
     };
     Some(path)
+}
+
+/// The program that starts `choice`: what its build made, or will make.
+pub fn program(root: &Path, engine: &Path, choice: &Choice) -> PathBuf {
+    let Choice { target, platform, configuration } = choice;
+    built_program(root, engine, &target.name, platform, *configuration).unwrap_or_else(|| {
+        let (dir, name) = match target.kind {
+            TargetKind::Editor => (engine.join("Engine"), "UnrealEditor"),
+            _ => (root.to_path_buf(), target.name.as_str()),
+        };
+        let name = format!("{}.exe", output_name(name, platform, *configuration));
+        dir.join("Binaries").join(platform).join(name)
+    })
 }
 
 /// Whether the engine at `engine`, built from source, was never built for `choice`: building the
@@ -293,6 +306,11 @@ pub fn is_first_engine_build(root: &Path, engine: &Path, choice: &Choice) -> boo
     let built = |arch: std::fs::DirEntry| arch.path().join(app).join(configuration.name()).is_dir();
     let output = engine.join("Engine/Intermediate/Build").join(platform);
     !std::fs::read_dir(output).is_ok_and(|entries| entries.flatten().any(built))
+}
+
+/// `dir` and a path with `/`, in the separators of this platform.
+fn join(dir: &Path, path: &str) -> PathBuf {
+    path.split('/').fold(dir.to_path_buf(), |dir, part| dir.join(part))
 }
 
 fn receipt(root: &Path, target: &str, platform: &str, configuration: Configuration) -> PathBuf {

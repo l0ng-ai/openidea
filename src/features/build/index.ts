@@ -212,7 +212,8 @@ export function activate(): () => void {
         run: ({ arg }) => {
           const options = typeof arg === "object" && arg !== null ? arg : {};
           const activate = !("activate" in options && options.activate === false);
-          const build = startBuild("artifacts", moduleTarget(arg), activate);
+          const title = "title" in options && typeof options.title === "string" ? options.title : null;
+          const build = startBuild("artifacts", moduleTarget(arg), activate, null, title);
           if ("wait" in options && options.wait === true) return build.then(() => undefined);
         },
       },

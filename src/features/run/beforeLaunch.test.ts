@@ -155,3 +155,23 @@ it("builds the project an Unreal Engine configuration opens, and a failed build 
     dispose();
   }
 });
+
+it("builds the target of an Unreal Engine program, then cooks its content", async () => {
+  const run = vi.fn((_id: string, _arg: unknown) => setContext("build.lastStatus", "success"));
+  const dispose = registerActions(
+    ["build.buildModule", "build.buildArtifacts"].map((id) => ({ id, title: id, run: ({ arg }) => run(id, arg) })),
+  );
+  try {
+    const params = { project: "C:\\p\\Game.uproject", target: "GameServer" };
+    const beforeLaunch = ["unrealBuild", "unrealCook"].map((kind) => ({ kind, target: "GameServer" }));
+    const server = { ...config, kind: "unreal-program", params, beforeLaunch };
+    expect(await runBeforeLaunch(server, [server.id], false)).toBe(true);
+    const target = "C:/p/Source/GameServer.Target.cs";
+    expect(run.mock.calls).toEqual([
+      ["build.buildModule", { target, activate: false, wait: true }],
+      ["build.buildArtifacts", { target, title: "Cook Content", activate: false, wait: true }],
+    ]);
+  } finally {
+    dispose();
+  }
+});

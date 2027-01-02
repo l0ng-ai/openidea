@@ -18,7 +18,7 @@ import { toolWindowTitle } from "@/workbench/toolwindows/title";
 import { runConfigurationToCompletion } from "./configurationChecks";
 import { startRun, useRun } from "./store";
 import { buildTomcatArtifact, TOMCAT_BUILD_TASK } from "./tomcat";
-import { isUProject } from "./unreal";
+import { unrealBuildFile } from "./unreal";
 
 export const BUILD_ACTION = "build.buildProject";
 
@@ -51,7 +51,8 @@ export type BeforeLaunchKind =
   | "command"
   | "toolWindow"
   | "dotnetBuild"
-  | "unrealBuild";
+  | "unrealBuild"
+  | "unrealCook";
 
 export const TASK_LABELS: Record<BeforeLaunchKind, string> = {
   run: "Run Another Configuration",
@@ -63,6 +64,7 @@ export const TASK_LABELS: Record<BeforeLaunchKind, string> = {
   gradle: "Run Gradle Task",
   dotnetBuild: "Build .NET project",
   unrealBuild: "Build Unreal project",
+  unrealCook: "Cook Unreal content",
   tool: "Run External Tool",
   command: "Run Shell Command",
   toolWindow: "Activate Tool Window",
@@ -88,7 +90,9 @@ export function taskLabel(task: BeforeLaunchTask, configs: readonly RunConfig[] 
     case "dotnetBuild":
       return "Build .NET project";
     case "unrealBuild":
-      return "Build Unreal project";
+      return target ? tx`Build Unreal target '${target}'` : "Build Unreal project";
+    case "unrealCook":
+      return "Cook Unreal content";
     case "tool":
       return `External tool '${workflowSettings().externalTools.find((t) => t.id === target)?.name ?? target}'`;
     case "command":
@@ -141,9 +145,14 @@ async function runTask(
       return buildTask("build.buildModule", { target: project, activate: false, wait: true });
     }
     case "unrealBuild": {
-      const project = config.args.find(isUProject);
-      if (!project) return "Select an Unreal Engine project";
-      return buildTask("build.buildModule", { target: project, activate: false, wait: true });
+      const file = unrealBuildFile(config, target);
+      if (!file) return "Select an Unreal Engine project";
+      return buildTask("build.buildModule", { target: file, activate: false, wait: true });
+    }
+    case "unrealCook": {
+      const file = target && unrealBuildFile(config, target);
+      if (!file) return "Select an Unreal Engine target";
+      return buildTask("build.buildArtifacts", { target: file, title: "Cook Content", activate: false, wait: true });
     }
     case "build": {
       if (target) return buildCMake(target, show === true);
