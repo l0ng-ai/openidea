@@ -1041,4 +1041,12 @@ describe("Python template contexts", () => {
   it.each(cases)("reports the context at %j", async (marked, expected) => {
     expect(await contextAt(marked)).toEqual(expected);
   });
+
+  it("honours a precomputed comment/string flag instead of checking the tree", async () => {
+    const state = await stateFor("Python", "x = abbr");
+    const pos = state.doc.length;
+    expect(pythonTemplateContexts(state, pos)).toEqual(["python-expression"]);
+    expect(pythonTemplateContexts(state, pos, false)).toEqual(["python-expression"]);
+    expect(pythonTemplateContexts(state, pos, true)).toEqual([]);
+  });
 });

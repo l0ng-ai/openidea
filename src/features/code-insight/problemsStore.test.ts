@@ -1,5 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Diagnostic } from "@/bindings";
+import { loadHighlightingLevels, setFileHighlightingLevel } from "@/platform/highlightingLevels";
+import { getFileDecoration, setFileDecorations, useFileDecorations } from "@/workbench/contributions";
 import { emitLocalIdeEvent } from "@/platform/ipc";
 import { setLibraryRoots } from "@/editor/api";
 import { useProject } from "@/platform/project";
@@ -19,7 +21,7 @@ import {
   useProblems,
   worstSeverity,
 } from "./problemsStore";
-import { problemDecorations } from "./decorations";
+import { installProblemDecorations, problemDecorations } from "./decorations";
 
 const d = (line: number, severity: Diagnostic["severity"] = "error", source: string | null = null): Diagnostic => ({
   range: { start: { line, col: 0 }, end: { line, col: 1 } },
@@ -154,6 +156,88 @@ function entriesCopied(run: () => void): number {
   }
   return copied;
 }
+
+describe("highlighting levels in the project tree", () => {
+  const path = "/p/docs/a.md";
+  const other = "/p/docs/b.md";
+  let stop: () => void;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    clearProblems();
+    stop = installProblemDecorations();
+  });
+
+  afterEach(() => {
+    stop();
+    clearProblems();
+    loadHighlightingLevels(null);
+    setFileDecorations("vcs", new Map());
+    vi.useRealTimers();
+  });
+
+  it.each(["syntax", "none"] as const)("hides the only error at %s and restores it without a new event", (level) => {
+    setFileDecorations("vcs", new Map([[path, { color: "blue", propagate: true }]]));
+    const rows = [path, "/p/docs", "/p"];
+    const vcs = rows.map(getFileDecoration);
+    applyDiagnosticsEvent(path, "links", [d(0)]);
+    vi.advanceTimersByTime(50);
+    const problems = useProblems.getState();
+    for (const row of rows) expect(getFileDecoration(row)?.error).toBe(true);
+
+    setFileHighlightingLevel(path, level);
+    expect(rows.map(getFileDecoration)).toEqual(vcs);
+    expect(useProblems.getState()).toBe(problems);
+    expect(problems.counts.error).toBe(1);
+    expect(fileDiagnostics(problems.map, path)).toHaveLength(1);
+
+    setFileHighlightingLevel(path, "inspections");
+    for (const row of rows) expect(getFileDecoration(row)).toMatchObject({ color: "blue", error: true });
+    expect(getFileDecoration(path)?.tooltip).toBe("1 error");
+  });
+
+  it("keeps sibling errors and tracks replacements while a file is hidden", () => {
+    setFileHighlightingLevel(path, "syntax");
+    applyDiagnosticsEvent(path, "links", [d(0)]);
+    applyDiagnosticsEvent(other, "links", [d(1)]);
+    vi.advanceTimersByTime(50);
+    expect(getFileDecoration(path)).toBeUndefined();
+    expect(getFileDecoration(other)?.error).toBe(true);
+    expect(getFileDecoration("/p/docs")?.error).toBe(true);
+
+    applyDiagnosticsEvent(other, "links", []);
+    applyDiagnosticsEvent(path, "links", [d(2), d(3)]);
+    vi.advanceTimersByTime(50);
+    expect(getFileDecoration("/p/docs")).toBeUndefined();
+    setFileHighlightingLevel(path, "inspections");
+    expect(getFileDecoration(path)?.tooltip).toBe("2 errors");
+    expect(getFileDecoration("/p/docs")?.error).toBe(true);
+
+    setFileHighlightingLevel(path, "none");
+    applyDiagnosticsEvent(path, "links", []);
+    vi.advanceTimersByTime(50);
+    setFileHighlightingLevel(path, "inspections");
+    expect(getFileDecoration("/p/docs")).toBeUndefined();
+  });
+
+  it("updates one path without enumerating problems or copying the published maps", () => {
+    for (let i = 0; i < 2000; i++) applyDiagnosticsEvent(`/p/src/${i}/x.ts`, "ts", [d(0)]);
+    applyDiagnosticsEvent(path, "links", [d(0)]);
+    vi.advanceTimersByTime(50);
+    const keys = vi.spyOn(useProblems.getState().map, "keys");
+    const before = useFileDecorations.getState();
+    const copied = entriesCopied(() => {
+      setFileHighlightingLevel(path, "none");
+      vi.advanceTimersByTime(50);
+    });
+    expect(keys).not.toHaveBeenCalled();
+    expect(copied).toBeLessThan(10);
+    expect(useFileDecorations.getState().providers).toBe(before.providers);
+    expect(useFileDecorations.getState().folders).toBe(before.folders);
+    expect(getFileDecoration("/p/docs")).toBeUndefined();
+    expect(getFileDecoration("/p")?.error).toBe(true);
+  });
+});
 
 describe("diagnostics storm", () => {
   beforeEach(() => clearProblems());

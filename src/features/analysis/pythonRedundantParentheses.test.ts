@@ -236,6 +236,16 @@ describe("redundant parentheses", () => {
     ).toEqual([]);
   });
 
+  it("checks error nodes at the boundaries of a node", () => {
+    // The trailing `}` error belongs to the statement after the class, not to its header.
+    expect(check("class A(): pass\n}")).toEqual(["() -> "]);
+    // The trailing `}` error is a direct child of the malformed `if` statement, so its header is unreliable.
+    expect(check("if (x): pass\n}")).toEqual([]);
+    // A zero-length error at the end of an unclosed parenthesis still suppresses its findings.
+    expect(check("if (x")).toEqual([]);
+    expect(check("if (\n")).toEqual([]);
+  });
+
   it("adds a space where removing parentheses would merge tokens", () => {
     expect(redundantParenthesesFindings(stateOf("if(x): pass\n"))).toEqual([{ from: 2, to: 5, replacement: " x" }]);
     expect(redundantParenthesesFindings(stateOf("return(x)\n"))).toEqual([{ from: 6, to: 9, replacement: " x" }]);

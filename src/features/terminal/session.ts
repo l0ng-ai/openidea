@@ -463,6 +463,9 @@ export class TerminalSession {
     this.host.dataset.terminalSession = opts.key;
     this.host.style.width = "100%";
     this.host.style.height = "100%";
+    // A focused terminal is this element to the page (its input is in the shadow root), so this is
+    // what popups and dialogs focus again when they close.
+    this.host.focus = () => this.focus();
 
     const settings = workflowSettings().terminal;
     const font = fontFor(settings);

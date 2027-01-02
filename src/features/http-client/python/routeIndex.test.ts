@@ -58,6 +58,75 @@ describe("the Flask / FastAPI / Django endpoint provider", () => {
     expect(scanSources).not.toHaveBeenCalled();
   });
 
+  it("reads nothing for a draft that imports Django or DRF but declares no route", async () => {
+    dispose = registerPythonEndpointProvider();
+    scanSources.mockResolvedValue({ status: "ok", data: [] });
+    const view = `from django.urls import reverse
+from django.views import View
+
+class HomeView(View):
+    def get(self, request): ...
+    def post(self, request): ...
+`;
+    expect(await pythonEndpointsOf("/p", "/p/app/views.py", view)).toEqual([]);
+    const viewset = `from rest_framework import viewsets
+
+class UserViewSet(viewsets.ModelViewSet):
+    def get_queryset(self): ...
+    def perform_create(self, serializer): ...
+`;
+    expect(await pythonEndpointsOf("/p", "/p/app/views.py", viewset)).toEqual([]);
+    const serializer = `from rest_framework import serializers
+
+class UserSerializer(serializers.ModelSerializer):
+    def validate(self, attrs): ...
+`;
+    expect(await pythonEndpointsOf("/p", "/p/app/serializers.py", serializer)).toEqual([]);
+    // A matrix product is not an @action decorator.
+    const product = `from rest_framework import serializers
+result = left @action
+`;
+    expect(await pythonEndpointsOf("/p", "/p/app/calc.py", product)).toEqual([]);
+    expect(scanSources).not.toHaveBeenCalled();
+  });
+
+  it("reads the project for DRF actions and viewset standard methods", async () => {
+    dispose = registerPythonEndpointProvider();
+    const urlconf = `from rest_framework.routers import DefaultRouter
+from app.views import UserViewSet
+router = DefaultRouter()
+router.register(r"users", UserViewSet)
+urlpatterns = router.urls
+`;
+    const action = `from rest_framework import viewsets
+from rest_framework.decorators import action as act
+
+class UserViewSet(viewsets.GenericViewSet):
+    @act(detail=False, methods=["post"], url_path="bulk")
+    def bulk(self, request): ...
+`;
+    scanSources.mockResolvedValue({
+      status: "ok",
+      data: [
+        { path: ipcPath("/p/app/urls.py"), text: urlconf },
+        { path: ipcPath("/p/app/views.py"), text: action },
+      ],
+    });
+    expect(await pythonEndpointsOf("/p", ipcPath("/p/app/views.py"), action)).toMatchObject([
+      { method: "POST", url: "/users/bulk/" },
+    ]);
+    expect(scanSources).toHaveBeenCalledTimes(1);
+    const standard = `from rest_framework import viewsets
+
+class UserViewSet(viewsets.ModelViewSet):
+    def list(self, request): ...
+`;
+    expect(await pythonEndpointsOf("/p", ipcPath("/p/app/views.py"), standard)).toMatchObject([
+      { method: "GET", url: "/users/" },
+    ]);
+    expect(scanSources).toHaveBeenCalledTimes(1);
+  });
+
   it("still reads the project for drafts with viewset methods, router registrations or urlpatterns", async () => {
     dispose = registerPythonEndpointProvider();
     const urls = `from rest_framework.routers import DefaultRouter

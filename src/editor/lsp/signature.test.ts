@@ -232,6 +232,26 @@ describe("parameter info replies", () => {
     expect(shown(b)).toBe("g");
   });
 
+  it("keeps the tooltip element when an edit leaves its position unchanged", async () => {
+    lspSignatureHelp.mockResolvedValueOnce(named("f") as never);
+    const view = editor();
+    triggerSignatureHelp(view, true);
+    await vi.waitFor(() => expect(shown(view)).toBe("f"));
+    const node = view.dom.querySelector(".cm-lsp-signature");
+    expect(node).not.toBeNull();
+    const next = pending();
+    lspSignatureHelp.mockReturnValueOnce(next.promise as never);
+    typeChar(view, ",");
+    expect(view.state.doc.toString()).toBe("f(,x); g(y)");
+    // The refresh is still debounced; the edit didn't move the signature, so the tooltip stays mounted.
+    expect(view.dom.querySelector(".cm-lsp-signature")).toBe(node);
+    expect(node!.isConnected).toBe(true);
+    // Once the refresh answers, the new reply still replaces the tooltip.
+    await vi.waitFor(() => expect(lspSignatureHelp).toHaveBeenCalledTimes(2));
+    next.resolve(named("f"));
+    await vi.waitFor(() => expect(view.dom.querySelector(".cm-lsp-signature")).not.toBe(node));
+  });
+
   const escape = (view: EditorView) =>
     view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
 

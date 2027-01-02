@@ -39,6 +39,9 @@ export interface Field {
   name: string;
   type: string;
   isStatic: boolean;
+  /** Java field metadata used when generating a JSON example from a selection. */
+  isTransient?: boolean;
+  annotations?: Annotation[];
   init: Expr | null;
 }
 
@@ -450,7 +453,14 @@ class Reader {
         const typeToks = header.filter((t) => !(t.kind === "id" && MODIFIERS.has(t.text)));
         const name = typeToks[typeToks.length - 1];
         if (name?.kind === "id" && typeToks.length >= 2)
-          into.fields.push({ name: name.text, type: joined(typeToks.slice(0, -1)), isStatic, init });
+          into.fields.push({
+            name: name.text,
+            type: joined(typeToks.slice(0, -1)),
+            isStatic,
+            isTransient: ids.some((t) => t.text === "transient"),
+            annotations,
+            init,
+          });
       }
     };
     let i = from;
@@ -623,6 +633,12 @@ class Reader {
         i = this.is(j, ";") ? j + 1 : j;
         continue;
       }
+      if (this.is(i, "[") && this.is(i + 1, "]")) {
+        // Keep Java array dimensions in the type instead of skipping them as an expression.
+        header.push(t, this.toks[i + 1]!);
+        i += 2;
+        continue;
+      }
       if (t.kind === "p" && OPEN[t.text]) {
         // Initializer blocks, enum constant arguments…
         i = this.match[i]! + 1;
@@ -630,8 +646,11 @@ class Reader {
         continue;
       }
       if (t.kind === "p" && t.text === "," && angle === 0) {
-        // Enum constants / `int a, b;`.
-        reset();
+        // In `int a, b;` only the name changes. An enum constant has no field type.
+        const before = into.fields.length;
+        flushField(null);
+        if (into.fields.length > before) header.pop();
+        else reset();
         i++;
         continue;
       }

@@ -469,9 +469,9 @@ An `ink` setting with `"presentation": "color"` also supplies
 
 ## Progress bar skins
 
-With API 1.23, `[[contributes.progressBar]]` lets a package web page draw the progress indicator in the status-bar background task widget. Omit `surfaces` or set `surfaces = ["status-bar"]`. The first eligible skin wins. The task list, project opening, startup, and Settings keep their native indicators.
+With API 1.23, `[[contributes.progressBar]]` lets a package web page draw the progress indicator in the status-bar background task widget. Omit `surfaces` or set `surfaces = ["status-bar"]`. With API 1.28, `surfaces` can also include `"task-list"` (up to four concurrent rows in the Background Tasks popup; extra rows fall back to the native bar) and `"modal-dialog"` (modal operation dialogs such as terminating processes, downloading a JDK, remote connect, and clone). Per surface, the first eligible skin wins. Project opening, startup, and Settings keep their native indicators.
 
-The IDE decides when each indicator appears and disappears and handles clicks and cancellation. Each skin frame reads its own indicator's state with `openidea.progress.get()` and subscribes with `onChange(fn)`, which delivers changes at most once per animation frame. Call `ready()` after drawing; the IDE uses its native indicator in the meantime, including during startup, or if a skin cannot load. Call `ready(false)` to restore it. No capability is required, but skins aren't loaded in Restricted Mode. See [Progress bar skins](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#progress-bar-skins) for the full manifest and bridge contract.
+The IDE decides when each indicator appears and disappears and handles clicks and cancellation. Each skin frame reads its own indicator's state with `openidea.progress.get()` and subscribes with `onChange(fn)`, which delivers changes at most once per animation frame. Call `ready()` after drawing; the IDE uses its native indicator in the meantime, including during startup, when reduced motion is on, or if a skin cannot load. Call `ready(false)` to restore it. No capability is required, but skins aren't loaded in Restricted Mode. See [Progress bar skins](https://github.com/l0ng-ai/openidea/blob/main/plugins/README.md#progress-bar-skins) for the full manifest and bridge contract.
 
 ## Services views and detail panes
 

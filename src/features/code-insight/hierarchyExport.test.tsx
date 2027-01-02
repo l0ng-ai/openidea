@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { HierarchyItem } from "@/bindings";
+import type { LazyComponent } from "@/ui/lazy";
 
 const save = vi.fn(async (_options?: unknown): Promise<string | null> => "/tmp/hierarchy.txt");
 const writeDesktopText = vi.fn(async (_path: string, _text: string) => {});
@@ -237,10 +238,18 @@ describe("exportHierarchyToTextFile", () => {
   });
 });
 
+/** What opening the tool window does first. */
+const preloadHierarchy = async () => {
+  const { useContributions } = await import("@/workbench/contributions");
+  const window = useContributions.getState().toolWindows.get("hierarchy")!;
+  await (window.component as LazyComponent<{ id: string }>).preload();
+};
+
 it("has a toolbar button that runs the action, disabled while the hierarchy loads", async () => {
   const { activate } = await import("./index");
   const { setContext } = await import("@/platform/context");
   const dispose = activate();
+  await preloadHierarchy();
   setContext("projectOpen", true);
   setContext("activeToolWindow", "hierarchy");
   show({ loading: true });

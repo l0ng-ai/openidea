@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { evaluateWhen, useContextKeys } from "@/platform/context";
+import { reducedMotion } from "@/platform/motion";
 import { useProject } from "@/platform/project";
 import {
   provideProgressRenderer,
@@ -8,6 +9,7 @@ import {
   type ProgressSkinRegistration,
   type ProgressSlotProps,
   type ProgressSnapshot,
+  type ProgressSurface,
 } from "@/workbench/contributions/tasks";
 import { pluginsBackend } from "../backend";
 import { defineUiPoint } from "../projection";
@@ -20,6 +22,7 @@ interface ProgressBarDecl {
   id: string;
   width: number;
   height: number;
+  surfaces?: readonly ProgressSurface[] | null;
   when?: string | null;
 }
 
@@ -28,6 +31,7 @@ function sameProgress(a: ProgressSnapshot | null, b: ProgressSnapshot | null) {
 }
 
 function ProgressFrame({
+  surface = "status-bar",
   skin,
   url,
   hasCode,
@@ -45,7 +49,7 @@ function ProgressFrame({
   const [ready, setReady] = useState(false);
   const postTheme = useCallback(() => {
     const t = frameTheme();
-    t.vars["--openidea-reduce-motion"] = document.documentElement.hasAttribute("data-reduce-motion") ? "1" : "0";
+    t.vars["--openidea-reduce-motion"] = reducedMotion() ? "1" : "0";
     frame.current?.contentWindow?.postMessage(frameThemeMessage(t), "*", []);
   }, []);
   useFrameThemeUpdates(postTheme);
@@ -141,14 +145,11 @@ function ProgressFrame({
       }
     };
     window.addEventListener("message", onMessage);
-    const observer = new MutationObserver(postTheme);
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-reduce-motion"] });
     return () => {
       live = false;
       schedule.current = undefined;
       onLoad.current = undefined;
       window.removeEventListener("message", onMessage);
-      observer.disconnect();
       offText();
       offSource?.();
       if (tick !== undefined) cancelAnimationFrame(tick);
@@ -161,8 +162,8 @@ function ProgressFrame({
       <span
         className={styles.skin}
         data-ready={ready}
-        data-surface="status-bar"
-        style={{ height, width: skin.width }}
+        data-surface={surface}
+        style={{ height, width: surface === "status-bar" ? skin.width : undefined }}
         role={ready ? "progressbar" : undefined}
         aria-hidden={ready ? undefined : true}
         aria-label={ready ? snapshot.title : undefined}
@@ -189,6 +190,7 @@ function ProgressFrame({
 
 function SelectedSkin({ skin, ...props }: ProgressSlotProps & { skin: ProgressSkinRegistration }) {
   const { pluginId, view, width } = skin;
+  const surface = props.surface ?? "status-bar";
   const plugin = usePlugins((s) => s.plugins.find((p) => p.id === pluginId));
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
@@ -209,7 +211,7 @@ function SelectedSkin({ skin, ...props }: ProgressSlotProps & { skin: ProgressSk
   }, [pluginId, view, plugin]);
 
   return (
-    <span className={styles.slot} style={{ width }}>
+    <span className={styles.slot} data-surface={surface} style={surface === "status-bar" ? { width } : undefined}>
       {url ? (
         <ProgressFrame key={url} skin={skin} url={url} hasCode={plugin?.hasCode ?? false} {...props} />
       ) : (
@@ -219,16 +221,39 @@ function SelectedSkin({ skin, ...props }: ProgressSlotProps & { skin: ProgressSk
   );
 }
 
+function useReducedMotion(): boolean {
+  const [reduce, setReduce] = useState(reducedMotion);
+  useEffect(() => {
+    const sync = () => setReduce(reducedMotion());
+    const observer = new MutationObserver(sync);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-reduce-motion"] });
+    const media = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    media?.addEventListener("change", sync);
+    sync();
+    return () => {
+      observer.disconnect();
+      media?.removeEventListener("change", sync);
+    };
+  }, []);
+  return reduce;
+}
+
 export function ProgressSkin(props: ProgressSlotProps) {
-  const skin = useProgressSkin((s) => s.skin);
+  const surface = props.surface ?? "status-bar";
+  const skin = useProgressSkin((s) => s.skins[surface]);
   const restricted = useProject((s) => s.project?.trusted === false);
-  if (!skin || restricted) return props.fallback;
+  const reduce = useReducedMotion();
+  if (!skin || restricted || reduce) return props.fallback;
   return <SelectedSkin key={`${skin.pluginId}/${skin.view}`} skin={skin} {...props} />;
 }
 
 export function projectProgressBar(pluginId: string, decl: ProgressBarDecl): () => void {
   const eligible = () => evaluateWhen(decl.when ?? undefined);
-  const skin = registerProgressSkin({ pluginId, view: decl.id, width: decl.width, height: decl.height }, eligible());
+  const surfaces: readonly ProgressSurface[] = decl.surfaces?.length ? decl.surfaces : ["status-bar"];
+  const skin = registerProgressSkin(
+    { pluginId, view: decl.id, width: decl.width, height: decl.height, surfaces },
+    eligible(),
+  );
   const offContext = decl.when ? useContextKeys.subscribe(() => skin.setEligible(eligible())) : undefined;
   return () => {
     offContext?.();

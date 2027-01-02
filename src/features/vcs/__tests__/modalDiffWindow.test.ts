@@ -3,7 +3,8 @@ import type { Settings } from "@/bindings";
 import { getAction } from "@/platform/actions";
 import { useProject } from "@/platform/project";
 import { provideEditorService } from "@/workbench/contributions";
-import { registerCompareActions } from "../compare";
+import { clipboardDiffData, registerCompareActions } from "../compare";
+import { openVcsDiff } from "../diffInput";
 import { showChangesDiff, type LogChange } from "../logChanges";
 
 const front = vi.hoisted(() => ({ diff: vi.fn(), merge: vi.fn() }));
@@ -54,6 +55,14 @@ it("opens Compare actions in the diff window under the modal interface", async (
   expect(separate).toHaveBeenCalledWith(expect.objectContaining({ path: "/p/a.ts" }), expect.any(Function));
   expect(front.diff).not.toHaveBeenCalled();
   expect(openInput).not.toHaveBeenCalled();
+});
+
+it.each([false, true])("keeps the live clipboard comparison in the project dialog (modal %s)", async (on) => {
+  useProject.setState({ settings: { vcs: { diffAsEditorTab: false, commit: { nonModal: !on } } } as Settings });
+  const data = clipboardDiffData("/p/a.ts", "new", { document: "a b c", from: 2, to: 3 });
+  await openVcsDiff(data);
+  expect(front.diff).toHaveBeenCalledWith(data);
+  expect(separate).not.toHaveBeenCalled();
 });
 
 it("falls back to the front diff dialog when the diff window can't open", async () => {

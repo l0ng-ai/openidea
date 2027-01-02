@@ -453,6 +453,47 @@ describe("batched output", () => {
     ]);
   });
 
+  it("merges same-style spans only up to a bounded size", async () => {
+    const channel = await startedChannel();
+    const frames = holdFrames();
+    const chunks: string[] = [];
+    const chunkSize = 1024;
+    const perFrame = 8;
+    const frameCount = 5;
+    for (let i = 0; i < perFrame * frameCount; i++) {
+      const chunk = String.fromCharCode(97 + (i % 26)).repeat(chunkSize);
+      chunks.push(chunk);
+      channel.onmessage!({ kind: "stdout", text: chunk });
+      if (chunks.length % perFrame === 0) runFrames(frames);
+    }
+    const expected = chunks.join("");
+    expect(text()).toBe(expected);
+    const spans = useConsole.getState().output;
+    for (const span of spans) expect(span.text.length).toBeLessThanOrEqual(16_384);
+    expect(spans.length).toBeLessThanOrEqual(Math.ceil(expected.length / 16_384) + 1);
+  });
+
+  it("does not add an empty span when the tail exactly fills the cap", () => {
+    expect(tail([{ text: "x" }, { text: "abc" }], 3)).toEqual([{ text: "abc" }]);
+  });
+
+  it("keeps the exact tail and a bounded span count past the output cap", async () => {
+    const channel = await startedChannel();
+    const frames = holdFrames();
+    const chunks: string[] = [];
+    const chunkSize = 1024;
+    const perFrame = 96;
+    const frameCount = 14;
+    for (let i = 0; i < perFrame * frameCount; i++) {
+      const chunk = String.fromCharCode(97 + (i % 26)).repeat(chunkSize);
+      chunks.push(chunk);
+      channel.onmessage!({ kind: "stdout", text: chunk });
+      if (chunks.length % perFrame === 0) runFrames(frames);
+    }
+    expect(text()).toBe(chunks.join("").slice(-1_000_000));
+    expect(useConsole.getState().output.length).toBeLessThanOrEqual(Math.ceil(1_000_000 / 16_384) + 2);
+  });
+
   it("discards output still waiting for a frame when cleared", async () => {
     const channel = await startedChannel();
     const frames = holdFrames();

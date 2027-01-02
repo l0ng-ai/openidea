@@ -58,7 +58,7 @@ import {
   taggedDiff,
   changeNodeDiffData,
   groupDiffData,
-  isReviewDiff,
+  canOpenDiffWindow,
   openDiff,
   openVcsDiff,
   stagingGutterDiffData,
@@ -1063,9 +1063,10 @@ export function registerVcsActions(): () => void {
       when: VCS,
       keyWhen: "!editorTextFocus",
       enabled: ({ arg }) => {
-        if (arg && typeof arg === "object" && "moveDiff" in arg) return !isReviewDiff((arg as DiffWindowMove).moveDiff);
+        if (arg && typeof arg === "object" && "moveDiff" in arg)
+          return canOpenDiffWindow((arg as DiffWindowMove).moveDiff);
         const data = windowDiff(arg);
-        return !data || !isReviewDiff(data);
+        return !data || canOpenDiffWindow(data);
       },
       run: ({ arg, ctx }) => {
         if (arg && typeof arg === "object" && "moveDiff" in arg) {

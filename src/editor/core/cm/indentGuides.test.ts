@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
+import { Compartment, EditorState, StateField, type Extension } from "@codemirror/state";
+import { Decoration, EditorView, WidgetType, type DecorationSet, type ViewPlugin } from "@codemirror/view";
 import { indentUnit } from "@codemirror/language";
 import { codeLenses } from "@/editor/api";
 import type { EditorSettings } from "@/bindings";
@@ -50,6 +50,7 @@ const positions = (el: HTMLElement) => el.style.getPropertyValue("--openidea-gui
 const flush = (v: EditorView) => (v as unknown as { measure(): void }).measure();
 const lineStyles = (v: EditorView) =>
   [...v.contentDOM.querySelectorAll<HTMLElement>(".cm-line")].map((l) => `${l.className}|${l.getAttribute("style")}`);
+const guidePlugin = (indentGuides as readonly Extension[])[1]! as ViewPlugin<{ decorations: DecorationSet }>;
 
 describe("indent guides", () => {
   it("draws one strip per enclosing block, without a column-0 guide (IDEA)", () => {
@@ -572,4 +573,94 @@ describe("rainbow guides of bracket blocks", () => {
     expect(images(line(v, 4))).toBe([bracket(3), bracket(1)].join(", "));
     expect(images(row())).toBe(images(line(v, 4)));
   });
+});
+
+class TallRow extends WidgetType {
+  toDOM() {
+    return document.createElement("div");
+  }
+  override get estimatedHeight() {
+    return 400;
+  }
+}
+
+describe("selection-only guide updates", () => {
+  const plugin = (v: EditorView) => v.plugin(guidePlugin)!;
+  const bracket = (n: number) => `var(--openidea-guide-bracket-${n})`;
+
+  it("reuses the decoration set when a selection-only update leaves both guides unchanged", () => {
+    const v = mount(SOURCE);
+    const before = plugin(v).decorations;
+    const styles = lineStyles(v);
+    v.dispatch({ selection: { anchor: v.state.doc.line(4).from + 1 } });
+    expect(plugin(v).decorations).toBe(before);
+    v.dispatch({ selection: { anchor: v.state.doc.line(4).from + 2 } });
+    expect(plugin(v).decorations).toBe(before);
+    expect(lineStyles(v)).toEqual(styles);
+  });
+
+  it("rebuilds when the caret moves onto a guide column, keeps it while the guide is the same, and back", () => {
+    const v = mount(SOURCE);
+    const before = plugin(v).decorations;
+    v.dispatch({ selection: { anchor: v.state.doc.line(4).from + 4 } });
+    expect(plugin(v).decorations).not.toBe(before);
+    expect(images(line(v, 2))).toBe("var(--openidea-guide-active)");
+    expect(images(line(v, 3))).toBe("var(--openidea-guide-active), var(--openidea-guide)");
+    // The same caret guide on another line (fresh Guide object) needs no rebuild.
+    const active = plugin(v).decorations;
+    v.dispatch({ selection: { anchor: v.state.doc.line(6).from + 4 } });
+    expect(plugin(v).decorations).toBe(active);
+    v.dispatch({ selection: { anchor: v.state.doc.line(4).from + 2 } });
+    expect(plugin(v).decorations).not.toBe(active);
+    expect(images(line(v, 2))).toBe("var(--openidea-guide)");
+    expect(images(line(v, 3))).toBe("var(--openidea-guide), var(--openidea-guide)");
+  });
+
+  it("rebuilds when a doc change and a selection arrive in the same transaction", () => {
+    const v = mount(SOURCE);
+    const before = plugin(v).decorations;
+    v.dispatch({ changes: { from: 0, insert: "mod m {\n" }, selection: { anchor: 0 } });
+    expect(plugin(v).decorations).not.toBe(before);
+    expect(images(line(v, 2))).toBe("");
+    expect(images(line(v, 4))).toBe("var(--openidea-guide), var(--openidea-guide)");
+  });
+
+  it("keeps bracket colours and cached depths across skipped selection moves", () => {
+    const v = mount(SOURCE, [rainbowBrackets()], rainbowIndentGuides);
+    const before = plugin(v).decorations;
+    v.dispatch({ selection: { anchor: v.state.doc.line(4).from + 1 } });
+    v.dispatch({ selection: { anchor: v.state.doc.line(4).from + 2 } });
+    expect(plugin(v).decorations).toBe(before);
+    expect(images(line(v, 3))).toBe([bracket(2), bracket(3)].join(", "));
+    v.dispatch({ selection: { anchor: v.state.doc.line(4).from + 4 } });
+    expect(plugin(v).decorations).not.toBe(before);
+    expect(images(line(v, 2))).toBe("var(--openidea-guide-active)");
+    expect(images(line(v, 3))).toBe(["var(--openidea-guide-active)", bracket(3)].join(", "));
+  });
+
+  it("keeps code lens row guides across a skipped selection-only update", () => {
+    const doc = "mod a {\n    impl B {\n        fn c() {}\n    }\n}";
+    const v = mount(doc, [codeLensExtension, codeLenses.of([{ pos: doc.indexOf("fn c"), title: "2 usages" }])]);
+    flush(v);
+    const lens = () => v.contentDOM.querySelector<HTMLElement>(".cm-openidea-lens")!;
+    expect(images(lens())).toBe("var(--openidea-guide)");
+    const before = plugin(v).decorations;
+    v.dispatch({ selection: { anchor: v.state.doc.line(3).from + 1 } });
+    flush(v);
+    expect(plugin(v).decorations).toBe(before);
+    expect(images(lens())).toBe("var(--openidea-guide)");
+  });
+});
+
+it("moves the caret guide when the update also changes the height of the content", () => {
+  const v = mount(SOURCE, [
+    StateField.define<DecorationSet>({
+      create: () => Decoration.none,
+      update: (deco, tr) =>
+        tr.selection ? Decoration.set(Decoration.widget({ widget: new TallRow(), block: true }).range(0)) : deco,
+      provide: (f) => EditorView.decorations.from(f),
+    }),
+  ]);
+  v.dispatch({ selection: { anchor: v.state.doc.line(4).from + 4 } });
+  expect(images(line(v, 2))).toBe("var(--openidea-guide-active)");
 });
