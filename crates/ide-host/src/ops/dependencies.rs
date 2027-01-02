@@ -491,16 +491,17 @@ pub async fn maven_update_dependency_version(
             let key = ArtifactKey::new(&group_id, &artifact_id);
             let poms = super::build::pom_and_parents(&project, &config, &pom)?;
             let texts: Vec<&str> = poms.iter().map(|(_, text)| text.as_str()).collect();
-            let Some((at, edit)) = ide_build::pom_edit::update_version(&texts, &key, &update.latest) else {
+            let Some(edits) = ide_build::pom_edit::update_version(&texts, &key, &current_version, &update.latest)
+            else {
                 return Err(IdeError::not_found(format!(
-                    "The version of {key} is not defined in a pom.xml of this project"
+                    "Version {current_version} of {key} is not defined in a pom.xml of this project"
                 )));
             };
-            let path = &poms[at].0;
-            let changes = WorkspaceEdit {
-                files: vec![FileEdit::Edit { path: path.clone().into(), edits: vec![edit], version: None }],
-                ..Default::default()
-            };
+            let files = poms.iter().enumerate().filter_map(|(i, (path, _))| {
+                let edits: Vec<_> = edits.iter().filter(|(at, _)| *at == i).map(|(_, edit)| edit.clone()).collect();
+                (!edits.is_empty()).then(|| FileEdit::Edit { path: path.clone().into(), edits, version: None })
+            });
+            let changes = WorkspaceEdit { files: files.collect(), ..Default::default() };
             project.documents.apply_workspace_edit(&changes)?;
             Ok(Some(update.latest))
         })

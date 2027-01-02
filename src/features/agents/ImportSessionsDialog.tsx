@@ -31,6 +31,7 @@ import {
   importExternalSessions,
   refreshExternalSessions,
   useAgents,
+  withoutSessions,
 } from "./store";
 import {
   setSessionListOptions,
@@ -59,6 +60,50 @@ interface Row {
   forkable: boolean;
   /** The worktree it ran in, listed for the repository only. */
   worktree: SessionWorktree | null;
+  /** The listed session that started this one: it nests under it and is not imported on its own. */
+  parentKey: string | null;
+  /** 0 for a session listed on its own, 1+ under a parent. */
+  depth: number;
+  /** Direct children listed under it; 0 when it is not a parent. */
+  childCount: number;
+}
+
+/** A subagent's session: listed to show what the parent started, never a row to import by itself. */
+const isChild = (r: Row) => r.depth > 0;
+
+/**
+ * Roots in sort order, each followed by the sessions it started, depth first. A child whose parent
+ * was filtered out stays at the top, so a search by a subagent's title still finds it.
+ */
+function nest(rows: readonly Row[], collapsed: ReadonlySet<string>): Row[] {
+  const byKey = new Map(rows.map((r) => [r.key, r]));
+  const children = new Map<string, Row[]>();
+  for (const r of rows) {
+    if (!r.parentKey || !byKey.has(r.parentKey)) continue;
+    children.set(r.parentKey, [...(children.get(r.parentKey) ?? []), r]);
+  }
+  const out: Row[] = [];
+  const seen = new Set<string>();
+  const walk = (r: Row, depth: number) => {
+    if (seen.has(r.key)) return;
+    seen.add(r.key);
+    out.push({ ...r, depth, childCount: children.get(r.key)?.length ?? 0 });
+    if (collapsed.has(r.key)) return;
+    for (const child of children.get(r.key) ?? []) walk(child, depth + 1);
+  };
+  for (const r of rows) if (!r.parentKey) walk(r, 0);
+  // A cycle in the recorded parents must not hide rows: whoever is left starts afresh, unless a
+  // collapsed parent is above it.
+  const hidden = (r: Row) => {
+    let parent = r.parentKey;
+    for (let steps = 0; parent && steps <= rows.length; steps++) {
+      if (collapsed.has(parent)) return true;
+      parent = byKey.get(parent)?.parentKey ?? null;
+    }
+    return false;
+  };
+  for (const r of rows) if (!seen.has(r.key) && !hidden(r)) walk(r, 0);
+  return out;
 }
 
 interface Selection {
@@ -148,39 +193,59 @@ function ImportSessionsDialog() {
   // By key, so a filter or rescan never moves the selection onto another session.
   const [sel, setSel] = useState<Selection>({ leadKey: null, anchorKey: null, keys: null });
   const [progress, setProgress] = useState<{ done: number; total: number; fork?: boolean } | null>(null);
+  // Parents start open; collapsing one hides the sessions it started.
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   // The batch's rows, listed while it imports (they leave `external` one by one).
   const [frozen, setFrozen] = useState<Row[] | null>(null);
   const abort = useRef<AbortController | null>(null);
 
   const matched = useMemo<Row[]>(() => {
     const q = query.trim().toLowerCase();
-    return sortedSessions(
-      external
-        .map((s) => ({
-          key: externalKey(s.provider, s.sessionId),
-          provider: s.provider,
-          sessionId: s.sessionId,
-          title: s.title,
-          cwd: s.cwd ?? null,
-          folder: folderOf(s.cwd ?? null, root, scope, s.worktree ?? null),
-          updatedMs: s.updatedMs ?? 0,
-          createdMs: s.createdMs ?? null,
-          inUse: s.inUse,
-          forkable: s.forkable,
-          worktree: s.worktree ?? null,
-        }))
-        .filter((r) => !importing.has(r.key))
-        .filter(
-          (r) =>
-            !q ||
-            r.title.toLowerCase().includes(q) ||
-            r.folder.toLowerCase().includes(q) ||
-            r.worktree?.branch?.toLowerCase().includes(q) ||
-            r.sessionId.toLowerCase().includes(q),
-        ),
-      sort,
+    const rows: Row[] = withoutSessions(external, importing).map((s) => ({
+      key: externalKey(s.provider, s.sessionId),
+      provider: s.provider,
+      sessionId: s.sessionId,
+      title: s.title,
+      cwd: s.cwd ?? null,
+      folder: folderOf(s.cwd ?? null, root, scope, s.worktree ?? null),
+      updatedMs: s.updatedMs ?? 0,
+      createdMs: s.createdMs ?? null,
+      inUse: s.inUse,
+      forkable: s.forkable,
+      worktree: s.worktree ?? null,
+      parentKey: s.parentSessionId ? externalKey(s.provider, s.parentSessionId) : null,
+      depth: 0,
+      childCount: 0,
+    }));
+    // A parent the scan did not list (another folder, or gone) leaves its child on its own.
+    const listed = new Set(rows.map((r) => r.key));
+    for (const r of rows) if (r.parentKey && !listed.has(r.parentKey)) r.parentKey = null;
+    const matching = rows.filter(
+      (r) =>
+        !q ||
+        r.title.toLowerCase().includes(q) ||
+        r.folder.toLowerCase().includes(q) ||
+        r.worktree?.branch?.toLowerCase().includes(q) ||
+        r.sessionId.toLowerCase().includes(q),
     );
-  }, [external, importing, query, root, scope, sort]);
+    // A matching subagent keeps the parents above it, or its row would point at nothing.
+    const shown = new Set(matching.map((r) => r.key));
+    const byKey = new Map(rows.map((r) => [r.key, r]));
+    for (const r of matching) {
+      let parent = r.parentKey;
+      while (parent && !shown.has(parent)) {
+        shown.add(parent);
+        parent = byKey.get(parent)?.parentKey ?? null;
+      }
+    }
+    return nest(
+      sortedSessions(
+        rows.filter((r) => shown.has(r.key)),
+        sort,
+      ),
+      collapsed,
+    );
+  }, [external, importing, query, root, scope, sort, collapsed]);
   // Every match is listed: the list is virtual, so a long history costs only the rows on screen.
   const view = frozen ?? matched;
 
@@ -188,7 +253,7 @@ function ImportSessionsDialog() {
   let lead = view.findIndex((r) => r.key === sel.leadKey);
   if (sel.keys) {
     if (lead < 0 || !sel.keys.has(view[lead]!.key)) lead = view.findIndex((r) => sel.keys!.has(r.key));
-  } else if (lead < 0) lead = view.length ? 0 : -1;
+  } else if (lead < 0) lead = view.findIndex((r) => !isChild(r));
   const chosen = sel.keys ? view.filter((r) => sel.keys!.has(r.key)) : lead >= 0 ? [view[lead]!] : [];
   const busy = progress !== null;
   const shown = !loading && !externalError;
@@ -206,13 +271,16 @@ function ImportSessionsDialog() {
       { lead, anchor: anchor < 0 ? lead : anchor, keys: sel.keys },
       index,
       rowSelectionMode(e),
+      isChild,
     );
     setSel({ leadKey: view[next.lead]?.key ?? null, anchorKey: view[next.anchor]?.key ?? null, keys: next.keys });
   };
   const selectAll = () => {
     if (busy || !view.length) return;
-    const present = view.filter((r) => !r.worktree?.missing);
-    const rows = present.length ? present : view;
+    // A parent brings only itself: its subagents are listed to be seen, not imported one by one.
+    const present = view.filter((r) => !isChild(r) && !r.worktree?.missing);
+    const rows = present.length ? present : view.filter((r) => !isChild(r));
+    if (!rows.length) return;
     setSel({
       leadKey: (rows.find((r) => r.key === view[lead]?.key) ?? rows[0]!).key,
       anchorKey: rows[0]!.key,
@@ -258,7 +326,7 @@ function ImportSessionsDialog() {
     }
     // Home / End move the caret in the filter text.
     if (e.key === "Home" || e.key === "End") return;
-    const next = listNavigate(e.key, { items: view, active: lead, pageSize: 10 });
+    const next = listNavigate(e.key, { items: view, active: lead, isSection: isChild, pageSize: 10 });
     if (next === null) return;
     e.preventDefault();
     select(next, e);
@@ -273,6 +341,59 @@ function ImportSessionsDialog() {
     }
   };
   const providerName = (id: string) => providers.find((p) => p.id === id)?.name ?? id;
+  /** One session row: a parent carries the toggle of what it started, a child is only shown. */
+  const sessionRow = (r: Row, child: boolean) => (
+    <span
+      className={child ? styles.chooserChild : styles.chooserRow}
+      {...tooltipAttrs(sessionTooltip(r, tx), undefined, true)}
+    >
+      {child ? (
+        <Icon name="toolwindow-hierarchy" size={12} className={styles.chooserChildIcon} label={tx("Subagent")} />
+      ) : (
+        <button
+          type="button"
+          className={styles.chooserToggle}
+          aria-expanded={!collapsed.has(r.key)}
+          aria-label={tx("Show subagents")}
+          disabled={!r.childCount}
+          tabIndex={r.childCount ? 0 : -1}
+          onMouseDown={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (!r.childCount) return;
+            setCollapsed((c) => {
+              const next = new Set(c);
+              if (next.has(r.key)) next.delete(r.key);
+              else next.add(r.key);
+              return next;
+            });
+          }}
+        >
+          {r.childCount > 0 && <Icon name={collapsed.has(r.key) ? "chevron-right" : "chevron-down"} size={12} />}
+        </button>
+      )}
+      <Icon name={agentIcon(r.provider, providers)} size={16} label={providerName(r.provider)} />
+      <span className={styles.title}>{r.title}</span>
+      {r.folder && <span className={styles.chooserFolder}>{r.folder}</span>}
+      {r.worktree?.branch && (
+        <span className={styles.chooserBranch}>
+          <Icon name="branch" size={12} />
+          <span>{r.worktree.branch}</span>
+        </span>
+      )}
+      {r.worktree?.missing && (
+        <span className={styles.inUse}>
+          <T>Missing</T>
+        </span>
+      )}
+      {r.inUse && (
+        <span className={styles.inUse} title={tx("Open in another app")}>
+          <T>In use</T>
+        </span>
+      )}
+      <span className={styles.age}>{age(r.updatedMs)}</span>
+    </span>
+  );
   const importLabel = chosen.length > 1 ? tx`Import ${chosen.length}` : tx("Import");
   const forkLabel = chosen.length > 1 ? tx`Fork ${chosen.length}` : tx("Fork");
 
@@ -368,6 +489,7 @@ function ImportSessionsDialog() {
               getKey={(r) => r.key}
               activeIndex={lead}
               onSelect={select}
+              isSection={isChild}
               isSelected={(r) => !!sel.keys?.has(r.key)}
               rowHeight={rowHeight}
               aria-label={tx("Sessions from other apps")}
@@ -384,30 +506,9 @@ function ImportSessionsDialog() {
                   )}
                 </div>
               }
-              renderItem={(r) => (
-                <span className={styles.chooserRow} {...tooltipAttrs(sessionTooltip(r, tx), undefined, true)}>
-                  <Icon name={agentIcon(r.provider, providers)} size={16} label={providerName(r.provider)} />
-                  <span className={styles.title}>{r.title}</span>
-                  {r.folder && <span className={styles.chooserFolder}>{r.folder}</span>}
-                  {r.worktree?.branch && (
-                    <span className={styles.chooserBranch}>
-                      <Icon name="branch" size={12} />
-                      <span>{r.worktree.branch}</span>
-                    </span>
-                  )}
-                  {r.worktree?.missing && (
-                    <span className={styles.inUse}>
-                      <T>Missing</T>
-                    </span>
-                  )}
-                  {r.inUse && (
-                    <span className={styles.inUse} title={tx("Open in another app")}>
-                      <T>In use</T>
-                    </span>
-                  )}
-                  <span className={styles.age}>{age(r.updatedMs)}</span>
-                </span>
-              )}
+              renderItem={(r) => sessionRow(r, false)}
+              // A subagent's session shows under its parent and is not imported on its own.
+              renderSection={(r) => sessionRow(r, true)}
             />
           )}
         </div>

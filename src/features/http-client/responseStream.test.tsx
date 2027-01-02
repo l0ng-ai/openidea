@@ -4,6 +4,11 @@ import type { HttpExchange, RequestId } from "@/platform/ipc";
 
 const cancelRunning = vi.hoisted(() => vi.fn());
 
+const openExternalUrl = vi.hoisted(() => vi.fn());
+vi.mock("@/platform/openUrl", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/platform/openUrl")>()),
+  openExternalUrl,
+}));
 vi.mock("./store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./store")>()),
   cancelRunning,
@@ -244,5 +249,20 @@ describe("HTTP streaming responses view", () => {
     const bodyText = screen.getByLabelText("Response body").textContent ?? "";
     expect(bodyText).toContain("first chunk");
     expect(bodyText).toContain("no data from the server for 200ms (@timeout)");
+  });
+
+  it("shows that the request waits for a sign-in and opens its page again", () => {
+    const running = { path: null, index: 0, request: 1 as RequestId, method: "GET", url: "{{host}}/me" };
+    useHttpClient.setState({ running, viewingLive: true });
+    render(<HttpClientView />);
+    expect(screen.queryByRole("button", { name: "Open Page Again" })).toBeNull();
+
+    act(() => useHttpClient.setState({ running: { ...running, signInUrl: "https://a.test/authorize" } }));
+    // In the history and in the response pane.
+    expect(screen.getAllByText("Waiting for sign-in in the browser…")).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "Open Page Again" }));
+    expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith("https://a.test/authorize");
+    fireEvent.click(screen.getByRole("button", { name: "Stop Request" }));
+    expect(cancelRunning).toHaveBeenCalledOnce();
   });
 });

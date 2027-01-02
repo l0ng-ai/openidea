@@ -136,6 +136,8 @@ export function pinFindTab(id: number, pinned: boolean) {
   patchTab(id, { pinned });
 }
 
+export const findTreeActions: { setAll: ((collapse: boolean) => void) | null } = { setAll: null };
+
 /** Rerun of the selected tab (⌘R in the Find tool window). */
 export function rerunActiveFindTab() {
   const s = useFindWindow.getState();

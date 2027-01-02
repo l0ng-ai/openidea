@@ -44,6 +44,8 @@ export interface ListProps<T> {
   onSelect?: (index: number, e: KeyboardEvent | MouseEvent) => void;
   /** Rows selected besides the active one (multi-selection); drawn like the active row. */
   isSelected?: (item: T, index: number) => boolean;
+  /** Whether a row that is a switch is on, for assistive tech; `undefined` for any other row. */
+  isChecked?: (item: T) => boolean | undefined;
   onActivate?: (item: T, index: number, e: KeyboardEvent | MouseEvent) => void;
   onContextMenu?: (item: T, index: number, e: MouseEvent) => void;
   rowHeight?: number;
@@ -137,6 +139,7 @@ export function List<T>({
   onActiveChange,
   onSelect,
   isSelected,
+  isChecked,
   onActivate,
   onContextMenu,
   rowHeight: fixedRowHeight,
@@ -285,6 +288,7 @@ export function List<T>({
                 id={`${baseId}-${v.index}`}
                 role={tableBody ? "row" : "option"}
                 aria-selected={selected}
+                aria-checked={isChecked?.(item)}
                 data-lead={isActive || undefined}
                 aria-posinset={tableBody ? undefined : optionIndex.idx[v.index]}
                 aria-setsize={tableBody ? undefined : optionIndex.count}

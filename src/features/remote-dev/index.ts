@@ -125,6 +125,7 @@ function trackPortsWindow(): () => void {
       next?.target.kind === "ssh" ||
       next?.target.kind === "wsl" ||
       next?.target.kind === "devContainer" ||
+      next?.target.kind === "sshDevContainer" ||
       next?.target.kind === "iroh";
     if (connected && (next !== session || !off)) {
       usePorts.setState({ ports: [] });

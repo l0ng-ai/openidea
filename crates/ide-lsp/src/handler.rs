@@ -1167,17 +1167,21 @@ pub(crate) fn all_settings(cfg: &ide_language::LanguageServerConfig) -> Value {
     if let Some(settings) = &cfg.settings {
         merge(&mut out, settings.clone());
     }
-    // The IDE sends this snapshot separately via java-analyzer/replaceLibraries.
+    // The IDE sends these separately: java-analyzer/replaceLibraries, and the format requests.
     if cfg.name == "java-analyzer"
         && let Some(private) = out.get_mut("openidea").and_then(Value::as_object_mut)
     {
         private.remove("libraries");
         private.remove("modules");
+        private.remove("format");
+        if private.is_empty() {
+            out.as_object_mut().unwrap().remove("openidea");
+        }
     }
     out
 }
 
-fn merge(base: &mut Value, layer: Value) {
+pub(crate) fn merge(base: &mut Value, layer: Value) {
     match (base, layer) {
         (Value::Object(base), Value::Object(layer)) => {
             for (k, v) in layer {

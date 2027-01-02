@@ -534,6 +534,56 @@ describe("the Breakpoints dialog", () => {
     }
   });
 
+  it("shows every adapter's exception filters in the UI language, and a label it doesn't know as written", async () => {
+    const initial = useExceptionBreakpoints.getState();
+    const filter = (id: string, label: string) => ({
+      filter: id,
+      label,
+      default: false,
+      supportsCondition: false,
+      description: null,
+    });
+    const java = [filter("caught", "Caught Exceptions"), filter("uncaught", "Uncaught Exceptions")];
+    const known = mergeKnown(initial.known, [
+      { adapter: "java-analyzer", filters: java },
+      { adapter: "rdbg", filters: [filter("any", "rescue any exception")] },
+    ]);
+    useExceptionBreakpoints.setState({ root: "/p", choices: {}, conditions: {}, known });
+    render(<DebuggerOverlays />);
+    const list = (name: string) => screen.getByRole("group", { name: `${name} exception filters` });
+    const labels = (adapter: string) =>
+      within(list(adapter))
+        .getAllByRole("checkbox")
+        .map((box) => box.closest("label")!.textContent);
+    const english = Object.fromEntries(Object.entries(known).map(([adapter, f]) => [adapter, f.map((x) => x.label)]));
+    const shown = Object.keys(known).filter((adapter) => adapter !== "java-debug");
+    const expectEnglish = () => shown.forEach((adapter) => expect(labels(adapter)).toEqual(english[adapter]));
+    expectEnglish();
+    try {
+      await act(async () => {
+        await setLocale("zh-TW");
+      });
+      expect(labels("java-analyzer")).toEqual(["已捕獲的例外", "未捕獲的例外"]);
+      expect(labels("rdbg")).toEqual(["rescue any exception"]);
+      expect(screen.getByLabelText("例外型別: 所有例外")).toBeTruthy();
+      for (const adapter of shown.filter((a) => a !== "rdbg"))
+        labels(adapter).forEach((label, i) => expect(label, adapter).not.toBe(english[adapter]![i]));
+      fireEvent.click(within(list("java-analyzer")).getAllByRole("checkbox")[0]!);
+      expect(useExceptionBreakpoints.getState().choices).toEqual({ "java-analyzer:caught": true });
+      expect(useExceptionBreakpoints.getState().known).toBe(known);
+      await act(async () => {
+        await setLocale("en");
+      });
+      expectEnglish();
+    } finally {
+      await act(async () => {
+        useExceptionBreakpoints.setState(initial);
+        await setLocale("en");
+      });
+      localStorage.removeItem("openidea.debugger.exceptions:/p");
+    }
+  });
+
   it("limits a .NET exception filter to the types typed under it, saved when the dialog closes", () => {
     useExceptionBreakpoints.setState({ root: "/p", choices: {}, conditions: {} });
     render(<DebuggerOverlays />);

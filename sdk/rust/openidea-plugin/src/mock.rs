@@ -169,6 +169,8 @@ struct State {
     capabilities: Vec<String>,
     root: Option<String>,
     other_projects: Vec<String>,
+    /// File name → language id, for `host::language_for_path`.
+    language_for_path: BTreeMap<String, String>,
     symbols: BTreeMap<String, Vec<SymbolInfo>>,
     files: BTreeMap<String, String>,
     /// The same, for what `read_bytes` returns (binary content included).
@@ -276,6 +278,7 @@ struct State {
     loopback_queries: VecDeque<Option<String>>,
     net: Option<NetHandler>,
     requests: Vec<HttpRequest>,
+    request_options: Vec<HttpOptions>,
     websockets: BTreeMap<u64, WebSocketState>,
     next_websocket: u64,
     program_states: BTreeMap<String, ProgramState>,
@@ -1125,6 +1128,18 @@ impl MockHost {
         Some(provider.completion_list(&document, at, trigger))
     }
 
+    /// Asks a provider for definition at `at` in the mock editor's document, as the host
+    /// does: [`Providers::definition_origin`](crate::providers::Providers::definition_origin).
+    /// `None` without an editor.
+    pub fn definition_origin(
+        &self,
+        provider: &mut impl crate::providers::Providers,
+        at: crate::Position,
+    ) -> Option<crate::providers::DefinitionOrigin> {
+        let document = self.provider_document()?;
+        Some(provider.definition_origin(&document, at))
+    }
+
     /// Asks a provider for ghost text at `at` in the mock editor's document, as the host
     /// does: [`Providers::inline_completions`](crate::providers::Providers::inline_completions),
     /// keeping the first 8. `None` without an editor.
@@ -1419,6 +1434,17 @@ impl MockHost {
         self.state.borrow_mut().locale = Some(tag.into());
     }
 
+    /// The language id [`crate::host::language_for_path`] returns for files with this name;
+    /// `None` by default. Folders in `path` are ignored, as on the host.
+    pub fn set_language_for_path(&self, path: &str, language: Option<&str>) {
+        let name = path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned();
+        let languages = &mut self.state.borrow_mut().language_for_path;
+        match language {
+            Some(language) => languages.insert(name, language.to_owned()),
+            None => languages.remove(&name),
+        };
+    }
+
     /// Input source returned by the mock desktop; `None` by default.
     pub fn set_input_method(&self, snapshot: Option<InputMethodSnapshot>) {
         self.state.borrow_mut().input_method = snapshot;
@@ -1463,6 +1489,12 @@ impl MockHost {
     /// Requests the plugin made, as sent (secrets filled in).
     pub fn requests(&self) -> Vec<HttpRequest> {
         self.state.borrow().requests.clone()
+    }
+
+    /// The options of each of [`Self::requests`], in the same order. The mock
+    /// follows no redirects itself: the [`Self::on_fetch`] answer is the outcome.
+    pub fn request_options(&self) -> Vec<HttpOptions> {
+        self.state.borrow().request_options.clone()
     }
 
     /// Sets a process grant for tests. A granted program defaults to Ready.
@@ -2524,6 +2556,11 @@ pub mod current {
         editor(|_, e| e.language.clone())
     }
 
+    pub fn language_for_path(path: &str) -> Option<String> {
+        let name = path.rsplit(['/', '\\']).next()?;
+        with(|s| s.language_for_path.get(name).cloned())
+    }
+
     pub fn editor_document(_: &EditorRes) -> Result<Document, Error> {
         editor(|s, e| {
             require(s, "editor.read")?;
@@ -3566,6 +3603,9 @@ pub mod current {
     }
 
     pub fn fetch(req: &HttpRequest) -> Result<HttpResponse, Error> {
+        fetch_with_options(req, &HttpOptions::default())
+    }
+    pub fn fetch_with_options(req: &HttpRequest, options: &HttpOptions) -> Result<HttpResponse, Error> {
         with(|s| {
             let host = net_host(&req.url).ok_or_else(|| Error::Invalid(format!("{:?} is not a URL", req.url)))?;
             let kind = if req.url.starts_with("http://") && !matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1")
@@ -3643,6 +3683,7 @@ pub mod current {
                 sent.headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-length"));
             }
             s.requests.push(sent.clone());
+            s.request_options.push(*options);
             let handler =
                 s.net.as_ref().ok_or_else(|| Error::Failed("no network in the mock (MockHost::on_fetch)".into()))?;
             let response = handler(&sent);
@@ -3690,6 +3731,13 @@ pub mod current {
     /// Checked and answered like `fetch` when it starts; the outcome waits for
     /// `MockHost::finish_fetches`.
     pub fn start_fetch(req: &HttpRequest, timer: Option<&str>) -> Result<PendingResponseRes, Error> {
+        start_fetch_with_options(req, timer, &HttpOptions::default())
+    }
+    pub fn start_fetch_with_options(
+        req: &HttpRequest,
+        timer: Option<&str>,
+        options: &HttpOptions,
+    ) -> Result<PendingResponseRes, Error> {
         let pending = with(|s| s.started.values().filter(|f| !matches!(f, StartedFetch::Gone(_))).count());
         if pending >= 8 {
             return Err(Error::Invalid(
@@ -3700,7 +3748,7 @@ pub mod current {
             return Err(Error::Invalid("timer id must be 1-128 bytes without control characters".into()));
         }
         let sent = with(|s| s.requests.len());
-        let outcome = fetch(req);
+        let outcome = fetch_with_options(req, options);
         // Refused before anything was sent: fails at start, like the IDE.
         if with(|s| s.requests.len()) == sent
             && let Err(error) = outcome
@@ -3756,10 +3804,13 @@ pub mod current {
     }
     /// Answered by the `MockHost::on_fetch` handler, like `fetch`.
     pub fn fetch_stream(req: &HttpRequest) -> Result<ResponseStreamRes, Error> {
+        fetch_stream_with_options(req, &HttpOptions::default())
+    }
+    pub fn fetch_stream_with_options(req: &HttpRequest, options: &HttpOptions) -> Result<ResponseStreamRes, Error> {
         if with(|s| s.streams.len()) >= 8 {
             return Err(Error::Invalid("at most eight response streams per plugin".into()));
         }
-        let response = fetch(req)?;
+        let response = fetch_with_options(req, options)?;
         with(|s| {
             s.next_stream += 1;
             s.streams.insert(s.next_stream, response.body.into());

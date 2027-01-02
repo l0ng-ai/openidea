@@ -136,8 +136,8 @@ export function projectAt(host: PhoneHost, path: string, project?: RecentProject
   const remote = parseRemoteLocation(path);
   const target = remote?.target;
   const id = target && targetName(target);
-  const label =
-    target && id && (target.kind === "ssh" || target.kind === "iroh") ? names?.[target.kind]?.[id] : undefined;
+  const named = target?.kind === "sshDevContainer" ? "ssh" : target?.kind;
+  const label = id && (named === "ssh" || named === "iroh") ? names?.[named]?.[id] : undefined;
   const displayPath = remote
     ? remote.path
     : host.home &&

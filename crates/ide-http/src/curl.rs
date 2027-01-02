@@ -17,7 +17,13 @@ pub fn to_curl(req: &PreparedRequest, verify_certificate: bool) -> String {
     if req.method == crate::grpc::METHOD {
         return to_grpcurl(req, verify_certificate);
     }
-    let mut parts = vec![format!("curl -X {} {}", req.method, quote(&req.url))];
+    let method = match (req.method.as_str(), &req.body) {
+        // With `-X HEAD` cURL waits for the body of the response.
+        ("HEAD", None) => "--head".to_owned(),
+        // `--head` can't be combined with data.
+        (method, _) => format!("-X {method}"),
+    };
+    let mut parts = vec![format!("curl {method} {}", quote(&req.url))];
     // cURL takes `[1-3]` and `{a,b}` in a URL as patterns for several URLs.
     if req.url.contains(['[', ']', '{', '}']) {
         parts.push("--globoff".to_owned());
@@ -26,7 +32,13 @@ pub fn to_curl(req: &PreparedRequest, verify_certificate: bool) -> String {
         parts.push("--insecure".to_owned());
     }
     for (k, v) in &req.headers {
-        parts.push(format!("-H {}", quote(&format!("{k}: {v}"))));
+        // cURL reads `name:` as "do not send this header".
+        let header = if v.trim_ascii().is_empty() { format!("{k};") } else { format!("{k}: {v}") };
+        parts.push(format!("-H {}", quote(&header)));
+    }
+    if req.body.is_some() && !req.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case("content-type")) {
+        // Otherwise cURL sends the data as a form.
+        parts.push("-H 'Content-Type:'".to_owned());
     }
     let mut input = None;
     match req.body.as_ref().map(|b| (b.chunks(), b)) {

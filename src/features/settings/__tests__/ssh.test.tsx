@@ -353,7 +353,7 @@ describe("SSH configuration credentials", () => {
     fireEvent.mouseDown(screen.getByText("Test host", { exact: true }));
     expect((screen.getByLabelText("Password") as HTMLInputElement).value === typed).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
-    expect(useSettingsDialog.getState().stagedSecrets["ssh-test"]).toBeUndefined();
+    expect(useSettingsDialog.getState().stagedSecrets["global|ssh-test"]).toBeUndefined();
     await act(async () => resetPage("tools.sshConfigurations"));
     expect(useSettingsDialog.getState().stagedSecrets).toEqual({});
     act(() => closeSettings());

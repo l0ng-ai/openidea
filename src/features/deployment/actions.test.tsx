@@ -1,3 +1,4 @@
+import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DeploymentServerValid } from "@/platform/remoteSettings";
 import type { SyncEntry } from "@/platform/ipc";
@@ -176,6 +177,32 @@ describe("changed remote files", () => {
     expect(mocks.overwrite).not.toHaveBeenCalled();
     await warning.actions[2].run();
     expect(mocks.overwrite).toHaveBeenCalledExactlyOnceWith(conflict, null, 1);
+  });
+});
+describe("upload report", () => {
+  it("tells sent files from unchanged ones and how to send those too", async () => {
+    const unchanged = Array.from({ length: 1200 }, (_, i) => `src/${String(i).padStart(4, "0")}.js`);
+    mocks.upload.mockResolvedValue({ files: 1, skipped: 3, errors: [], uploaded: ["src/edited.js"], unchanged });
+    await run("deployment.uploadToDefault", ["/project"]);
+    const report = mocks.notify.mock.calls.at(-1)![0];
+    expect(report.title).toBe("Uploaded 1 files to one");
+    render(report.body);
+    const list = (title: string) => screen.getByText(title).closest("details")!;
+    expect(list("Uploaded: 1").textContent).toContain("src/edited.js");
+    expect(list("Uploaded: 1").open).toBe(true);
+    expect(list("Skipped (unchanged): 1200").textContent).toMatch(/0000\.js.*0999\.jsand 200 more$/);
+    expect(list("Skipped (unchanged): 1200").open).toBe(false);
+    expect(screen.getByText(/turn on “Overwrite up-to-date files”/)).toBeTruthy();
+    expect(screen.getByText("Skipped for other reasons: 3")).toBeTruthy();
+  });
+  it("reports an upload that sent nothing", async () => {
+    mocks.upload.mockResolvedValue({ files: 0, skipped: 0, errors: [], unchanged: ["a"] });
+    await run("deployment.uploadToDefault", ["/project/a"]);
+    const report = mocks.notify.mock.calls.at(-1)![0];
+    expect(report.title).toBe("Uploaded 0 files to one");
+    render(report.body);
+    expect(screen.queryByText(/^Uploaded:/)).toBeNull();
+    expect(screen.getByText("Skipped (unchanged): 1")).toBeTruthy();
   });
 });
 describe("server groups", () => {

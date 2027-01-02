@@ -186,6 +186,11 @@ pub struct AgentSettings {
     #[serde(deserialize_with = "or_default")]
     #[specta(type = ResumeInterruptedPolicy)]
     pub resume_interrupted: ResumeInterruptedPolicy,
+    /// What deleting an agent task does with the agent's own session records (the task's session
+    /// and every subagent's). User settings only.
+    #[serde(deserialize_with = "or_default")]
+    #[specta(type = DeleteAgentSessions)]
+    pub delete_agent_sessions: DeleteAgentSessions,
     /// Warn before closing a local window whose project still has running agent tasks.
     /// User settings only.
     pub confirm_terminate_on_close: bool,
@@ -271,6 +276,7 @@ impl Default for AgentSettings {
             review_edits: false,
             network_retry_window: NetworkRetryWindow::Hour1,
             resume_interrupted: ResumeInterruptedPolicy::Ask,
+            delete_agent_sessions: DeleteAgentSessions::Ask,
             confirm_terminate_on_close: true,
             idle_release_minutes: DEFAULT_AGENT_IDLE_RELEASE_MINUTES,
             defaults: BTreeMap::new(),
@@ -790,6 +796,21 @@ pub enum ResumeInterruptedPolicy {
     Window,
     /// Settle quietly to Ready with no Interrupted markers or balloons.
     Off,
+}
+
+/// What deleting an agent task does with the agent's own session records.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DeleteAgentSessions {
+    /// Ask in the delete dialog: the history option starts unticked, so the task alone goes unless
+    /// the user says otherwise, and the branch, the worktree and the files are the dialog's own.
+    #[default]
+    Ask,
+    /// Delete the record only; keep the agent's sessions.
+    Record,
+    /// Delete the record and the agent's session records for the task and every subagent, with no
+    /// question asked.
+    RecordAndHistory,
 }
 
 /// Which built-in IDE tools the MCP server exposes before per-tool `disabled_tools` overrides.
@@ -1571,6 +1592,9 @@ impl Default for DateFormatSettings {
 pub struct NotificationSettings {
     pub balloons: bool,
     pub sound: bool,
+    /// Volume of the IDE chime and the agent sounds, in percent. 50 preserves the original sound
+    /// level (the same curve as the terminal bell's volume).
+    pub volume: u8,
     /// Sounds of agent events, whatever `sound` and the popup type of their group say.
     pub agent_sounds: AgentSoundSettings,
     /// Mirror balloon notifications to the OS when no OpenIDEA window is focused.
@@ -1610,6 +1634,7 @@ impl Default for NotificationSettings {
         Self {
             balloons: true,
             sound: false,
+            volume: 50,
             agent_sounds: AgentSoundSettings::default(),
             system_notifications: true,
             flash_taskbar_on_agent_request: true,
@@ -3262,6 +3287,16 @@ mod tests {
     }
 
     #[test]
+    fn deleting_an_agent_task_asks_about_its_sessions_by_default() {
+        assert_eq!(Settings::default().agents.delete_agent_sessions, DeleteAgentSessions::Ask);
+        // A settings file written before the setting existed asks too.
+        let old: Settings = serde_json::from_str(r#"{"agents":{}}"#).unwrap();
+        assert_eq!(old.agents.delete_agent_sessions, DeleteAgentSessions::Ask);
+        assert_eq!(serde_json::to_value(DeleteAgentSessions::RecordAndHistory).unwrap(), "recordAndHistory");
+        assert_eq!(serde_json::to_value(DeleteAgentSessions::Record).unwrap(), "record");
+    }
+
+    #[test]
     fn editor_line_spacing_survives_a_save_and_defaults_to_pixels() {
         let saved: Settings = serde_json::from_str(r#"{"editor":{"lineHeight":27,"lineSpacing":1.5}}"#).unwrap();
         assert_eq!(serde_json::to_value(&saved).unwrap()["editor"]["lineSpacing"], 1.5);
@@ -3414,6 +3449,44 @@ mod tests {
         assert_eq!(unknown["database"]["tableColorMapping"], "off");
         assert_eq!(unknown["database"]["tableColorMappingScope"], "table");
         assert_eq!(unknown["database"]["alternateRowColors"], true);
+    }
+
+    #[test]
+    fn skipped_columns_have_ideas_defaults_in_older_settings_and_round_trip() {
+        let old: Settings = serde_json::from_str(r#"{"database":{"inEditorResults":true}}"#).unwrap();
+        let old = serde_json::to_value(&old).unwrap();
+        assert_eq!(old["database"]["skipComputedColumns"], true);
+        assert_eq!(old["database"]["skipGeneratedColumns"], false);
+
+        let set: Settings =
+            serde_json::from_str(r#"{"database":{"skipComputedColumns":false,"skipGeneratedColumns":true}}"#).unwrap();
+        let set = serde_json::to_value(&set).unwrap();
+        assert_eq!(set["database"]["skipComputedColumns"], false);
+        assert_eq!(set["database"]["skipGeneratedColumns"], true);
+    }
+
+    #[test]
+    fn csv_formats_are_none_in_older_settings_and_round_trip() {
+        let old: Settings = serde_json::from_str(r#"{"database":{"skipComputedColumns":false}}"#).unwrap();
+        assert_eq!(serde_json::to_value(&old).unwrap()["database"]["csvFormats"], serde_json::json!([]));
+
+        let format = serde_json::json!({
+            "id": "f1", "name": "Orders", "valueSeparator": "\t", "rowSeparator": "\r\n", "nullText": "NULL",
+            "rowPrefix": "<", "rowSuffix": ">", "quote": "'", "quoteEscape": "backslash", "quoting": "always",
+            "columnHeader": true, "rowHeader": true
+        });
+        let set: Settings = serde_json::from_value(serde_json::json!({"database": {"csvFormats": [format]}})).unwrap();
+        assert_eq!(serde_json::to_value(&set).unwrap()["database"]["csvFormats"], serde_json::json!([format]));
+
+        // A value this version does not know reads as the default and leaves the rest of the file readable.
+        let newer: Settings = serde_json::from_str(
+            r#"{"database":{"csvFormats":[{"id":"f1","quoting":"textOnly"}],"alternateRowColors":true}}"#,
+        )
+        .unwrap();
+        let newer = serde_json::to_value(&newer).unwrap();
+        assert_eq!(newer["database"]["csvFormats"][0]["quoting"], "whenNeeded");
+        assert_eq!(newer["database"]["csvFormats"][0]["valueSeparator"], ",");
+        assert_eq!(newer["database"]["alternateRowColors"], true);
     }
 
     #[test]

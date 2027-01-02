@@ -12,7 +12,7 @@ import { diff } from "@codemirror/merge";
 import { isolateHistory } from "@codemirror/commands";
 import { Facet, Transaction, type EditorState, type Text, type TransactionSpec } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import type { ExternalFormatter } from "@/bindings";
+import type { ExternalFormatter, FormatOptions } from "@/bindings";
 import { call, commands, IpcError } from "@/platform/ipc";
 import { notifications } from "@/workbench/contributions";
 import { shortcutLabel } from "@/platform/keymap";
@@ -105,14 +105,17 @@ function formattedHint(view: EditorView, lines: number) {
 /**
  * LSP `FormattingOptions`: with spaces the indent width is the indent unit, not the tab size.
  * An explicit Code Style override replaces the editor's indent; the server's formatter
- * profile carries the same override, so both agree.
+ * profile carries the same override, so both agree. An indent chosen in the status bar
+ * says so, to win over that profile.
  */
-export function formatOptionsOf(state: EditorState): { tabSize: number; insertSpaces: boolean } {
+export function formatOptionsOf(state: EditorState): Pick<FormatOptions, "tabSize" | "insertSpaces" | "indentChosen"> {
   const style = state.facet(formatIndentFacet)[0];
   if (style)
-    return style.insertSpaces
-      ? { tabSize: style.indentSize ?? style.tabSize, insertSpaces: true }
-      : { tabSize: style.tabSize, insertSpaces: false };
+    return {
+      tabSize: style.insertSpaces ? (style.indentSize ?? style.tabSize) : style.tabSize,
+      insertSpaces: style.insertSpaces,
+      ...(style.chosen && { indentChosen: true }),
+    };
   const unit = state.facet(indentUnit);
   return unit.includes("\t")
     ? { tabSize: state.tabSize, insertSpaces: false }

@@ -19,6 +19,9 @@ import {
   type DialogDecl,
 } from "../views/dialog";
 
+const webview = vi.hoisted(() => ({ setFocus: vi.fn(async () => {}) }));
+vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => webview }));
+
 afterEach(() => {
   setPluginsBackend(null);
   usePlugins.setState({ plugins: [] });
@@ -209,6 +212,28 @@ describe("plugin dialogs", () => {
     expect(document.activeElement).toBe(dialog);
     fireEvent.load(frame);
     expect(document.activeElement).toBe(frame);
+    dispose();
+  });
+
+  it.each([
+    ["Windows NT 10.0; Win64; x64", 1],
+    ["Macintosh; Intel Mac OS X 10_15_7", 0],
+  ])("hands the system focus to the webview only on Windows (%s)", async (platform, calls) => {
+    const { frame, dispose } = await opened();
+    webview.setFocus.mockClear();
+    const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue(`Mozilla/5.0 (${platform})`);
+    // In a browser there is no webview to ask.
+    fireEvent.load(frame);
+    expect(webview.setFocus).not.toHaveBeenCalled();
+    vi.stubGlobal("__TAURI_INTERNALS__", {
+      metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main", windowLabel: "main" } },
+      invoke: async () => 0,
+      transformCallback: () => 0,
+    });
+    fireEvent.load(frame);
+    expect(webview.setFocus).toHaveBeenCalledTimes(calls);
+    vi.unstubAllGlobals();
+    agent.mockRestore();
     dispose();
   });
 

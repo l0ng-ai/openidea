@@ -127,6 +127,7 @@ import {
   placesInText,
   imageFromDataUrl,
   matchCommands,
+  matchSubagents,
   mentionOf,
   modeOption,
   nextValue,
@@ -213,11 +214,12 @@ type Section =
   | "prs"
   | ComposerMention["group"];
 
-/** Who or where `@` can name besides files (a swarm's members, agents, machines): inserted as `@name`. */
+/** Who or where `@` can name besides files (a swarm's members, agents, machines; the agent's subagents). */
 export interface ComposerMention {
-  group: "members" | "agents" | "machines";
-  /** What follows `@`. */
+  group: "members" | "agents" | "machines" | "subagents";
   name: string;
+  /** What choosing it writes, when that isn't `@name`. */
+  insert?: string;
   detail?: string;
   icon?: string;
 }
@@ -267,9 +269,12 @@ const SECTION_TITLES: Record<Section, string> = {
   members: "Members",
   agents: "Agents",
   machines: "Machines",
+  subagents: "Subagents",
 };
 
 const MAX_SESSION_ITEMS = 4;
+/** Someone can have dozens of subagents: the files stay in sight beside them. */
+const MAX_SUBAGENT_ITEMS = 5;
 
 function prIconName(pr: PullRequestSummary) {
   if (pr.state === "merged") return "github-pr-merged" as const;
@@ -1096,19 +1101,23 @@ export function Composer(props: ComposerProps) {
             .slice(0, MAX_SESSION_ITEMS)
             .map((task) => ({ kind: "session" as const, task }))
         : [];
-      const mentioned: Item[] = [];
-      for (const group of ["members", "agents", "machines"] as const) {
-        const inGroup = (props.mentions ?? []).filter(
-          (m) => m.group === group && (!q || m.name.toLowerCase().includes(q)),
-        );
-        if (inGroup.length)
-          mentioned.push(
-            { kind: "section", source: group },
-            ...inGroup.map((mention) => ({ kind: "mention" as const, mention })),
-          );
-      }
-      if (!sources.length && !matchedSessions.length && !mentioned.length) return files;
-      const out: Item[] = [...mentioned];
+      const offered = (group: ComposerMention["group"]) => (props.mentions ?? []).filter((m) => m.group === group);
+      const sectionOf = (source: ComposerMention["group"], mentions: ComposerMention[]): Item[] =>
+        mentions.length
+          ? [{ kind: "section", source }, ...mentions.map((mention) => ({ kind: "mention" as const, mention }))]
+          : [];
+      const mentioned = (["members", "agents", "machines"] as const).flatMap((group) =>
+        sectionOf(
+          group,
+          offered(group).filter((m) => !q || m.name.toLowerCase().includes(q)),
+        ),
+      );
+      const matchedSubagents = matchSubagents(offered("subagents"), q, MAX_SUBAGENT_ITEMS);
+      const subagents = sectionOf("subagents", matchedSubagents);
+      // Enter keeps choosing the file, unless a subagent's name starts with what was typed.
+      const subagentsFirst = !!matchedSubagents[0]?.name.toLowerCase().startsWith(q);
+      if (!sources.length && !matchedSessions.length && !mentioned.length && !subagents.length) return files;
+      const out: Item[] = subagentsFirst ? [...mentioned, ...subagents] : mentioned;
       if (sources.length) {
         out.push(
           { kind: "section", source: "context" },
@@ -1119,6 +1128,7 @@ export function Composer(props: ComposerProps) {
         if (files[0]?.kind === "section") out.push(...files);
         else out.push({ kind: "section", source: "files" }, ...files);
       }
+      if (!subagentsFirst) out.push(...subagents);
       if (matchedSessions.length) {
         out.push({ kind: "section", source: "sessions" }, ...matchedSessions);
       }
@@ -1261,7 +1271,7 @@ export function Composer(props: ComposerProps) {
       return;
     }
     if (item.kind === "mention") {
-      const next = applyCompletion(current, completion, `@${item.mention.name}`);
+      const next = applyCompletion(current, completion, item.mention.insert ?? `@${item.mention.name}`);
       setText(next.text, next.caret);
       setCompletion(null);
       return;
@@ -2443,7 +2453,9 @@ export function Composer(props: ComposerProps) {
                 return (
                   <>
                     <Icon name={item.mention.icon ?? "swarm"} size={16} />
-                    <span className={styles.itemName}>@{item.mention.name}</span>
+                    <span className={styles.itemName}>
+                      {item.mention.insert ? item.mention.name : `@${item.mention.name}`}
+                    </span>
                     {item.mention.detail && <span className={styles.itemDetail}>{item.mention.detail}</span>}
                   </>
                 );

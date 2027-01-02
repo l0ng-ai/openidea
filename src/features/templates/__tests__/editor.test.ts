@@ -42,6 +42,9 @@ import {
   templateEditorExtension,
   templatesAt,
 } from "../editor";
+import { templateFunctions } from "../editorContext";
+import { expandTemplate } from "../live/model";
+import { snippetTemplates } from "../live/snippets";
 import { templateDoc } from "../target";
 import { promptAbbreviation } from "../emmet/abbreviationPrompt";
 import { loadEmmet } from "../emmet/model";
@@ -50,6 +53,7 @@ import { userNameFromPath } from "../userName";
 import { closeChooser, useChooser } from "../popup/store";
 import { lspDoc } from "@/editor/lsp/lsp";
 import { useProject } from "@/platform/project";
+import { addContributedSnippets } from "@/workbench/contributions";
 import type { Settings } from "@/platform/ipc";
 import { setInvokeRoute } from "@/platform/tauriCore";
 import { completionExtension } from "@/editor/lsp/completion";
@@ -85,6 +89,9 @@ const MODES: Record<string, string> = {
   xml: "XML",
   typescriptreact: "TSX",
   kotlin: "Kotlin",
+  shellscript: "Shell",
+  lua: "Lua",
+  powershell: "PowerShell",
 };
 
 let view: EditorView | null = null;
@@ -366,6 +373,70 @@ describe("Tab expansion", () => {
       vi.unstubAllGlobals();
       removeTemplate(id);
     }
+  });
+
+  it("fills the variables of a plugin snippet", async () => {
+    const off = addContributedSnippets([
+      {
+        id: "plugin-snippet:test:vars:0",
+        pluginName: "Plugin",
+        language: "typescript",
+        prefixes: ["head"],
+        body: "// $TM_FILENAME $CLIPBOARD\n${1:$TM_FILENAME_BASE}",
+        description: "File header",
+      },
+    ]);
+    const readText = vi.fn(async () => "copied");
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { readText } });
+    try {
+      const v = await editor("typescript", "head");
+      const file = v.state.facet(templateDoc).path.split("/").pop()!;
+      expect(readText).not.toHaveBeenCalled();
+      expect(tab(v)).toBe(true);
+      const base = file.replace(/\.\w+$/, "");
+      await vi.waitFor(() => expect(v.state.doc.toString()).toBe(`// ${file} copied\n${base}`));
+      const { from, to } = v.state.selection.main;
+      expect(v.state.sliceDoc(from, to)).toBe(base);
+      expect(base).not.toBe("");
+    } finally {
+      vi.unstubAllGlobals();
+      off();
+    }
+  });
+
+  it.each([
+    ["run(${1:$CLIPBOARD}) $0", "docker run \\", "run(docker run \\) "],
+    ["[${1:$CLIPBOARD}]{$2}", "C:\\dir\\", "[C:\\dir\\]{}"],
+    ["$CLIPBOARD{$1}", "a\\", "a\\{}"],
+    ["$2 ${1:$CLIPBOARD}", "a\\", " a\\"],
+    ["(${1:$CLIPBOARD})", "{\n  a\n}", "({\n  a\n})"],
+  ])("expands %s with a clipboard that needs care", async (body, clipboard, expected) => {
+    const snippetOf = { id: "plugin-snippet:test:c:0", pluginName: "Plugin", language: "typescript", description: "" };
+    const off = addContributedSnippets([{ ...snippetOf, prefixes: ["care"], body }]);
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { readText: async () => clipboard } });
+    try {
+      const v = await editor("typescript", "care");
+      expect(tab(v)).toBe(true);
+      await vi.waitFor(() => expect(v.state.doc.toString()).toBe(expected));
+    } finally {
+      vi.unstubAllGlobals();
+      off();
+    }
+  });
+
+  it("names an unsaved file without its scheme", () => {
+    const state = EditorState.create({ doc: "" });
+    const fns = templateFunctions({ state, pos: 0, path: "untitled:Untitled-1", language: "typescript" });
+    const body = "[$TM_FILENAME] [$TM_FILENAME_BASE] [$TM_FILEPATH] [$TM_DIRECTORY]";
+    const [template] = snippetTemplates({
+      id: "i",
+      pluginName: "Plugin",
+      language: "typescript",
+      prefixes: ["p"],
+      body,
+      description: "",
+    });
+    expect(expandTemplate(template!, { fns }).preview).toBe("[Untitled-1] [Untitled-1] [Untitled-1] []");
   });
 
   it("expands $user$ from a home-style path with either separator", async () => {
@@ -1410,6 +1481,152 @@ describe("surround with", () => {
     expect(v.state.doc.toString()).toBe(`begin\n  ${code}\nend\nA\n`);
   });
 
+  async function surroundIn(language: string, doc: string, selected: string, label: string) {
+    const v = await editor(language, doc, 0);
+    const from = doc.lastIndexOf(selected);
+    v.dispatch({ selection: EditorSelection.range(from, from + selected.length) });
+    surroundWith(v);
+    const req = useChooser.getState().request!;
+    req.onPick(
+      req.items.find((i) => i.label === label)!,
+      "",
+    );
+    await tick();
+    return v;
+  }
+
+  async function wrapLine(language: string, doc: string, label: string) {
+    const v = await editor(language, doc, 0);
+    surroundWith(v);
+    const req = useChooser.getState().request!;
+    req.onPick(
+      req.items.find((i) => i.label === label)!,
+      "",
+    );
+    await tick();
+    return v;
+  }
+
+  it.each([
+    ["a shell heredoc", "cat <<EOF | sort\nb\na\nEOF"],
+    ["a heredoc after a command substitution", 'cat "$(f)" <<EOF >"$x"\n  a\nEOF'],
+    ["a heredoc with a space before the delimiter", "cat << 'END-1'\na\nEND-1"],
+    ["two shell heredocs", "diff <(cat <<A) <(cat <<B)\nEOF\nA\nb\nB"],
+    ["a tab-indented heredoc", "cat <<-EOF\n\ta\n  EOF\n\tEOF"],
+    ["a heredoc after a multi-line string", "awk '\nx' <<EOF\na\nEOF"],
+  ])("includes the text of %s at the caret", async (_, code) => {
+    const v = await wrapLine("shellscript", `${code}\nls\n`, "{ }");
+    expect(v.state.doc.toString()).toBe(`{\n  ${code}\n}\nls\n`);
+  });
+
+  it.each([
+    ["shellscript", "a command substitution", `git commit -m "Fix #1, it's $(cat <<'EOF'\nfix\nEOF\n)"`, "{ }"],
+    ["shellscript", "a multi-line command substitution", "x=$(\n  ls\n)", "{ }"],
+    ["shellscript", "a line continuation", "java \\\n  -jar x &", "{ }"],
+    ["shellscript", "a list", "a \\\n  b ||\n  c &&\n  d |&\n  e", "{ }"],
+    ["powershell", "a pipeline", "ls |\n  sort", "if"],
+    ["shellscript", "a pipeline with a comment in it", "a | # b\n  # c\n  d", "{ }"],
+    ["shellscript", "a continued line with a # in a word", "nix build .#pkg \\\n  --no-link", "{ }"],
+    ["powershell", "a pipeline with a comment in it", "ls |\n  # a\n\n  sort", "if"],
+    ["powershell", "a pipeline that starts the next line", "ls\n  | sort", "if"],
+    ["powershell", "an operator", "$a = 1,\n  2 +\n  3", "if"],
+    ["powershell", "an else after a comment", "if ($a) {\n  b\n}\n# c\nelse {\n  d\n}", "if"],
+    ["powershell", "a do loop", "do\n{\n  a\n}\nwhile ($b)", "if"],
+    ["powershell", "a pipeline continued with a backtick", "ls `\n  -Force", "if"],
+    ["powershell", "a bracket", "foreach ($x in $y) {\n  '}' # }\n}", "if"],
+    ["powershell", "an else on its own line", "if ($a) {\n  b\n}\nelse {\n  c\n}", "if"],
+    ["powershell", "a brace on its own line", "if ($a)\n{\n  b\n}", "if"],
+    ["powershell", "a block comment", "<#\n  a\n#>", "if"],
+  ])("includes the rest of %s: %s, at the caret", async (language, _, code, label) => {
+    const open = label === "if" ? "if () {" : "{";
+    const kept = code.includes("EOF") ? code.replace(/\n\)/, "\n  )") : code.replace(/\n/g, "\n  ");
+    const wrapped = `${open}\n  ${kept}\n}`;
+    expect((await wrapLine(language, code, label)).state.doc.toString()).toBe(wrapped);
+    expect((await wrapLine(language, `${code}\nls\n`, label)).state.doc.toString()).toBe(`${wrapped}\nls\n`);
+  });
+
+  it("includes the rest of a PowerShell here-string at the caret", async () => {
+    const v = await wrapLine("powershell", '$a = @"\nx }\n"@\nls\n', "if");
+    expect(v.state.doc.toString()).toBe('if () {\n  $a = @"\nx }\n"@\n}\nls\n');
+  });
+
+  it("includes the rest of a shell heredoc that is selected in part", async () => {
+    const v = await surroundIn("shellscript", "cat <<EOF\na\nb\nEOF\nls\n", "cat <<EOF\na", "{ }");
+    expect(v.state.doc.toString()).toBe("{\n  cat <<EOF\na\nb\nEOF\n}\nls\n");
+  });
+
+  it.each([
+    ["a heredoc in a pipeline", "cat <<EOF |\nb\nEOF\nsort", "{\n  cat <<EOF |\nb\nEOF\n  sort\n}\nls\n"],
+    ["a string with escapes", "x=$'a\nb'", "{\n  x=$'a\nb'\n}\nls\n"],
+  ])("includes the rest of %s", async (_, code, expected) => {
+    const v = await wrapLine("shellscript", `${code}\nls\n`, "{ }");
+    expect(v.state.doc.toString()).toBe(expected);
+  });
+
+  it.each([
+    ["shellscript", "cut -d\\|"],
+    ["shellscript", "a # b |"],
+    ["powershell", "Write-Host 1`("],
+    ["powershell", "$i++"],
+    ["powershell", "a # {"],
+  ])("takes only the caret's line in %s: %s", async (language, code) => {
+    const v = await wrapLine(language, `${code}\nb\n`, language === "powershell" ? "if" : "{ }");
+    expect(v.state.doc.toString()).toBe(`${language === "powershell" ? "if () {" : "{"}\n  ${code}\n}\nb\n`);
+  });
+
+  it("wraps only the caret's line in a PowerShell comment", async () => {
+    const v = await editor("powershell", "<#\na\n#>\n", 3);
+    surroundWith(v);
+    const req = useChooser.getState().request!;
+    req.onPick(
+      req.items.find((i) => i.label === "if")!,
+      "",
+    );
+    await tick();
+    expect(v.state.doc.toString()).toBe("<#\nif () {\n  a\n}\n#>\n");
+  });
+
+  it("wraps only the line when nothing ends what it opens", async () => {
+    const v = await wrapLine("shellscript", "cat <<EOF\na\n", "{ }");
+    expect(v.state.doc.toString()).toBe("{\n  cat <<EOF\n}\na\n");
+  });
+
+  it.each(["echo '<<A'", 'echo "<<A"', "ls # <<A", "cat <<<A", "x=$((1 << A))", "ls # a\\"])(
+    "takes only the line of %s at the caret",
+    async (code) => {
+      const v = await wrapLine("shellscript", `${code}\nA\n`, "{ }");
+      expect(v.state.doc.toString()).toBe(`{\n  ${code}\n}\nA\n`);
+    },
+  );
+
+  it.each([
+    ["shellscript", "ls", "for", ["f", "*.txt"], "for f in *.txt; do\n  ls\ndone|\n"],
+    ["shellscript", "ls", "function", ["list"], "list() {\n  ls\n}|\n"],
+    ["shellscript", "ls", "if / else", ["true"], "if true; then\n  ls\nelse\n  |\nfi\n"],
+    ["lua", "f()", "repeat / until", ["x > 1"], "repeat\n  f()\nuntil x > 1|\n"],
+    ["lua", "f()", "for...in", ["_", "v", "t"], "for _, v in pairs(t) do\n  f()\nend|\n"],
+    ["powershell", "f", "for", ["n", "3"], "for ($n = 0; $n -lt 3; $n++) {\n  f\n}|\n"],
+    ["powershell", "f", "foreach", ["x", "$xs"], "foreach ($x in $xs) {\n  f\n}|\n"],
+  ])("fills in the fields in %s around %s: %s", async (language, code, label, fields, expected) => {
+    const v = await wrapLine(language, `${code}\n`, label);
+    for (const field of fields) {
+      v.dispatch(v.state.replaceSelection(field));
+      tab(v);
+    }
+    const { from, to } = v.state.selection.main;
+    expect(from).toBe(to);
+    expect(`${v.state.sliceDoc(0, from)}|${v.state.sliceDoc(to)}`).toBe(expected);
+  });
+
+  it.each([
+    ["shellscript", "x=pwd\n", "pwd", "$(command)", "x=$(pwd)\n"],
+    ["lua", "x = a\n", "a", "not (expr)", "x = not (a)\n"],
+    ["powershell", "$x = $a\n", "$a", "-not (expr)", "$x = -not ($a)\n"],
+  ])("wraps an expression in %s", async (language, doc, selected, label, expected) => {
+    const v = await surroundIn(language, doc, selected, label);
+    expect(v.state.doc.toString()).toBe(expected);
+  });
+
   describe("around a multi-line string", () => {
     async function wrap(language: string, marked: string, label: string) {
       const from = marked.indexOf("«");
@@ -1489,6 +1706,56 @@ describe("surround with", () => {
         'class A {\n«  String a = """\n    x\n      y\n    """;\n  int b;»\n}\n',
         "{ }",
         'class A {\n  {\n    String a = """\n      x\n        y\n      """;\n    int b;\n  }\n}\n',
+      ],
+      [
+        "shell heredocs",
+        "shellscript",
+        "«cat <<EOF >a\n  it's $x\nEOF\ncat <<-'E O' <<\\B\n\tx\n\tE O\ny\nB\nb»\n",
+        "if",
+        "if ; then\n  cat <<EOF >a\n  it's $x\nEOF\n  cat <<-'E O' <<\\B\n\tx\n\tE O\ny\nB\n  b\nfi\n",
+      ],
+      [
+        "a shell heredoc in a command substitution",
+        "shellscript",
+        '«git commit -m "$(cat <<"EOF"\nfix\n\n  a\nEOF\n)"\nb»\n',
+        "{ }",
+        '{\n  git commit -m "$(cat <<"EOF"\nfix\n\n  a\nEOF\n  )"\n  b\n}\n',
+      ],
+      [
+        "a shell word continued on the next line",
+        "shellscript",
+        '«echo "a"\\\n"b" <<A\nx\nA\necho a \\\nb»\n',
+        "{ }",
+        '{\n  echo "a"\\\n"b" <<A\nx\nA\n  echo a \\\n  b\n}\n',
+      ],
+      [
+        "a shell heredoc after a subshell in a command substitution",
+        "shellscript",
+        "«x=$((a || b) | c)\ncat <<A\nz\nA\nb»\n",
+        "{ }",
+        "{\n  x=$((a || b) | c)\n  cat <<A\nz\nA\n  b\n}\n",
+      ],
+      [
+        "a shell heredoc after a multi-line string",
+        "shellscript",
+        "«a 'x\n y' <<A\nz\nA\nb»\n",
+        "{ }",
+        "{\n  a 'x\n y' <<A\nz\nA\n  b\n}\n",
+      ],
+      ["a multi-line shell string", "shellscript", "«a='x\n  y\nz'\nb»\n", "( )", "(\n  a='x\n  y\nz'\n  b\n)\n"],
+      [
+        "Lua long strings",
+        "lua",
+        "«a = [[\n  x\ny]]\nb = [==[\n]]\nz]==]\nc()»\n",
+        "do / end",
+        "do\n  a = [[\n  x\ny]]\n  b = [==[\n]]\nz]==]\n  c()\nend\n",
+      ],
+      [
+        "PowerShell here-strings",
+        "powershell",
+        "«$a = @\"\n  it's $x\n\"@\n$b = @'\ny\n'@\nc»\n",
+        "try / finally",
+        "try {\n  $a = @\"\n  it's $x\n\"@\n  $b = @'\ny\n'@\n  c\n} finally {\n  \n}\n",
       ],
     ])("keeps the value of %s", async (_, language, marked, label, expected) => {
       const v = await wrap(language, marked, label);

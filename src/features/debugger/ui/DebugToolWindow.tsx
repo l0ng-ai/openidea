@@ -620,15 +620,7 @@ function FramesPane({ session }: { session: DebugSession }) {
         aria-label={tx("Frames")}
         tabIndex={0}
         onKeyDown={onKeyDown}
-        onFocus={() =>
-          focusDebugView({
-            view: "frames",
-            jumpToSource: () => {
-              const f = session.frames.find((x) => x.id === session.selectedFrame);
-              if (f) void revealFrame(f, true);
-            },
-          })
-        }
+        onFocus={() => focusDebugView({ view: "frames" })}
         onBlur={() => blurDebugView("frames")}
       >
         {!paused && (
@@ -684,7 +676,7 @@ function FramesPane({ session }: { session: DebugSession }) {
                   {
                     label: "Jump to Source",
                     shortcut: shortcutLabel("debug.jumpToSource", "F4"),
-                    disabled: !item.frame.path,
+                    disabled: !item.frame.path && !item.frame.sourceUrl,
                     run: () => void revealFrame(item.frame, true),
                   },
                   {

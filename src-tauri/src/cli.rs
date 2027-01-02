@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use tauri::AppHandle;
 
 /// First argument from `Contents/Resources/bin/openidea`.
-const CLI_FLAG: &str = "--cli";
+pub(crate) const CLI_FLAG: &str = "--cli";
 /// How long a starting app has to open its socket.
 const START_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -96,12 +96,17 @@ fn client(identifier: &str, args: &[String]) -> Result<(), String> {
     }
 }
 
+/// This executable, at a path that outlives this process.
+pub(crate) fn executable() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    ide_cli::install::stable_executable(&exe, ide_host::data_dirs::app_image(&exe).as_deref())
+        .map_err(|e| e.to_string())
+}
+
 /// Starts the app detached from this terminal: through Launch Services for a
 /// bundle, else (a development build) this executable without [`CLI_FLAG`].
 fn start_app() -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let image = if cfg!(target_os = "linux") { std::env::var_os("APPIMAGE").map(PathBuf::from) } else { None };
-    let exe = ide_cli::install::stable_executable(&exe, image.as_deref()).map_err(|e| e.to_string())?;
+    let exe = executable()?;
     let mut command = match app_bundle(&exe) {
         Some(bundle) => {
             let mut open = std::process::Command::new("/usr/bin/open");

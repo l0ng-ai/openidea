@@ -140,17 +140,17 @@ export function enumValuesOfType(type: string): readonly string[] | null {
  * `nextval('…')`, `CURRENT_TIMESTAMP`): the grid's pending edits send text or
  * SQL NULL only, so an expression default can't be applied from here.
  */
-export function defaultLiteralOf(defaultExpr: string): string | null {
+export function defaultLiteralOf(defaultExpr: string, driver?: DbDriver): string | null {
   let s = defaultExpr.trim();
   while (s.startsWith("(") && s.endsWith(")")) s = s.slice(1, -1).trim();
   if (/^(true|false)$/i.test(s)) return s.toLowerCase();
-  const quoted = quotedLiteral(s);
+  const quoted = quotedLiteral(s, driver === "mysql");
   if (quoted !== null) return quoted;
   return /^[-+]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(s) ? s : null;
 }
 
 /** The text of one SQL quoted string at the start of `s`, with an optional trailing `::type` cast. */
-function quotedLiteral(s: string): string | null {
+function quotedLiteral(s: string, backslashEscapes: boolean): string | null {
   if (!s.startsWith("'")) return null;
   let value = "";
   let at = 1;
@@ -165,6 +165,11 @@ function quotedLiteral(s: string): string | null {
       }
       at++;
       break;
+    }
+    if (ch === "\\" && backslashEscapes && (s[at + 1] === "\\" || s[at + 1] === "'")) {
+      value += s[at + 1]!;
+      at += 2;
+      continue;
     }
     value += ch;
     at++;

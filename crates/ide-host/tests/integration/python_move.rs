@@ -85,6 +85,11 @@ impl Project {
             let text = self.text(&file).await;
             std::fs::write(self.root.join(file), text).unwrap();
         }
+        self.run()
+    }
+
+    /// Runs `main.py` with the files as they are on disk, opening none of them.
+    fn run(&self) -> String {
         let out = std::process::Command::new(if cfg!(windows) { "python" } else { "python3" })
             .args(["-B", "main.py"])
             .current_dir(&self.root)
@@ -536,7 +541,8 @@ async fn closed_files_in_other_encodings_and_package_imports() {
     .await;
     // GBK, not UTF-8
     std::fs::write(p.root.join("gbk.py"), b"# -*- coding: gbk -*-\n# \xd6\xd0\nimport os\n").unwrap();
-    let before = p.output_without(&["gbk.py"]).await;
+    // `output` would open the files and write them back without the byte order mark.
+    let before = p.run();
     p.try_move("pkg/__init__.py", &["helper"], "pkg/tools.py").await.unwrap();
     assert!(std::fs::read(p.root.join("bom.py")).unwrap().starts_with("\u{feff}import os\n".as_bytes()));
     assert!(p.text("pkg/__init__.py").await.starts_with("# Copyright ACME"));

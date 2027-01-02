@@ -1,4 +1,4 @@
-/** The editor side of the style sheet inspections: publishes what one finds as local diagnostics, with a quick fix. */
+/** The editor side of the style sheet inspections: publishes what one finds as local diagnostics, with a quick fix if there is one. */
 import { syntaxTree } from "@codemirror/language";
 import type { ChangeSpec, EditorState, Extension, Text } from "@codemirror/state";
 import { ViewPlugin, type EditorView } from "@codemirror/view";
@@ -41,15 +41,31 @@ export function iterateStyles(tree: Tree, visit: (node: SyntaxNodeRef) => void) 
   tree.iterate({ enter });
 }
 
+/** The change that deletes a declaration or an at-rule, with its line when nothing else is on it. */
+export function removeStatement({ doc }: EditorState, { from, to }: { from: number; to: number }) {
+  const line = doc.lineAt(from);
+  const last = doc.lineAt(to);
+  const rest = doc.sliceString(to, last.to);
+  const tail = /^\s*;?[^\S\r\n]*/.exec(rest)![0];
+  if (tail.length < rest.length || doc.sliceString(line.from, from).trim()) return { from, to: to + tail.length };
+  return last.to < doc.length
+    ? { from: line.from, to: last.to + 1 }
+    : { from: Math.max(0, line.from - 1), to: last.to };
+}
+
 interface StyleInspection<Finding> {
   /** The inspection's id in the profile. */
   id: string;
   producer: string;
   find: (state: EditorState, language: string) => Finding[];
   message: (finding: Finding) => string;
-  fixId: string;
-  fixLabel: () => string;
-  fix: (state: EditorState, finding: Finding) => ChangeSpec;
+  quickFix?: {
+    id: string;
+    label: () => string;
+    /** Whether it is offered for a finding; always when left out. */
+    canFix?: (finding: Finding) => boolean;
+    changes: (state: EditorState, finding: Finding) => ChangeSpec;
+  };
 }
 
 /** The editor extension of an inspection. */
@@ -58,9 +74,7 @@ export function styleInspection<Finding extends { from: number; to: number }>({
   producer,
   find,
   message,
-  fixId,
-  fixLabel,
-  fix,
+  quickFix,
 }: StyleInspection<Finding>): (ctx: EditorDocContext) => Extension {
   const isOn = (profile: ProfileOverrides): boolean => profile[id]?.enabled ?? enabledByDefault(id);
   const latestFindings = new WeakMap<EditorView, { doc: Text; findings: Finding[] }>();
@@ -121,6 +135,8 @@ export function styleInspection<Finding extends { from: number; to: number }>({
       };
     });
 
+    if (!quickFix) return plugin;
+
     const reports = (doc: Text, pos: number) => inspectionsAt(ctx.path, doc, pos).some((i) => i.id === id);
 
     const fixes = (view: EditorView, from: number, to: number): ContributedIntention[] => {
@@ -128,15 +144,21 @@ export function styleInspection<Finding extends { from: number; to: number }>({
       if (view.state.readOnly || current?.doc !== view.state.doc) return [];
       const { doc, findings } = current;
       return findings
-        .filter((finding) => from <= finding.to && to >= finding.from && reports(doc, finding.from))
+        .filter(
+          (finding) =>
+            from <= finding.to &&
+            to >= finding.from &&
+            (quickFix.canFix?.(finding) ?? true) &&
+            reports(doc, finding.from),
+        )
         .map((finding) => ({
-          id: `${fixId}:${finding.from}`,
-          label: fixLabel(),
+          id: `${quickFix.id}:${finding.from}`,
+          label: quickFix.label(),
           quickFix: true,
           run: () => {
             // The document or profile may have changed while the popup was open.
             if (view.state.readOnly || view.state.doc !== doc || !isOn(inspectionProfile())) return;
-            view.dispatch({ changes: fix(view.state, finding), userEvent: "input" });
+            view.dispatch({ changes: quickFix.changes(view.state, finding), userEvent: "input" });
           },
         }));
     };

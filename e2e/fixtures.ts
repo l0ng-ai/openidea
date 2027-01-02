@@ -204,6 +204,12 @@ export async function stubDesktop(page: Page) {
           if (!handler && cmd === "lsp_mouse_hover" && ipc.handlers.lsp_hover) {
             return [await ipc.handlers.lsp_hover(args), null];
           }
+          // Definition asks `lsp_goto_definition` for an optional plugin origin; a spec that
+          // stubs only `lsp_goto` gets those targets and no origin.
+          if (!handler && cmd === "lsp_goto_definition" && ipc.handlers.lsp_goto) {
+            const targets = await ipc.handlers.lsp_goto({ ...args, kind: "definition" });
+            return { targets, origin: null };
+          }
           // A spec that stubs only `agent_entries` gets the same entries with their images inline.
           if (!handler && cmd === "agent_conversation" && ipc.handlers.agent_entries) {
             return { entries: await ipc.handlers.agent_entries(args), images: [] };

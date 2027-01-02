@@ -87,7 +87,8 @@ fn spring_select(meta: &Value, key: &str, id: &str, label: &str, segmented: bool
     Some(choice(id, label, options, default, segmented))
 }
 
-const SPRING_ACCEPT: &str = "application/vnd.initializr.v2.2+json";
+// 2.3 adds the configuration format. Older Initializr servers can still serve 2.2.
+const SPRING_ACCEPT: &str = "application/vnd.initializr.v2.3+json, application/vnd.initializr.v2.2+json;q=0.9";
 
 fn spring_fields(meta: &Value) -> Vec<Field> {
     let mut out: Vec<Field> = [

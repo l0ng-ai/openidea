@@ -29,7 +29,7 @@ description: "在服务工具窗口中管理运行配置、Docker 容器、镜�
 ## Docker
 
 OpenIDEA 支持 Docker Desktop、OrbStack、Colima、Rancher Desktop、Docker Engine 和 Podman。
-使用 Podman 时，添加连接请选择 **Docker CLI 默认值**。如果使用 Podman 虚拟机，请先启动它。
+使用 Podman 时，添加连接请选择 **Docker CLI 默认值**。当服务工具窗口能够确定是哪个 Podman 虚拟机未运行时，会显示其名称并提供 **启动**，点击后会在终端标签页中运行 `podman machine start <name>`。在 Windows 上，`podman` 需要位于 `PATH` 中。OpenIDEA 不会自行启动虚拟机。
 运行 Compose 需要 Docker Compose 等提供程序。使用 Docker Compose 时还需要启动 Podman 套接字。
 
 在 **设置 › 构建、执行、部署 › Docker** 中为当前主机选择 **容器引擎**。在远程窗口中，设置保存在远程主机上。
@@ -169,7 +169,10 @@ Docker 的语言服务器为 Dockerfile 提供 BuildKit 诊断和快速修复。
 | **按名称排除项目**                   | `.git;.svn;.hg;.idea;.openidea;.DS_Store;*.pyc;__pycache__` |
 | **自动将更改的文件上传到默认服务器** | **从不**（可选 **显式保存时**、**始终**）                   |
 | **删除本地文件时删除远程文件**       | 关                                                          |
+| **覆盖最新文件**                     | 关                                                          |
 | **保留文件时间戳**                   | 开                                                          |
+
+上传时会跳过在服务器上大小和修改时间均相同的文件，并在上传报告中列出。通过 FTP 上传、已开启 **覆盖已修改的远程文件前发出警告** 或未开启 **保留文件时间戳** 时，会发送所有文件；**部署提交到…** 也会发送所有文件。大小和修改时间都没有变化的更改不会被发现。如果要发送所有文件，请开启 **覆盖最新文件**。
 
 要按路径排除文件，请在项目中添加 `.openidea/deployignore`。语法与 `.gitignore` 相同，路径相对于项目根目录，可以随仓库共享：
 
@@ -205,6 +208,6 @@ Docker 的语言服务器为 Dockerfile 提供 BuildKit 诊断和快速修复。
 
 ## 暂不支持
 
-- Kubernetes，以及 Podman 专属功能。
+- Kubernetes，以及除 **启动** 未运行的虚拟机以外的 Podman 专属功能。
 - 创建卷或网络、浏览容器内的文件、推送镜像。
 - FTP、FTPS 和 WebDAV 部署服务器（只支持 SFTP 和本地文件夹）。

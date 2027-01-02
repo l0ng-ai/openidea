@@ -9,6 +9,7 @@ import { isRemoteWindow } from "@/platform/remote";
 import { hasMachineRoute } from "@/platform/tauriCore";
 import { commandSession, hostSupports } from "@/platform/hostCommands";
 import { Channel } from "@tauri-apps/api/core";
+import { Text } from "@codemirror/state";
 import { create } from "zustand";
 import {
   IpcError,
@@ -17,9 +18,11 @@ import {
   emitLocalIdeEvent,
   isCancelled,
   nextRequestId,
+  type CsvFormat_Serialize as CsvFormat,
   type DataSource,
   type DatabaseSettings,
   type DbCatalogSchema,
+  type DbColumnGeneration,
   type DbCompletion,
   type DbDatabases,
   type DbDriver,
@@ -43,7 +46,8 @@ import {
   type RequestId,
   type SqlStatement,
 } from "@/platform/ipc";
-import { activeEditor, editorsFor } from "@/editor/api";
+import { activeEditor, editorsFor, offsetsToRange } from "@/editor/api";
+import { currentRange, followEdits, resultAt, type ResultRange } from "@/editor/resultPositions";
 import {
   editorService,
   maybeEditorService,
@@ -158,9 +162,13 @@ export interface ResultTab {
   title: string;
   /** Console file the statement came from. */
   path: string;
+  /** The statement's first line in that file, followed through edits: the one item of a list, as `followEdits` takes it. */
+  statementAt?: readonly ResultRange[];
   sourceId: string;
   /** Schema used for these rows; retained across edits, paging and refresh. */
   schema?: string;
+  /** Names that can resolve differently on the connection used for edits. */
+  sessionTables?: "unqualified" | "all";
   outcome: DbStatementOutcome;
   /** The Query Plan tab: the plan of `outcome.statement` (which was explained, not run). */
   plan?: DbPlanNode[];
@@ -198,12 +206,13 @@ export async function setAlternateRowColors(on: boolean): Promise<void> {
 }
 
 /**
- * Writes one Table Color Mapping setting, the global `database.<key>`, and shows it at once. The key and
- * its value are checked against the `DatabaseSettings` the bindings generate from `ide-core`.
+ * Writes one data grid setting, the global `database.<key>`, and shows it at once. The key and its value
+ * are checked against the `DatabaseSettings` the bindings generate from `ide-core`.
  */
-async function writeTableColoring<
-  K extends keyof Pick<DatabaseSettings, "tableColorMapping" | "tableColorMappingScope" | "colorBooleanColumns">,
->(key: K, value: NonNullable<DatabaseSettings[K]>): Promise<void> {
+async function writeDatabaseSetting<K extends keyof DatabaseSettings>(
+  key: K,
+  value: NonNullable<DatabaseSettings[K]>,
+): Promise<void> {
   const settings = await call(commands.settingsSet("global", `database.${key}`, JSON.stringify(value)));
   useProject.setState({ settings });
 }
@@ -265,7 +274,7 @@ export function tableColorMapping(settings: unknown = useProject.getState().sett
 }
 
 export async function setTableColorMapping(mapping: ColorMapping): Promise<void> {
-  await writeTableColoring("tableColorMapping", mapping);
+  await writeDatabaseSetting("tableColorMapping", mapping);
 }
 
 /** Table Coloring Options › Options: the range a value is placed in. The whole table unless set, as in IDEA. */
@@ -275,7 +284,7 @@ export function tableColorMappingScope(settings: unknown = useProject.getState()
 }
 
 export async function setTableColorMappingScope(scope: ColorMappingScope): Promise<void> {
-  await writeTableColoring("tableColorMappingScope", scope);
+  await writeDatabaseSetting("tableColorMappingScope", scope);
 }
 
 /** Table Coloring Options › Color Boolean Columns: a mapping also shades boolean cells. On unless switched off, as in IDEA. */
@@ -285,7 +294,65 @@ export function colorBooleanColumns(settings: unknown = useProject.getState().se
 }
 
 export async function setColorBooleanColumns(on: boolean): Promise<void> {
-  await writeTableColoring("colorBooleanColumns", on);
+  await writeDatabaseSetting("colorBooleanColumns", on);
+}
+
+/**
+ * The two switches of IDEA's SQL extractors, in menu order: which columns an INSERT and the SET of an
+ * UPDATE leave out. `initial` is IDEA's default, which `ide-core`'s `DatabaseSettings` holds too.
+ */
+export const COLUMN_SKIPS = [
+  {
+    generation: "computed",
+    setting: "skipComputedColumns",
+    action: "db.toggleSkipComputedColumns",
+    label: "Skip Computed Columns",
+    description: "SQL Inserts and SQL Updates leave out the columns the database computes",
+    initial: true,
+  },
+  {
+    generation: "generated",
+    setting: "skipGeneratedColumns",
+    action: "db.toggleSkipGeneratedColumns",
+    label: "Skip Generated Columns",
+    description: "SQL Inserts and SQL Updates leave out identity and auto-increment columns",
+    initial: false,
+  },
+] as const satisfies ReadonlyArray<{
+  generation: DbColumnGeneration;
+  setting: keyof DatabaseSettings;
+  action: string;
+  label: string;
+  description: string;
+  initial: boolean;
+}>;
+
+/** The columns the switches leave out, by how the database fills them. */
+export function skippedColumns(settings: unknown = useProject.getState().settings): DbColumnGeneration[] {
+  const stored = (settings as { database?: Record<string, unknown> } | null)?.database;
+  return COLUMN_SKIPS.flatMap(({ generation, setting, initial }) => {
+    const on = stored?.[setting];
+    return (typeof on === "boolean" ? on : initial) ? [generation] : [];
+  });
+}
+
+export async function toggleSkippedColumns({ generation, setting }: (typeof COLUMN_SKIPS)[number]): Promise<void> {
+  try {
+    await writeDatabaseSetting(setting, !skippedColumns().includes(generation));
+  } catch (e) {
+    notifications().notify({ level: "error", title: "Cannot change the setting", body: message(e) });
+  }
+}
+
+const NO_FORMATS: readonly CsvFormat[] = [];
+
+/** The delimited formats of the user's own, in the order of the extractor lists. `exportFormats` has them all. */
+export function csvFormats(settings: unknown = useProject.getState().settings): readonly CsvFormat[] {
+  return (settings as { database?: { csvFormats?: CsvFormat[] } } | null)?.database?.csvFormats ?? NO_FORMATS;
+}
+
+export async function setCsvFormats(formats: CsvFormat[]): Promise<void> {
+  await writeDatabaseSetting("csvFormats", formats);
 }
 
 /** One line of the consoles' Output log (IDEA's Database Console output). */
@@ -344,6 +411,8 @@ export type DialogState =
   | { kind: "params"; names: string[]; resolve: (values: Record<string, string> | null) => void }
   /** Export Data of a result or table page; `source` names it (`main.customers`). */
   | { kind: "export"; data: ExportData; source: string; format?: ExportFormat }
+  /** Configure CSV Formats: the delimited formats of the user's own. */
+  | { kind: "csvFormats" }
   | { kind: "ddlPreview"; text: string }
   /** Preview Pending Changes: the statements Submit would run. */
   | { kind: "pendingChanges"; statements: string[] }
@@ -379,6 +448,8 @@ export interface ConsoleExecution {
   startedAt: number;
   statements: number;
   active: { index: number; startedAt: number } | null;
+  /** The first line of each statement, followed through edits made while they run. */
+  statementsAt?: readonly ResultRange[];
 }
 
 export type StatementProgress = Extract<ExecutionEvent, { type: "started" | "completed" }>;
@@ -1809,6 +1880,7 @@ interface ConsoleScope {
   id: string;
   path: string;
   retired: boolean;
+  sessionTables?: ResultTab["sessionTables"];
   modeRequest: Promise<unknown>;
 }
 
@@ -2240,6 +2312,35 @@ function consoleScopeKey(id: string, path: string): string {
   return JSON.stringify([id, path]);
 }
 
+// Edits run outside the console session. In some dialects a temporary table can shadow
+// even a qualified name, or a schema can be relative to the session's database.
+function trackTableContext(scope: ConsoleScope, statements: SqlStatement[], driver: SqlDriver) {
+  for (const { text } of statements) {
+    if (scope.sessionTables === "all") return;
+    if (!/\b(use|temp|temporary|current_schema|set_config|set|reset)\b/i.test(text)) continue;
+    const { tokens } = lex(text, driver);
+    const first = tokens[0]?.upper;
+    const has = (word: string) => tokens.some((token) => token.upper === word);
+    if (first === "USE") {
+      scope.sessionTables = driver === "sqlServer" ? "all" : "unqualified";
+    } else if ((first === "CREATE" || (first === "SELECT" && has("INTO"))) && (has("TEMP") || has("TEMPORARY"))) {
+      scope.sessionTables = driver === "mysql" ? "all" : "unqualified";
+    } else if (
+      (first === "ALTER" && tokens[1]?.upper === "SESSION" && has("CURRENT_SCHEMA")) ||
+      (driver === "postgres" &&
+        (has("SET_CONFIG") ||
+          ((first === "SET" || first === "RESET") &&
+            (has("SEARCH_PATH") || has("SCHEMA") || has("ROLE") || has("ALL")))))
+    ) {
+      scope.sessionTables = "unqualified";
+    }
+  }
+}
+
+function sessionTables(id: string, path: string): ResultTab["sessionTables"] {
+  return consoleScopes.get(consoleScopeKey(id, path))?.sessionTables;
+}
+
 function openConsoleScope(id: string, path: string): ConsoleScope {
   const key = consoleScopeKey(id, path);
   const existing = consoleScopes.get(key);
@@ -2472,6 +2573,7 @@ async function run(
     id,
     path,
     async (console, manual) => {
+      if (console) trackTableContext(openConsoleScope(id, console), statements, driver);
       const execute = async () => {
         progress?.emit({ type: "started", index: 0 });
         const outcomes = await call(
@@ -3131,7 +3233,11 @@ export async function executeConsole(
     if (pendingExplains.get(path) === earlierExplain) pendingExplains.delete(path);
     const prev = useDatabase.getState().running[path];
     if (prev) cancelExecution(prev);
-    const execution = { startedAt: Date.now(), statements: statements.length, active: null };
+    const sent = Text.of(text.split("\n"));
+    const statementsAt = statements.map(({ from, to }) =>
+      resultAt(offsetsToRange(sent, from, Math.min(to, sent.lineAt(from).to))),
+    );
+    const execution = { startedAt: Date.now(), statements: statements.length, active: null, statementsAt };
     useDatabase.setState((s) => ({
       running: { ...s.running, [path]: request },
       executions: { ...s.executions, [path]: execution },
@@ -3185,7 +3291,18 @@ export async function executeConsole(
             : pageSize === ALL_ROWS && !allRun
               ? ALL_ROWS_CHUNK
               : pageSize;
-        const tab = { id: nextTab++, title, path, sourceId: id, schema, outcome, page: 0, pageSize: tabPageSize };
+        const tab = {
+          id: nextTab++,
+          title,
+          path,
+          statementAt: [statementsAt[event.index]!],
+          sourceId: id,
+          schema,
+          sessionTables: sessionTables(id, path),
+          outcome,
+          page: 0,
+          pageSize: tabPageSize,
+        };
         tabIds[event.index] = tab.id;
         resultIds.add(tab.id);
         if (!inline) streamingResultTabs.add(tab.id);
@@ -3492,6 +3609,27 @@ export async function rerunResult(tabId: number): Promise<void> {
   await loadResultPage(tabId, tab.page ?? 0, tab.pageSize ?? useDatabase.getState().maxRows, true);
 }
 
+followEdits((path) => {
+  const { executions, results, inline } = useDatabase.getState();
+  const running = executions[path]?.statementsAt;
+  const shown = [...results, ...inline].flatMap((tab) =>
+    tab.path === path && tab.statementAt ? [tab.statementAt] : [],
+  );
+  return running ? [running, ...shown] : shown;
+});
+
+/** Whether the statement of result tab `tab` was deleted from its file: nothing is left of its first line. */
+export function statementDeleted(tab: ResultTab): boolean {
+  const at = tab.statementAt && currentRange(tab.statementAt[0]!);
+  return !!at && at.col === at.endCol;
+}
+
+/** Navigate to Source: opens the file of result tab `tab` with the caret at the start of its statement. */
+export async function openResultStatement(tab: ResultTab): Promise<void> {
+  const at = tab.statementAt && currentRange(tab.statementAt[0]!);
+  await editorService().openFile(tab.path, { selection: at && { line: at.line, col: at.col }, focus: true });
+}
+
 /** Whether result tab `tab` can show other pages: running its query again only reads. */
 export function pageable(tab: ResultTab): boolean {
   return !tab.plan && isReadOnlyQuery(tab.outcome.statement.text, sqlDriverOf(sourceById(tab.sourceId)));
@@ -3575,6 +3713,7 @@ export async function loadResultPage(tabId: number, page: number, pageSize: numb
       const sizeChanged = pageSize !== tab.pageSize;
       patchResult(tabId, {
         outcome,
+        sessionTables: sessionTables(tab.sourceId, tab.path),
         page,
         pageSize,
         busy: false,
@@ -3666,6 +3805,7 @@ async function loadAllResult(tab: ResultTab, _rerun: boolean): Promise<void> {
       };
       patchResult(tabId, {
         outcome: { ...outcome, result: merged },
+        sessionTables: sessionTables(tab.sourceId, tab.path),
         page: 0,
         pageSize: ALL_ROWS,
         busy: !done,

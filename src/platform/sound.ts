@@ -37,14 +37,23 @@ export type SoundId = keyof typeof SOUNDS;
 
 export const isSoundId = (id: unknown): id is SoundId => typeof id === "string" && Object.hasOwn(SOUNDS, id);
 
-export function playSound(id: SoundId) {
-  for (const tone of SOUNDS[id]) playTone(tone);
+/** Volume in percent, clamped to 0–100; an unusable value keeps the default loudness. */
+const volumeOf = (volume: number) => (Number.isFinite(volume) ? Math.min(100, Math.max(0, volume)) : 50);
+
+/** Plays a sound at `volume` percent (default 50, the original level); 0 is silent. */
+export function playSound(id: SoundId, volume = 50) {
+  const percent = volumeOf(volume);
+  if (percent === 0) return;
+  for (const tone of SOUNDS[id] as readonly ToneOptions[]) {
+    playTone({ ...tone, gain: (tone.gain ?? 0.08) * (percent / 50) ** 2 });
+  }
 }
 
 /** A quadratic volume curve keeps the original gain of 0.08 at 50%. */
 export function playTerminalBell(volume: number) {
-  if (volume === 0) return;
-  playTone({ gain: 0.32 * (volume / 100) ** 2, fadeSec: 0.12, durationSec: 0.13 });
+  const percent = volumeOf(volume);
+  if (percent === 0) return;
+  playTone({ gain: 0.32 * (percent / 100) ** 2, fadeSec: 0.12, durationSec: 0.13 });
 }
 
 const IDLE_CLOSE_MS = 500;

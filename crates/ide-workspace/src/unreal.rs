@@ -70,6 +70,31 @@ pub fn is_plugin_file(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("uplugin"))
 }
 
+/// The project's own build targets: the names of `Source/<Name>.Target.cs`, sorted. Empty for a
+/// project that is Blueprints only.
+pub fn targets(root: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(root.join("Source")) else { return Vec::new() };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter(|e| e.path().is_file())
+        .filter_map(|e| Some(e.file_name().to_string_lossy().strip_suffix(".Target.cs")?.to_owned()))
+        .collect();
+    names.sort();
+    names
+}
+
+/// The target that builds the project for the editor; the one named after the project when there
+/// are several.
+pub fn editor_target(root: &Path) -> Option<String> {
+    let project = project_file(root)?.file_stem()?.to_string_lossy().into_owned();
+    let is_editor = |name: &String| {
+        std::fs::read_to_string(root.join("Source").join(format!("{name}.Target.cs")))
+            .is_ok_and(|text| text.contains("TargetType.Editor"))
+    };
+    let editors: Vec<String> = targets(root).into_iter().filter(is_editor).collect();
+    editors.iter().find(|name| **name == format!("{project}Editor")).or(editors.first()).cloned()
+}
+
 pub fn is_project(root: &Path) -> bool {
     project_file(root).is_some()
 }
@@ -121,6 +146,22 @@ mod tests {
         // A named engine is the one to use, also when it isn't there.
         write(&file, r#"{"FileVersion":3,"EngineAssociation":"no-such-engine"}"#);
         assert_eq!(detect(&project).unwrap().engine, None);
+    }
+
+    #[test]
+    fn the_editor_target_is_the_one_named_after_the_project() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        write(&root.join("Arts.uproject"), "{}");
+        assert!(targets(root).is_empty());
+        assert_eq!(editor_target(root), None);
+        write(&root.join("Source/Arts.Target.cs"), "Type = TargetType.Game;");
+        write(&root.join("Source/Arts/Arts.Build.cs"), "");
+        assert_eq!((targets(root), editor_target(root)), (vec!["Arts".to_owned()], None));
+        write(&root.join("Source/AlphaEditor.Target.cs"), "Type = TargetType.Editor;");
+        assert_eq!(editor_target(root).as_deref(), Some("AlphaEditor"));
+        write(&root.join("Source/ArtsEditor.Target.cs"), "Type = TargetType.Editor;");
+        assert_eq!(editor_target(root).as_deref(), Some("ArtsEditor"));
     }
 
     #[test]

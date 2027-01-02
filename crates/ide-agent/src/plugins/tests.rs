@@ -510,6 +510,30 @@ fn new_native_json_files_are_written_as_indented_json() {
 }
 
 #[test]
+fn a_new_member_leaves_the_comment_after_the_last_one_in_place() {
+    for (before, after) in [
+        ("{\n  \"a\": 1 // one\n}\n", "{\n  \"a\": 1, // one\n  \"k\": true\n}\n"),
+        ("{\n  \"a\": 1, // one\n}\n", "{\n  \"a\": 1, // one\n  \"k\": true\n}\n"),
+        ("{\r\n  \"a\": 1 // one\r\n}\r\n", "{\r\n  \"a\": 1, // one\r\n  \"k\": true\r\n}\r\n"),
+        ("{\n  \"a\": 1 /* один */ // two\n}\n", "{\n  \"a\": 1, /* один */ // two\n  \"k\": true\n}\n"),
+        ("{\n  \"a\": 1 /* one */, // two\n}\n", "{\n  \"a\": 1 /* one */, // two\n  \"k\": true\n}\n"),
+        ("{\n  \"a\": 1 /* one\n  two */\n}\n", "{\n  \"a\": 1, /* one\n  two */\n  \"k\": true\n}\n"),
+        ("{\n  \"a\": 1 // one\n  , // two\n}\n", "{\n  \"a\": 1 // one\n  , // two\n  \"k\": true\n}\n"),
+        ("{\n  \"a\": \"// text\"\n}\n", "{\n  \"a\": \"// text\",\n  \"k\": true\n}\n"),
+        ("{\n  \"a\": 1\n  // \"b\": 2\n}\n", "{\n  \"a\": 1,\n  \"k\": true\n  // \"b\": 2\n}\n"),
+        ("{ \"a\": 1 /* one */ }", "{ \"a\": 1 /* one */, \"k\": true }"),
+        ("{ \"a\": 1, /* one */ }", "{ \"a\": 1, /* one */ \"k\": true }"),
+        ("{\"a\":1}", "{\"a\":1, \"k\": true}"),
+    ] {
+        let mut text = before.to_owned();
+        let object = json_object_info(&text, 0).unwrap();
+        insert_json_object_member(&mut text, &object, "k", "true");
+        assert_eq!(text, after);
+        assert_eq!(parse_jsonc(&text).unwrap()["k"], true, "{text}");
+    }
+}
+
+#[test]
 fn a_workspace_override_decides_what_a_globally_enabled_plugin_projects() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
@@ -605,6 +629,16 @@ fn copilot_and_codex_toggles_touch_only_the_plugins_own_records() {
     let config = parse_jsonc(&config_text).unwrap();
     assert_eq!(config["installedPlugins"].as_array().unwrap().len(), 3);
     assert!(config_text.contains("\"installed_source\""));
+
+    // A new record goes below the last one's trailing comment.
+    write(
+        &home.join(".copilot/config.json"),
+        "{\n  \"installedPlugins\": [\n    { \"name\": \"other\" } // pinned\n  ]\n}\n",
+    );
+    register_copilot_installed_record(&home, &beta, &provenance, true).unwrap();
+    let config_text = std::fs::read_to_string(home.join(".copilot/config.json")).unwrap();
+    assert!(config_text.contains("    { \"name\": \"other\" }, // pinned\n    {\n"), "{config_text}");
+    assert_eq!(parse_jsonc(&config_text).unwrap()["installedPlugins"].as_array().unwrap().len(), 2);
 
     let codex = home.join(".codex/plugins/cache/m/codexy/1.0.0");
     write(&codex.join(".codex-plugin/plugin.json"), r#"{"name":"codexy"}"#);

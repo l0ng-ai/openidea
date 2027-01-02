@@ -34,6 +34,14 @@ pub(super) struct EventTranslator {
     tail_agent_text: HashMap<String, String>,
     /// Subagents started in this session (`toolCallId` → subagent session id).
     subagents: HashMap<String, String>,
+    /// A subagent's own events (`agentId`) routed to its card (`agentId` → card session id).
+    agent_sessions: HashMap<String, String>,
+    /// Background `task` calls whose launch returned while their subagent still runs.
+    background_subagents: HashSet<String>,
+    /// Subagent cards (`sessionId`) that already received a final state.
+    finished_subagents: HashSet<String>,
+    /// Subagent cards (`sessionId`) that already recorded their final reply.
+    replied_subagents: HashSet<String>,
     /// Last reported prompt token count, used when updating context size.
     pub last_used_tokens: Option<u32>,
     /// Last reported `session.usage_info` / compaction breakdown, used as fallback when RPC metadata is absent.
@@ -75,6 +83,106 @@ impl EventTranslator {
         self.tail_agent_text.clear();
     }
 
+    /// The card session a subagent's own events belong to, learned from the parent `task` call
+    /// (`parentToolCallId`) or from an earlier event of the same agent (`agentId`).
+    fn subagent_session(&mut self, main_session: &str, agent: &str, parent_call: Option<&str>) -> (String, bool) {
+        let known = self.agent_sessions.get(agent).cloned();
+        let (session, learned) = match (parent_call.and_then(|call| self.subagents.get(call).cloned()), known) {
+            (Some(sub), previous) => (sub.clone(), previous.as_deref() != Some(sub.as_str())),
+            (None, Some(sub)) => (sub, false),
+            (None, None) => match parent_call {
+                Some(call) => (format!("{main_session}:task:{call}"), true),
+                None => (format!("{main_session}:sub:{agent}"), true),
+            },
+        };
+        if learned {
+            self.agent_sessions.insert(agent.to_owned(), session.clone());
+        }
+        (session, learned)
+    }
+
+    /// The session an event's updates belong to: a subagent's card for its own events,
+    /// the main session otherwise. Announces a card when it learns a new `agentId` mapping.
+    fn route_session(&mut self, main_session: &str, event: &Value, out: &mut Translated) -> String {
+        let data = event.get("data").unwrap_or(&Value::Null);
+        let agent_id = str_of(event, "agentId").filter(|s| !s.is_empty());
+        let parent_call = data.get("parentToolCallId").and_then(Value::as_str).filter(|s| !s.is_empty());
+        match agent_id {
+            Some(agent) => {
+                let (session, learned) = self.subagent_session(main_session, agent, parent_call);
+                if learned {
+                    out.updates.push((
+                        main_session.to_owned(),
+                        json!({
+                            "sessionUpdate": "subagent_update",
+                            "sessionId": session,
+                            "_meta": { "openidea": { "agentId": agent } },
+                        }),
+                    ));
+                }
+                session
+            }
+            None => parent_call
+                .and_then(|call| self.subagents.get(call).cloned())
+                .unwrap_or_else(|| main_session.to_owned()),
+        }
+    }
+
+    /// Records a subagent's `agentId` on its card when the launch result names it.
+    fn link_subagent_agent(&mut self, main_session: &str, call_id: &str, agent: &str, out: &mut Translated) {
+        let Some(sub) = self.subagents.get(call_id).cloned() else { return };
+        if self.agent_sessions.get(agent).is_some_and(|known| known == &sub) {
+            return;
+        }
+        self.agent_sessions.insert(agent.to_owned(), sub.clone());
+        out.updates.push((
+            main_session.to_owned(),
+            json!({
+                "sessionUpdate": "subagent_update",
+                "sessionId": sub,
+                "_meta": { "openidea": { "agentId": agent } },
+            }),
+        ));
+    }
+
+    /// The card session of the subagent a `subagent.*` lifecycle event belongs to.
+    fn lifecycle_subagent(&self, data: &Value, agent_id: Option<&str>) -> Option<String> {
+        if let Some(call) = str_of(data, "toolCallId").filter(|s| !s.is_empty())
+            && let Some(sub) = self.subagents.get(call)
+        {
+            return Some(sub.clone());
+        }
+        agent_id
+            .and_then(|agent| self.agent_sessions.get(agent))
+            .or_else(|| str_of(data, "agentId").and_then(|agent| self.agent_sessions.get(agent)))
+            .cloned()
+    }
+
+    /// Gives subagent `sub_id` its final state, and records its final reply once.
+    fn finish_subagent(
+        &mut self,
+        main_session: &str,
+        sub_id: &str,
+        state: Value,
+        reply: Option<&str>,
+        out: &mut Translated,
+    ) {
+        if self.finished_subagents.insert(sub_id.to_owned()) {
+            out.updates.push((
+                main_session.to_owned(),
+                json!({ "sessionUpdate": "subagent_update", "sessionId": sub_id, "state": state }),
+            ));
+        }
+        if let Some(reply) = reply.filter(|r| !r.trim().is_empty())
+            && self.replied_subagents.insert(sub_id.to_owned())
+        {
+            out.updates.push((
+                main_session.to_owned(),
+                subagent_message(&format!("{sub_id}:reply"), sub_id, main_session, reply),
+            ));
+        }
+    }
+
     pub fn tail_reply(&self, session: &str) -> &str {
         self.tail_agent_text.get(session).map(String::as_str).unwrap_or("")
     }
@@ -107,8 +215,22 @@ impl EventTranslator {
         let event_type = str_of(event, "type").unwrap_or_default();
         let data = event.get("data").unwrap_or(&Value::Null);
         let agent_id = str_of(event, "agentId").filter(|s| !s.is_empty());
-        let target_session =
-            agent_id.map(|id| format!("{main_session}:sub:{id}")).unwrap_or_else(|| main_session.to_owned());
+        let target_session = if matches!(
+            event_type,
+            "assistant.turn_start"
+                | "assistant.reasoning_delta"
+                | "assistant.message_delta"
+                | "assistant.message"
+                | "tool.execution_start"
+                | "tool.execution_partial_result"
+                | "tool.shell_output"
+                | "tool.execution_complete"
+                | "session.task_complete"
+        ) {
+            self.route_session(main_session, event, &mut out)
+        } else {
+            main_session.to_owned()
+        };
 
         match event_type {
             "assistant.turn_start" => {
@@ -125,7 +247,8 @@ impl EventTranslator {
                 }
             }
             "assistant.message_delta" => {
-                if data.get("parentToolCallId").and_then(Value::as_str).is_some() && agent_id.is_none() {
+                let nested = data.get("parentToolCallId").and_then(Value::as_str).is_some_and(|s| !s.is_empty());
+                if nested && agent_id.is_none() && target_session == main_session {
                     return out;
                 }
                 let delta = str_of(data, "deltaContent").unwrap_or_default();
@@ -144,7 +267,8 @@ impl EventTranslator {
                 }
             }
             "assistant.message" => {
-                if data.get("parentToolCallId").and_then(Value::as_str).is_some() && agent_id.is_none() {
+                let nested = data.get("parentToolCallId").and_then(Value::as_str).is_some_and(|s| !s.is_empty());
+                if nested && agent_id.is_none() && target_session == main_session {
                     return out;
                 }
                 let already = str_of(data, "messageId").is_some_and(|mid| self.streamed_messages.contains(mid));
@@ -171,6 +295,9 @@ impl EventTranslator {
                 if tool_name == "task" && agent_id.is_none() {
                     self.tail_agent_text.remove(main_session);
                     let sub_id = format!("{main_session}:task:{call_id}");
+                    if str_of(args, "mode").is_some_and(|m| m.eq_ignore_ascii_case("background")) {
+                        self.background_subagents.insert(call_id.to_owned());
+                    }
                     self.subagents.insert(call_id.to_owned(), sub_id.clone());
                     let title = str_of(args, "name").or_else(|| str_of(args, "agent_type")).unwrap_or("Subagent");
                     let desc = str_of(args, "description");
@@ -248,21 +375,21 @@ impl EventTranslator {
                     return out;
                 }
                 let result_text = extract_tool_result_text(data);
-                if let Some(sub_id) = self.subagents.remove(call_id) {
+                if let Some(sub_id) = self.subagents.get(call_id).cloned() {
+                    if success && self.background_subagents.contains(call_id) {
+                        // The launch returned; the subagent keeps working until it reports completion.
+                        if let Some(agent) = extract_subagent_agent(data) {
+                            self.link_subagent_agent(main_session, call_id, &agent, &mut out);
+                        }
+                        return out;
+                    }
                     let state = if success {
                         json!({ "state": "idle", "stopReason": "end_turn" })
                     } else {
                         subagent_failed(result_text.as_deref())
                     };
-                    out.updates.push((
-                        main_session.to_owned(),
-                        json!({ "sessionUpdate": "subagent_update", "sessionId": sub_id, "state": state }),
-                    ));
-                    if success && let Some(reply) = result_text.as_deref().filter(|r| !r.is_empty()) {
-                        let id = format!("{call_id}:reply");
-                        out.updates
-                            .push((main_session.to_owned(), subagent_message(&id, &sub_id, main_session, reply)));
-                    }
+                    let reply = if success { result_text.as_deref() } else { None };
+                    self.finish_subagent(main_session, &sub_id, state, reply, &mut out);
                     return out;
                 }
                 let Some(mut info) = self.tools.remove(call_id) else { return out };
@@ -285,39 +412,64 @@ impl EventTranslator {
                 out.updates.push((target_session, update));
             }
             "subagent.started" => {
-                if let Some(call_id) = str_of(data, "toolCallId") {
+                if let Some(call_id) = str_of(data, "toolCallId").filter(|s| !s.is_empty()) {
                     self.tail_agent_text.remove(main_session);
                     let sub_id = self
                         .subagents
                         .entry(call_id.to_owned())
                         .or_insert_with(|| format!("{main_session}:task:{call_id}"))
                         .clone();
+                    // A message can start a finished subagent again; its next end counts.
+                    self.finished_subagents.remove(&sub_id);
+                    let linked = agent_id
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| str_of(data, "agentId").filter(|s| !s.is_empty()))
+                        .or_else(|| str_of(data, "agent_id").filter(|s| !s.is_empty()));
+                    if let Some(agent) = linked {
+                        self.agent_sessions.insert(agent.to_owned(), sub_id.clone());
+                    }
                     let title = str_of(data, "agentDisplayName").or_else(|| str_of(data, "agentName"));
                     let desc = str_of(data, "agentDescription");
-                    out.updates.push((
-                        main_session.to_owned(),
-                        json!({
-                            "sessionUpdate": "subagent_update",
-                            "sessionId": sub_id,
-                            "title": title,
-                            "description": desc,
-                            "state": { "state": "running" },
-                        }),
-                    ));
+                    let mut update = json!({
+                        "sessionUpdate": "subagent_update",
+                        "sessionId": sub_id,
+                        "state": { "state": "running" },
+                    });
+                    if let Some(title) = title {
+                        update["title"] = json!(title);
+                    }
+                    if let Some(desc) = desc {
+                        update["description"] = json!(desc);
+                    }
+                    if let Some(agent) = linked {
+                        update["_meta"] = json!({ "openidea": { "agentId": agent } });
+                    }
+                    out.updates.push((main_session.to_owned(), update));
+                }
+            }
+            "subagent.completed" => {
+                if let Some(sub_id) = self.lifecycle_subagent(data, agent_id) {
+                    let failure = str_of(data, "error")
+                        .filter(|e| !e.is_empty())
+                        .or_else(|| data.pointer("/error/message").and_then(Value::as_str).filter(|e| !e.is_empty()));
+                    let failed = data.get("success").and_then(Value::as_bool) == Some(false) || failure.is_some();
+                    let (state, reply) = if failed {
+                        (subagent_failed(failure), None)
+                    } else {
+                        let stop_reason = str_of(data, "stopReason").filter(|s| !s.is_empty()).unwrap_or("end_turn");
+                        let state = json!({ "state": "idle", "stopReason": stop_reason });
+                        (state, extract_tool_result_text(data))
+                    };
+                    self.finish_subagent(main_session, &sub_id, state, reply.as_deref(), &mut out);
                 }
             }
             "subagent.failed" => {
-                if let Some(call_id) = str_of(data, "toolCallId")
-                    && let Some(sub_id) = self.subagents.get(call_id).cloned()
-                {
-                    out.updates.push((
-                        main_session.to_owned(),
-                        json!({
-                            "sessionUpdate": "subagent_update",
-                            "sessionId": sub_id,
-                            "state": subagent_failed(str_of(data, "error").or_else(|| str_of(data, "message"))),
-                        }),
-                    ));
+                if let Some(sub_id) = self.lifecycle_subagent(data, agent_id) {
+                    let message = str_of(data, "error")
+                        .filter(|e| !e.is_empty())
+                        .or_else(|| data.pointer("/error/message").and_then(Value::as_str))
+                        .or_else(|| str_of(data, "message"));
+                    self.finish_subagent(main_session, &sub_id, subagent_failed(message), None, &mut out);
                 }
             }
             "session.title_changed" if agent_id.is_none() => {
@@ -456,49 +608,44 @@ impl EventTranslator {
             let Some(text) = str_of(data, "content").map(str::trim).filter(|text| !text.is_empty()) else {
                 return Translated { updates: Vec::new(), terminal: None, title_changed: None };
             };
-            let target_session = str_of(event, "agentId")
-                .filter(|id| !id.is_empty())
-                .map(|id| format!("{main_session}:sub:{id}"))
-                .unwrap_or_else(|| main_session.to_owned());
-            return Translated {
-                updates: vec![(
-                    target_session,
-                    json!({
-                        "sessionUpdate": "user_message_chunk",
-                        "content": { "type": "text", "text": text },
-                    }),
-                )],
-                terminal: None,
-                title_changed: None,
-            };
+            let mut out = Translated { updates: Vec::new(), terminal: None, title_changed: None };
+            let target_session = self.route_session(main_session, event, &mut out);
+            out.updates.push((
+                target_session,
+                json!({
+                    "sessionUpdate": "user_message_chunk",
+                    "content": { "type": "text", "text": text },
+                }),
+            ));
+            return out;
         }
 
         let history_reasoning = (event_type == "assistant.message"
             && !(data.get("parentToolCallId").and_then(Value::as_str).is_some() && str_of(event, "agentId").is_none()))
         .then(|| str_of(data, "reasoningText").map(str::trim).filter(|text| !text.is_empty()))
         .flatten();
-        let target_session = str_of(event, "agentId")
-            .filter(|id| !id.is_empty())
-            .map(|id| format!("{main_session}:sub:{id}"))
-            .unwrap_or_else(|| main_session.to_owned());
-        if history_reasoning.is_some() {
-            self.tail_agent_text.remove(&target_session);
-        }
+        let Some(reasoning) = history_reasoning else {
+            return self.translate(main_session, event, fallback_limit);
+        };
 
+        let mut out = Translated { updates: Vec::new(), terminal: None, title_changed: None };
+        let target_session = self.route_session(main_session, event, &mut out);
+        self.tail_agent_text.remove(&target_session);
         let mut translated = self.translate(main_session, event, fallback_limit);
-        if let Some(reasoning) = history_reasoning {
-            translated.updates.insert(
-                0,
-                (
-                    target_session,
-                    json!({
-                        "sessionUpdate": "agent_thought_chunk",
-                        "content": { "type": "text", "text": reasoning },
-                    }),
-                ),
-            );
-        }
-        translated
+        translated.updates.insert(
+            0,
+            (
+                target_session,
+                json!({
+                    "sessionUpdate": "agent_thought_chunk",
+                    "content": { "type": "text", "text": reasoning },
+                }),
+            ),
+        );
+        out.updates.extend(translated.updates);
+        out.terminal = translated.terminal;
+        out.title_changed = translated.title_changed;
+        out
     }
 }
 
@@ -550,6 +697,15 @@ fn describe_tool(name: &str, args: &Value) -> ToolInfo {
             let skill = str_of(args, "skill").unwrap_or("skill");
             ("other", format!("Load skill: {skill}"))
         }
+        "read_agent" => {
+            let agent = str_of(args, "agent_id").or_else(|| str_of(args, "agentId")).unwrap_or("agent");
+            ("other", format!("Read agent {agent}"))
+        }
+        "write_agent" => {
+            let agent = str_of(args, "agent_id").or_else(|| str_of(args, "agentId")).unwrap_or("agent");
+            ("other", format!("Message agent {agent}"))
+        }
+        "list_agents" => ("other", "List agents".to_owned()),
         _ => ("other", str_of(args, "description").unwrap_or(name).to_owned()),
     };
     ToolInfo { kind, title, locations, output: String::new(), diffs }
@@ -630,6 +786,42 @@ fn extract_tool_result_text(data: &Value) -> Option<String> {
         .or_else(|| str_of(result, "textResultForLlm"))
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
+}
+
+/// The `agent_id` a background `task` launch reports, from a structured result or its text.
+fn extract_subagent_agent(data: &Value) -> Option<String> {
+    fn walk(value: &Value) -> Option<String> {
+        if let Some(s) = value.as_str() {
+            if let Ok(parsed) = serde_json::from_str::<Value>(s.trim()) {
+                return walk(&parsed);
+            }
+            return agent_id_in_text(s);
+        }
+        if let Some(id) = value
+            .get("agent_id")
+            .or_else(|| value.get("agentId"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            return Some(id.to_owned());
+        }
+        ["result", "content", "detailedContent", "textResultForLlm", "text", "message"]
+            .iter()
+            .find_map(|key| value.get(*key).and_then(walk))
+    }
+    walk(data.get("result")?)
+}
+
+/// An `agent_id` named in free text, such as `agent_id: abc123`.
+fn agent_id_in_text(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let (start, key_len) =
+        ["agent_id", "agent id", "agentid"].iter().find_map(|key| lower.find(key).map(|index| (index, key.len())))?;
+    let rest = text[start + key_len..]
+        .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ':' | '=' | '"' | '\'' | '`'));
+    let id: String = rest.chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')).collect();
+    (!id.is_empty()).then_some(id)
 }
 
 fn tool_content(output: &str, diffs: &[Value]) -> Vec<Value> {

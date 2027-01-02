@@ -13,30 +13,25 @@ import { call, commands } from "@/platform/ipc";
 import { Checkbox, Dialog, IconButton, Input, Select, T } from "@/ui";
 import { notifications } from "@/workbench/contributions";
 import {
-  DEFAULT_EXPORT_OPTIONS,
-  EXPORT_FORMATS,
-  SQL_FORMATS,
+  availableFormat,
   exportData,
+  exportFailure,
+  exportOptions,
+  exportOrReport,
+  fileFormats,
   type ExportData,
   type ExportFormat,
   type ExportOptions,
+  type FileFormat,
 } from "./export";
 import { CodePreview } from "./CodePreview";
 import { SheetPreview } from "./SheetPreview";
 import { sheetOf, xlsxFile } from "./xlsx";
-import { closeDialog } from "./store";
+import { closeDialog, COLUMN_SKIPS, skippedColumns, toggleSkippedColumns } from "./store";
 import styles from "./Database.module.css";
 import { cellPreview } from "./cellPreview";
 
 const PREVIEW_ROWS = 100;
-/** The dialog's formats: the text ones, and Excel, which only a file can hold. */
-type FileFormat = ExportFormat | "xlsx";
-const FILE_FORMATS: ReadonlyArray<{ id: FileFormat; label: string; extension: string }> = [
-  ...EXPORT_FORMATS,
-  { id: "xlsx", label: "Excel", extension: "xlsx" },
-];
-/** Formats with a tabular layout (the options apply). */
-const TABULAR: ReadonlySet<FileFormat> = new Set<FileFormat>(["csv", "tsv", "markdown", "html", "xlsx"]);
 
 function joinPath(dir: string, name: string): string {
   return `${dir.replace(/[\\/]+$/, "")}/${name}`;
@@ -72,9 +67,14 @@ export function ExportDialog({
   source: string;
   initialFormat?: ExportFormat;
 }) {
-  const [format, setFormat] = useState<FileFormat>(initialFormat);
-  const [options, setOptions] = useState<ExportOptions>(DEFAULT_EXPORT_OPTIONS);
-  const ext = FILE_FORMATS.find((f) => f.id === format)!.extension;
+  const [chosen, setFormat] = useState<FileFormat>(initialFormat);
+  /** What the user changed; the rest follows the format. */
+  const [options, setOptions] = useState<Partial<ExportOptions>>({});
+  const settings = useProject((s) => s.settings);
+  const formats = useMemo(() => fileFormats(settings), [settings]);
+  const format = availableFormat(chosen, settings);
+  const entry = formats.find((f) => f.id === format)!;
+  const ext = entry.extension;
   const paired = hasMachineRoute();
   const [dir, setDir] = useState(() => (paired ? (useProject.getState().project?.root ?? null) : lastExportDir()));
   const [file, setFile] = useState(() => (dir ? joinPath(dir, `${data.table}.${ext}`) : `${data.table}.${ext}`));
@@ -91,27 +91,31 @@ export function ExportDialog({
   const changeFormat = (f: FileFormat) => {
     setFormat(f);
     // The file follows the format's extension.
-    const next = FILE_FORMATS.find((x) => x.id === f)!.extension;
+    const next = formats.find((x) => x.id === f)!.extension;
     setFile((path) => path.replace(/\.[^./\\]*$/, `.${next}`));
   };
 
-  const tabular = TABULAR.has(format);
-  const effective = tabular ? options : DEFAULT_EXPORT_OPTIONS;
+  const applies = (k: keyof ExportOptions) => k in (entry.options ?? {});
+  const effective = useMemo(() => exportOptions(entry, options), [entry, options]);
+  const skipped = useMemo(() => skippedColumns(settings), [settings]);
   const preview = useMemo(() => {
     const shown = {
       ...data,
       rows: data.rows.slice(0, PREVIEW_ROWS).map((row) => row.map((v) => (v === null ? null : cellPreview(v)))),
     };
-    return format === "xlsx" ? sheetOf(shown, effective) : exportData(format, shown, effective);
-  }, [format, data, effective]);
+    try {
+      return format === "xlsx" ? sheetOf(shown, effective) : exportData(format, shown, effective, skipped);
+    } catch (e) {
+      return { failure: exportFailure(e) };
+    }
+  }, [format, data, effective, skipped]);
   const count = data.rows.length - PREVIEW_ROWS;
   const set = (k: keyof ExportOptions) => (v: boolean) => setOptions((o) => ({ ...o, [k]: v }));
 
   const browse = async () => {
     try {
       const { save } = await import("@/platform/dialog");
-      const f = FILE_FORMATS.find((x) => x.id === format)!;
-      const path = await save({ defaultPath: file, filters: [{ name: f.label, extensions: [f.extension] }] });
+      const path = await save({ defaultPath: file, filters: [{ name: entry.label, extensions: [ext] }] });
       if (path) setFile(path);
     } catch {
       // No dialog (tests): keep typing the path.
@@ -122,7 +126,7 @@ export function ExportDialog({
     const path = file.trim();
     if (!path) return;
     const target = /^([a-zA-Z]:)?[\\/]/.test(path) || !dir ? path : joinPath(dir, path);
-    try {
+    await exportOrReport(async () => {
       // The phone has no desktop file writer. Create a new file on the project host without overwriting.
       const contents = format === "xlsx" ? await xlsxFile(data, effective) : exportData(format, data, effective);
       const bytes = () => toBase64(typeof contents === "string" ? new TextEncoder().encode(contents) : contents);
@@ -139,13 +143,7 @@ export function ExportDialog({
         key: "db-export",
       });
       closeDialog();
-    } catch (e) {
-      notifications().notify({
-        level: "error",
-        title: "Cannot export data",
-        body: e instanceof Error ? e.message : String(e),
-      });
-    }
+    });
   };
 
   return (
@@ -162,8 +160,11 @@ export function ExportDialog({
           title: format === "xlsx" ? "An Excel workbook can only be exported to a file" : undefined,
           onClick: () => {
             if (format === "xlsx") return;
-            void writeClipboardText(exportData(format, data, effective));
-            closeDialog();
+            void exportOrReport(() => {
+              const written = writeClipboardText(exportData(format, data, effective));
+              closeDialog();
+              return written;
+            });
           },
         },
         { label: "Export to File", role: "default", disabled: !file.trim(), onClick: () => void toFile() },
@@ -181,22 +182,36 @@ export function ExportDialog({
           <Select
             aria-label="Extractor"
             value={format}
-            options={FILE_FORMATS.map((f) => ({ value: f.id, label: f.label }))}
+            options={formats.map((f) => ({ value: f.id, label: f.label, verbatim: !!f.own }))}
             onChange={(v) => changeFormat(v as FileFormat)}
           />
-          <Checkbox checked={effective.transpose} disabled={!tabular} onChange={set("transpose")} label="Transpose" />
+          <Checkbox
+            checked={effective.transpose}
+            disabled={!applies("transpose")}
+            onChange={set("transpose")}
+            label="Transpose"
+          />
           <Checkbox
             checked={effective.columnHeader}
-            disabled={!tabular}
+            disabled={!applies("columnHeader")}
             onChange={set("columnHeader")}
             label="Add column header"
           />
           <Checkbox
             checked={effective.rowHeader}
-            disabled={!tabular}
+            disabled={!applies("rowHeader")}
             onChange={set("rowHeader")}
             label="Add row header"
           />
+          {COLUMN_SKIPS.map((s) => (
+            <Checkbox
+              key={s.setting}
+              checked={skipped.includes(s.generation)}
+              disabled={!entry.writes}
+              onChange={() => void toggleSkippedColumns(s)}
+              label={s.label}
+            />
+          ))}
           <span className={styles.formLabel}>
             <T>Output file:</T>
           </span>
@@ -213,9 +228,13 @@ export function ExportDialog({
             <CodePreview
               className={styles.exportPreviewText}
               aria-label="Export preview"
-              sql={format !== "xlsx" && SQL_FORMATS.has(format)}
+              sql={!!entry.sql}
               text={preview + (count > 0 ? `\n… ${count} more rows` : "")}
             />
+          ) : "failure" in preview ? (
+            <pre className={styles.error} aria-label={tx("Export preview")}>
+              {preview.failure}
+            </pre>
           ) : (
             <>
               <SheetPreview className={styles.exportPreviewText} aria-label={tx("Export preview")} sheet={preview} />

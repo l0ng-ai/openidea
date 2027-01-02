@@ -1505,7 +1505,15 @@ describe("fast open, viewport margin and scroll retention", () => {
   });
 
   it("keeps already-counted usages and whole-file authors when scrolling away and back without pre-counting off-screen targets", async () => {
-    const blame = { commit: "0".repeat(40), author: "Not Committed Yet", timeMs: 1, summary: "" };
+    const commit = vi.fn(() => "0".repeat(40));
+    const blame = {
+      get commit() {
+        return commit();
+      },
+      author: "Not Committed Yet",
+      timeMs: 1,
+      summary: "",
+    };
     ipc.vcsBlame.mockResolvedValue(ok(Array.from({ length: 200 }, () => blame)));
     ipc.docOutline.mockResolvedValue(ok([item("topFn", "function", 0), item("bottomFn", "function", 180)]));
     ipc.lspReferences.mockImplementation(async (_id: number, _doc: number, at: { line: number }) =>
@@ -1533,6 +1541,9 @@ describe("fast open, viewport margin and scroll retention", () => {
     expect(ipc.lspReferences.mock.calls.map((c) => c[2].line)).toEqual([0]);
     expect(titles(view)).toEqual(["new *", "3 usages", "new *"]);
 
+    expect(commit).toHaveBeenCalled();
+    commit.mockClear();
+
     // Scrolling to the bottom counts `bottomFn` and keeps `topFn`'s count and author hint.
     ipc.lspReferences.mockClear();
     viewport.mockReturnValue({ from: view.state.doc.line(170).from, to: view.state.doc.line(195).to });
@@ -1548,5 +1559,46 @@ describe("fast open, viewport margin and scroll retention", () => {
     expect(titles(view)).toEqual(["new *", "3 usages", "new *", "1 usage"]);
     await vi.advanceTimersByTimeAsync(200);
     expect(ipc.lspReferences).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+
+    // A real change to the blame still replaces both hints, including the off-screen one.
+    const line = { commit: "c1", author: "Ann", timeMs: Date.UTC(2025, 5, 15), summary: "init" };
+    ipc.vcsBlame.mockResolvedValue(ok(Array.from({ length: 200 }, () => line)));
+    (await import("./authorLens")).clearBlameCache();
+    await settle();
+    expect(titles(view)).toEqual([
+      expect.stringContaining("Ann"),
+      "3 usages",
+      expect.stringContaining("Ann"),
+      "1 usage",
+    ]);
+    useProject.setState({
+      settings: {
+        ...useProject.getState().settings,
+        general: { dateFormat: { overrideSystem: true, pattern: "yyyy" } },
+      } as never,
+    });
+    await settle();
+    expect(titles(view)).toEqual(["Ann 2025", "3 usages", "Ann 2025", "1 usage"]);
+
+    // So does another UI language.
+    const { setLocale } = await import("@/platform/i18n");
+    const { authorSummary, authorTooltip } = await import("./authorLens");
+    const tooltips = () =>
+      view.state
+        .facet(codeLenses)
+        .filter((l) => l.kind === "author")
+        .map((l) => l.tooltip);
+    const english = tooltips();
+    await setLocale("zh");
+    try {
+      view.dispatch({ effects: viewShown.of(null) });
+      await settle();
+      const tooltip = authorTooltip(authorSummary([line], 0, 0)!);
+      expect(tooltips()).toEqual([tooltip, tooltip]);
+      expect(tooltips()).not.toEqual(english);
+    } finally {
+      await setLocale("en");
+    }
   });
 });

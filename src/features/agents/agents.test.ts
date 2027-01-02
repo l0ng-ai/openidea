@@ -28,14 +28,17 @@ import {
   recall,
   toPrompt,
   mergeMatches,
+  matchSubagents,
   messageTokens,
   fenced,
   fencedBlocks,
   fenceLabel,
+  parseMention,
   pastedPaths,
   looksLikeTrace,
   placesInText,
   retryParts,
+  subagentMention,
   usageLabel,
   limitLabel,
   costLabel,
@@ -290,6 +293,50 @@ describe("agent composer", () => {
     ]);
   });
 
+  it("names a subagent the way Claude Code reads it", () => {
+    const names = ["code-reviewer", "review-toolkit:api-reviewer", "Release Notes Writer"];
+    expect([...names, "réviseur", "best(api)", "c++", "审查员", 'the "best" one'].map(subagentMention)).toEqual([
+      "@agent-code-reviewer",
+      "@agent-review-toolkit:api-reviewer",
+      '@"Release Notes Writer (agent)"',
+      '@"réviseur (agent)"',
+      '@"best(api) (agent)"',
+      '@"c++ (agent)"',
+      '@"审查员 (agent)"',
+      null,
+    ]);
+  });
+
+  it.each(["@agent-code-reviewer@acme-api", '@"réviseur (agent)"', '@"best(api) (agent)"', '@"审查员 (agent)"'])(
+    "reads %s as one reference",
+    (mention) => {
+      expect(messageTokens(`ask ${mention}, please`)).toEqual([
+        { kind: "text", value: "ask " },
+        { kind: "file", value: mention },
+        { kind: "text", value: ", please" },
+      ]);
+    },
+  );
+
+  it("reads a quoted subagent as one reference that names no file", () => {
+    expect(messageTokens('ask @"Release Notes Writer (agent)", then @"a.ts')).toEqual([
+      { kind: "text", value: "ask " },
+      { kind: "file", value: '@"Release Notes Writer (agent)"' },
+      { kind: "text", value: ", then " },
+      { kind: "file", value: '@"a.ts' },
+    ]);
+    expect(parseMention('@"Release Notes Writer (agent)"')).toBeNull();
+  });
+
+  it("offers the subagents that hold the query, those that start with it first", () => {
+    const subagents = ["test-reviewer", "Review Planner", "code-reviewer", "test-runner"].map((name) => ({ name }));
+    const names = (q: string, max = 5) => matchSubagents(subagents, q, max).map((s) => s.name);
+    expect(names("rev")).toEqual(["Review Planner", "code-reviewer", "test-reviewer"]);
+    expect(names("rev", 2)).toEqual(["Review Planner", "code-reviewer"]);
+    expect(names("xyz")).toEqual([]);
+    expect(names("")).toEqual([]);
+  });
+
   it("completes @files and /commands anywhere at a word boundary", () => {
     expect(completionAt("fix @src/le", 11)).toEqual({
       kind: "file",
@@ -477,6 +524,17 @@ describe("agent composer", () => {
     expect(commandArgHintAt("/review focus", 13, cmds)).toBeNull();
     expect(commandArgHintAt("/compact ", 9, cmds)).toBeNull();
     expect(commandArgHintAt("run /review ", 12, cmds)).toBeNull();
+  });
+
+  it("keeps a file mention before a sentence-ending period", () => {
+    const files = [{ path: "/w/a.ts", rel: "a.ts" }];
+    const paths = (text: string) => toPrompt({ text, files, images: [] }).files;
+    expect(paths("Check @a.ts.")).toEqual(["/w/a.ts"]);
+    expect(paths("Check @a.ts. Then report back.")).toEqual(["/w/a.ts"]);
+    expect(paths("(Check @a.ts.) Or @b")).toEqual(["/w/a.ts"]);
+    expect(paths("Check @a.ts…")).toEqual(["/w/a.ts"]);
+    expect(paths("Check @a.ts:3-5.")).toEqual(["/w/a.ts"]);
+    expect(paths("Check @a.ts.bak.")).toEqual([]);
   });
 
   it("sends only the files still mentioned", () => {

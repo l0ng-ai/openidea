@@ -96,6 +96,23 @@
   color: var(--fg-secondary);
 }
 
+.otlpStatusLink {
+  align-self: flex-start;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--link);
+  font-size: var(--fs-tiny);
+  text-align: start;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.otlpStatusLink:hover {
+  color: var(--link-hover);
+}
+
 .inspector .tabsBar {
   flex: none;
   height: calc(var(--h-tab) + var(--space-2));

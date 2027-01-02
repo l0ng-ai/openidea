@@ -1269,6 +1269,28 @@ describe("trust is asked before a new project window opens", () => {
     windowActions()
       .find((a) => a.id === "file.openProjectPath")!
       .run({ arg } as never);
+
+  it("asks about every folder before a new window can cover the next trust prompt", async () => {
+    windowOpenProject.mockResolvedValue(ok({ kind: "opened", label: "project-1" }));
+    vi.mocked(confirmProjectTrust)
+      .mockResolvedValueOnce()
+      .mockRejectedValueOnce(new IpcError({ kind: "cancelled", message: "Cancelled" }));
+    await openProjectPath(["/p/a", "/p/b", "/p/c"]);
+    expect(vi.mocked(confirmProjectTrust).mock.calls).toEqual([
+      ["/p/a", "local"],
+      ["/p/b", "local"],
+      ["/p/c", "local"],
+    ]);
+    expect(vi.mocked(confirmProjectTrust).mock.invocationCallOrder[2]).toBeLessThan(
+      windowOpenProject.mock.invocationCallOrder[0]!,
+    );
+    expect(windowOpenProject.mock.calls).toEqual([
+      ["/p/a", true, [], false],
+      ["/p/c", true, [], false],
+    ]);
+    expect(notify).not.toHaveBeenCalled();
+  });
+
   const newWindowEntries: [string, () => unknown][] = [
     ["Open… from a project window", () => openProjectInWindow("/p/b", false)],
     ["Open in New Window", () => openProjectInWindow("/p/b", true)],

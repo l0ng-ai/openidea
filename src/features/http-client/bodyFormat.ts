@@ -17,6 +17,9 @@ interface Block {
 
 type Token = { kind: "punct"; text: "{" | "}" | "[" | "]" | ":" | "," } | { kind: "value"; text: string };
 
+/** A JSON number in full, so a word that merely starts with a digit (`10ms`) is not one. */
+const JSON_NUMBER = /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
+
 /** Values (strings, numbers, literals, `{{variables}}`) and punctuation; `null` when it can't be JSON. */
 function tokenize(text: string): Token[] | null {
   const out: Token[] = [];
@@ -46,7 +49,7 @@ function tokenize(text: string): Token[] | null {
       let j = i;
       while (j < text.length && !/[\s{}[\]:,"]/.test(text[j]!)) j++;
       const word = text.slice(i, j);
-      if (!/^(-?\d|true$|false$|null$)/.test(word)) return null;
+      if (word !== "true" && word !== "false" && word !== "null" && !JSON_NUMBER.test(word)) return null;
       out.push({ kind: "value", text: word });
       i = j;
     }
@@ -92,7 +95,7 @@ export function formatJsonBody(text: string, indent: string): string | null {
   return out !== null && i === tokens.length ? out : null;
 }
 
-const HANDLER_OR_INPUT = /^(> \{%|<>|>>|> |< )/;
+const HANDLER_OR_INPUT = /^(> \{%|<>|>>|> |<@? )/;
 
 /** The body lines of the request at `block`: after its headers, up to a response handler or reference. */
 function bodyRange(state: EditorState, block: Block): { from: number; to: number; json: boolean } | null {

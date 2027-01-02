@@ -2,6 +2,7 @@
  * Shell services and built-in contributions. Call before `activateFeatures()`
  * so features can rely on the tool window and notification services.
  */
+import { installAiPolicy } from "@/platform/aiPolicy";
 import { installToolWindowAvailability } from "./toolwindows/availability";
 import { openPolicy } from "./projectWindow";
 import { setContext } from "@/platform/context";
@@ -93,6 +94,7 @@ export function activateWorkbench(): () => void {
     installToolWindowLayoutsSync(),
     installToolWindowLayoutSync(),
     installToolWindowAvailability(),
+    installAiPolicy(),
     installDistractionFree(),
     installZenMode(),
     installPresentationMode(),

@@ -99,10 +99,18 @@ export function sqlWordUpper(word: string, driver?: SqlDriver): string {
   return driver === "duckdb" ? word.replace(/[a-z]/g, (letter) => letter.toUpperCase()) : word.toUpperCase();
 }
 
+const foldAscii = (name: string) => name.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+
 export function identifierKey(name: string, driver: SqlDriver): string {
   if (driver === "clickhouse") return name;
-  // DuckDB folds ASCII letters in quoted and unquoted names.
-  return driver === "duckdb" ? name.replace(/[A-Z]/g, (letter) => letter.toLowerCase()) : name.toLowerCase();
+  // DuckDB and SQLite fold only ASCII letters, in quoted and unquoted names: `Ä` and `ä` are two names there.
+  return driver === "duckdb" || driver === "sqlite" ? foldAscii(name) : name.toLowerCase();
+}
+
+/** The same for two names of one column. These databases tell quoted names that differ only in case apart. */
+export function columnKey(name: string, driver: SqlDriver): string {
+  const exact = driver === "postgres" || driver === "oracle" || driver === "sqlServer" || driver === "snowflake";
+  return exact ? name : identifierKey(name, driver);
 }
 
 export const nameMatcher = (driver: SqlDriver) => (a: string | null | undefined, b: string | null | undefined) =>

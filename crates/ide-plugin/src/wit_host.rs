@@ -118,6 +118,47 @@ pub(crate) mod hover_actions_bindings {
     });
 }
 
+/// The optional `definition-origin-provider` export (API 1.28), bound on its own when present.
+pub(crate) mod definition_origin_bindings {
+    wasmtime::component::bindgen!({
+        world: "plugin-definition-origin",
+        path: "../../wit",
+        imports: { default: trappable },
+        with: {
+            "openidea:plugin/types": super::bindings::openidea::plugin::types,
+            "openidea:plugin/log": super::bindings::openidea::plugin::log,
+            "openidea:plugin/ui": super::bindings::openidea::plugin::ui,
+            "openidea:plugin/storage": super::bindings::openidea::plugin::storage,
+            "openidea:plugin/workspace": super::bindings::openidea::plugin::workspace,
+            "openidea:plugin/editor": super::bindings::openidea::plugin::editor,
+            "openidea:plugin/decorations": super::bindings::openidea::plugin::decorations,
+            "openidea:plugin/invocation": super::bindings::openidea::plugin::invocation,
+            "openidea:plugin/vcs": super::bindings::openidea::plugin::vcs,
+            "openidea:plugin/build": super::bindings::openidea::plugin::build,
+            "openidea:plugin/commit": super::bindings::openidea::plugin::commit,
+            "openidea:plugin/events": super::bindings::openidea::plugin::events,
+            "openidea:plugin/tasks": super::bindings::openidea::plugin::tasks,
+            "openidea:plugin/diagnostics": super::bindings::openidea::plugin::diagnostics,
+            "openidea:plugin/net": super::bindings::openidea::plugin::net,
+            "openidea:plugin/secrets": super::bindings::openidea::plugin::secrets,
+            "openidea:plugin/run": super::bindings::openidea::plugin::run,
+            "openidea:plugin/process": super::bindings::openidea::plugin::process,
+            "openidea:plugin/output": super::bindings::openidea::plugin::output,
+            "openidea:plugin/auth": super::bindings::openidea::plugin::auth,
+            "openidea:plugin/command-runner": super::bindings::openidea::plugin::command_runner,
+            "openidea:plugin/language-servers": super::bindings::openidea::plugin::language_servers,
+            "openidea:plugin/ipc": super::bindings::openidea::plugin::ipc,
+            "openidea:plugin/fs": super::bindings::openidea::plugin::fs,
+            "openidea:plugin/views": super::bindings::openidea::plugin::views,
+            "openidea:plugin/settings": super::bindings::openidea::plugin::settings,
+            "openidea:plugin/database": super::bindings::openidea::plugin::database,
+            "openidea:plugin/mcp": super::bindings::openidea::plugin::mcp,
+            "openidea:plugin/extensions": super::bindings::openidea::plugin::extensions,
+            "openidea:plugin/plugin-apis": super::bindings::openidea::plugin::plugin_apis,
+        },
+    });
+}
+
 /// The optional `completion-list-provider` export (API 1.16), bound on its own when present.
 pub(crate) mod completion_list_bindings {
     wasmtime::component::bindgen!({
@@ -1847,6 +1888,13 @@ impl editor::Host for StoreData {
         Ok(self.host.apply_edits(None, &path, version, edits).map_err(to_wit))
     }
 
+    fn language_for_path(&mut self, path: String) -> wasmtime::Result<Option<String>> {
+        if self.host.require_api("editor.language-for-path", 28).is_err() {
+            return Ok(None);
+        }
+        Ok(self.host.language_for_path(&self.invocation, &path))
+    }
+
     fn open_editors(&mut self) -> Fallible<Vec<editor::OpenEditor>> {
         if let Err(e) = self.require(Capability::EditorRead).and_then(|_| self.require_window()) {
             return Ok(Err(e));
@@ -2975,7 +3023,12 @@ impl StoreData {
     /// The host request for `req` once its grants (asking under `net:ask`),
     /// secrets and body size are checked: shared by `fetch`, `fetch-stream` and
     /// `start`. Its timeout is at most `cap`, or the call's remaining budget.
-    fn net_request(&mut self, req: net::Request, cap: Option<Duration>) -> Result<HttpRequest, wit::Error> {
+    fn net_request(
+        &mut self,
+        req: net::Request,
+        options: net::RequestOptions,
+        cap: Option<Duration>,
+    ) -> Result<HttpRequest, wit::Error> {
         let capability = net_capability(&req.url).map_err(wit::Error::Invalid)?;
         let mut grants = self.network_grants();
         if !grants.iter().any(|g| g.covers(&capability)) {
@@ -3011,13 +3064,12 @@ impl StoreData {
             body: req.body,
             timeout: wanted.min(cap.unwrap_or_else(|| self.io_timeout())),
             grants,
+            follow_redirects: options.follow_redirects,
         })
     }
-}
 
-impl net::Host for StoreData {
-    fn fetch(&mut self, req: net::Request) -> Fallible<net::Response> {
-        let request = match self.net_request(req, None) {
+    fn net_fetch(&mut self, req: net::Request, options: net::RequestOptions) -> Fallible<net::Response> {
+        let request = match self.net_request(req, options, None) {
             Ok(request) => request,
             Err(e) => return Ok(Err(e)),
         };
@@ -3029,8 +3081,12 @@ impl net::Host for StoreData {
         Ok(outcome.map(wit_response).map_err(to_wit))
     }
 
-    fn fetch_stream(&mut self, req: net::Request) -> Fallible<Resource<ResponseStreamRes>> {
-        let request = match self.net_request(req, None) {
+    fn net_fetch_stream(
+        &mut self,
+        req: net::Request,
+        options: net::RequestOptions,
+    ) -> Fallible<Resource<ResponseStreamRes>> {
+        let request = match self.net_request(req, options, None) {
             Ok(request) => request,
             Err(e) => return Ok(Err(e)),
         };
@@ -3053,14 +3109,16 @@ impl net::Host for StoreData {
         }
     }
 
-    fn start(&mut self, req: net::Request, timer: Option<String>) -> Fallible<Resource<PendingResponseRes>> {
-        if let Err(e) = self.host.require_api("net.start", 26) {
-            return Ok(Err(to_wit(e)));
-        }
+    fn net_start(
+        &mut self,
+        req: net::Request,
+        timer: Option<String>,
+        options: net::RequestOptions,
+    ) -> Fallible<Resource<PendingResponseRes>> {
         if timer.as_ref().is_some_and(|id| id.is_empty() || id.len() > 128 || id.chars().any(char::is_control)) {
             return Ok(Err(wit::Error::Invalid("timer id must be 1-128 bytes without control characters".into())));
         }
-        let request = match self.net_request(req, Some(MAX_STARTED_REQUEST)) {
+        let request = match self.net_request(req, options, Some(MAX_STARTED_REQUEST)) {
             Ok(request) => request,
             Err(e) => return Ok(Err(e)),
         };
@@ -3072,6 +3130,56 @@ impl net::Host for StoreData {
             }
             Err(e) => Ok(Err(to_wit(e))),
         }
+    }
+}
+
+/// How the functions without options send a request.
+const DEFAULT_REQUEST_OPTIONS: net::RequestOptions = net::RequestOptions { follow_redirects: true };
+
+impl net::Host for StoreData {
+    fn fetch(&mut self, req: net::Request) -> Fallible<net::Response> {
+        self.net_fetch(req, DEFAULT_REQUEST_OPTIONS)
+    }
+
+    fn fetch_with_options(&mut self, req: net::Request, options: net::RequestOptions) -> Fallible<net::Response> {
+        if let Err(e) = self.host.require_api("net.fetch-with-options", 28) {
+            return Ok(Err(to_wit(e)));
+        }
+        self.net_fetch(req, options)
+    }
+
+    fn fetch_stream(&mut self, req: net::Request) -> Fallible<Resource<ResponseStreamRes>> {
+        self.net_fetch_stream(req, DEFAULT_REQUEST_OPTIONS)
+    }
+
+    fn fetch_stream_with_options(
+        &mut self,
+        req: net::Request,
+        options: net::RequestOptions,
+    ) -> Fallible<Resource<ResponseStreamRes>> {
+        if let Err(e) = self.host.require_api("net.fetch-stream-with-options", 28) {
+            return Ok(Err(to_wit(e)));
+        }
+        self.net_fetch_stream(req, options)
+    }
+
+    fn start(&mut self, req: net::Request, timer: Option<String>) -> Fallible<Resource<PendingResponseRes>> {
+        if let Err(e) = self.host.require_api("net.start", 26) {
+            return Ok(Err(to_wit(e)));
+        }
+        self.net_start(req, timer, DEFAULT_REQUEST_OPTIONS)
+    }
+
+    fn start_with_options(
+        &mut self,
+        req: net::Request,
+        timer: Option<String>,
+        options: net::RequestOptions,
+    ) -> Fallible<Resource<PendingResponseRes>> {
+        if let Err(e) = self.host.require_api("net.start-with-options", 28) {
+            return Ok(Err(to_wit(e)));
+        }
+        self.net_start(req, timer, options)
     }
 
     fn websocket_connect(
@@ -4661,6 +4769,14 @@ pub(crate) mod semantic_bindings {
 pub(crate) mod hover_bindings {
     wasmtime::component::bindgen!({
         world: "hover", path: "../../wit",
+        with: { "openidea:plugin/types": super::bindings::openidea::plugin::types },
+    });
+}
+
+/// The optional `hover-image-provider` export (API 1.28), bound on its own when present.
+pub(crate) mod hover_image_bindings {
+    wasmtime::component::bindgen!({
+        world: "hover-image-exports", path: "../../wit",
         with: { "openidea:plugin/types": super::bindings::openidea::plugin::types },
     });
 }

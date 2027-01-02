@@ -51,6 +51,7 @@ import { confirm } from "@/workbench/messages";
 import { CliSignInDialog, type SignInTarget } from "@/workbench/CliSignInDialog";
 import { AgentCliInstall, AgentCliUpdate } from "./AgentCli";
 import { formatArgs, parseArgs } from "./agentArgs";
+import { AgentEnvField } from "./AgentEnvField";
 import { formatAgentEnv, keepLineBreaks, parseAgentEnv } from "./agentEnv";
 import {
   approvalDefaults,
@@ -937,15 +938,7 @@ function CustomAgentModal({
           </div>
         </Row>
         <Row label={<T>Environment variables</T>} htmlFor={`${uid}-env`}>
-          <div className={styles.field}>
-            <Input
-              id={`${uid}-env`}
-              mono
-              value={envText}
-              placeholder="NAME=value; OTHER=value"
-              onChange={(e) => setEnvText(e.target.value)}
-            />
-          </div>
+          <AgentEnvField id={`${uid}-env`} value={envText} onChange={setEnvText} onInvalid={setError} />
         </Row>
         {hostSupports("agent_custom_set_icon") && (
           <IconRows
@@ -1126,15 +1119,7 @@ function DuplicateAgentModal({
           </div>
         </Row>
         <Row label={<T>Environment variables</T>} htmlFor={`${uid}-env`} hint={copyEnvHint(base.id)}>
-          <div className={styles.field}>
-            <Input
-              id={`${uid}-env`}
-              mono
-              value={envText}
-              placeholder="NAME=value; OTHER=value"
-              onChange={(e) => setEnvText(e.target.value)}
-            />
-          </div>
+          <AgentEnvField id={`${uid}-env`} value={envText} onChange={setEnvText} onInvalid={setError} />
         </Row>
       </div>
     </Dialog>
@@ -1714,16 +1699,13 @@ function ProviderSettings({
                 )
               }
             >
-              <div className={styles.field}>
-                <Input
-                  id={`agent-env-${agent.id}`}
-                  mono
-                  value={env.value}
-                  disabled={env.saving}
-                  placeholder="NAME=value; OTHER=value"
-                  onChange={(e) => env.set(e.target.value)}
-                />
-              </div>
+              <AgentEnvField
+                id={`agent-env-${agent.id}`}
+                value={env.value}
+                disabled={env.saving}
+                onChange={env.set}
+                onInvalid={setError}
+              />
             </Row>
           )}
           {agent.source.kind === "custom" && hostSupports("agent_custom_set_icon") && (
