@@ -75,6 +75,122 @@ ${StrLoc}
 !define ESTIMATEDSIZE "{{estimated_size}}"
 !define STARTMENUFOLDER "{{start_menu_folder}}"
 
+; Explorer "Open with" candidates for text and source files. Never sets an extension's default app.
+; Keep this list in sync with windows/open-with.wxs (scripts/file-associations.test.ts checks it).
+!define OPENWITH_PROGID "OpenIDEA.File"
+!define OPENWITH_APPKEY "Software\Classes\Applications\${MAINBINARYNAME}.exe"
+
+!macro OpenWithExtensions _MACRO
+  !insertmacro ${_MACRO} "txt"
+  !insertmacro ${_MACRO} "md"
+  !insertmacro ${_MACRO} "markdown"
+  !insertmacro ${_MACRO} "rst"
+  !insertmacro ${_MACRO} "tex"
+  !insertmacro ${_MACRO} "log"
+  !insertmacro ${_MACRO} "csv"
+  !insertmacro ${_MACRO} "json"
+  !insertmacro ${_MACRO} "jsonc"
+  !insertmacro ${_MACRO} "yaml"
+  !insertmacro ${_MACRO} "yml"
+  !insertmacro ${_MACRO} "toml"
+  !insertmacro ${_MACRO} "xml"
+  !insertmacro ${_MACRO} "ini"
+  !insertmacro ${_MACRO} "cfg"
+  !insertmacro ${_MACRO} "conf"
+  !insertmacro ${_MACRO} "properties"
+  !insertmacro ${_MACRO} "env"
+  !insertmacro ${_MACRO} "lock"
+  !insertmacro ${_MACRO} "html"
+  !insertmacro ${_MACRO} "htm"
+  !insertmacro ${_MACRO} "css"
+  !insertmacro ${_MACRO} "scss"
+  !insertmacro ${_MACRO} "less"
+  !insertmacro ${_MACRO} "js"
+  !insertmacro ${_MACRO} "mjs"
+  !insertmacro ${_MACRO} "cjs"
+  !insertmacro ${_MACRO} "jsx"
+  !insertmacro ${_MACRO} "ts"
+  !insertmacro ${_MACRO} "mts"
+  !insertmacro ${_MACRO} "cts"
+  !insertmacro ${_MACRO} "tsx"
+  !insertmacro ${_MACRO} "vue"
+  !insertmacro ${_MACRO} "svelte"
+  !insertmacro ${_MACRO} "jsp"
+  !insertmacro ${_MACRO} "java"
+  !insertmacro ${_MACRO} "kt"
+  !insertmacro ${_MACRO} "kts"
+  !insertmacro ${_MACRO} "gradle"
+  !insertmacro ${_MACRO} "groovy"
+  !insertmacro ${_MACRO} "scala"
+  !insertmacro ${_MACRO} "sc"
+  !insertmacro ${_MACRO} "c"
+  !insertmacro ${_MACRO} "h"
+  !insertmacro ${_MACRO} "cc"
+  !insertmacro ${_MACRO} "cpp"
+  !insertmacro ${_MACRO} "cxx"
+  !insertmacro ${_MACRO} "hh"
+  !insertmacro ${_MACRO} "hpp"
+  !insertmacro ${_MACRO} "cs"
+  !insertmacro ${_MACRO} "fs"
+  !insertmacro ${_MACRO} "fsx"
+  !insertmacro ${_MACRO} "m"
+  !insertmacro ${_MACRO} "swift"
+  !insertmacro ${_MACRO} "dart"
+  !insertmacro ${_MACRO} "go"
+  !insertmacro ${_MACRO} "rs"
+  !insertmacro ${_MACRO} "zig"
+  !insertmacro ${_MACRO} "py"
+  !insertmacro ${_MACRO} "pyi"
+  !insertmacro ${_MACRO} "pyw"
+  !insertmacro ${_MACRO} "rb"
+  !insertmacro ${_MACRO} "php"
+  !insertmacro ${_MACRO} "lua"
+  !insertmacro ${_MACRO} "jl"
+  !insertmacro ${_MACRO} "hs"
+  !insertmacro ${_MACRO} "ml"
+  !insertmacro ${_MACRO} "mli"
+  !insertmacro ${_MACRO} "ex"
+  !insertmacro ${_MACRO} "exs"
+  !insertmacro ${_MACRO} "erl"
+  !insertmacro ${_MACRO} "clj"
+  !insertmacro ${_MACRO} "cljs"
+  !insertmacro ${_MACRO} "edn"
+  !insertmacro ${_MACRO} "nix"
+  !insertmacro ${_MACRO} "sh"
+  !insertmacro ${_MACRO} "bash"
+  !insertmacro ${_MACRO} "zsh"
+  !insertmacro ${_MACRO} "fish"
+  !insertmacro ${_MACRO} "ps1"
+  !insertmacro ${_MACRO} "bat"
+  !insertmacro ${_MACRO} "sql"
+  !insertmacro ${_MACRO} "graphql"
+  !insertmacro ${_MACRO} "gql"
+  !insertmacro ${_MACRO} "proto"
+  !insertmacro ${_MACRO} "http"
+  !insertmacro ${_MACRO} "tf"
+  !insertmacro ${_MACRO} "hcl"
+  !insertmacro ${_MACRO} "diff"
+  !insertmacro ${_MACRO} "patch"
+  !insertmacro ${_MACRO} "gitignore"
+  !insertmacro ${_MACRO} "dockerignore"
+  !insertmacro ${_MACRO} "editorconfig"
+  !insertmacro ${_MACRO} "dockerfile"
+!macroend
+
+!macro RegisterOpenWithExtension _EXT
+  WriteRegStr SHCTX "Software\Classes\.${_EXT}\OpenWithProgids" "${OPENWITH_PROGID}" ""
+  WriteRegStr SHCTX "${OPENWITH_APPKEY}\SupportedTypes" ".${_EXT}" ""
+!macroend
+
+!macro UnregisterOpenWithExtension _EXT
+  DeleteRegValue SHCTX "Software\Classes\.${_EXT}\OpenWithProgids" "${OPENWITH_PROGID}"
+!macroend
+
+; SHCNE_ASSOCCHANGED: let Explorer pick up the changed "Open with" lists.
+!macro NotifyAssociationsChanged
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+!macroend
+
 Var PassiveMode
 Var UpdateMode
 Var NoShortcutMode
@@ -748,6 +864,18 @@ Section Install
     WriteRegStr SHCTX "Software\Classes\\{{protocol}}\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
   {{/each}}
 
+  ; "Open with" entries; the default app of every extension stays unchanged.
+  WriteRegStr SHCTX "Software\Classes\${OPENWITH_PROGID}" "" "${PRODUCTNAME} File"
+  WriteRegStr SHCTX "Software\Classes\${OPENWITH_PROGID}\DefaultIcon" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+  WriteRegStr SHCTX "Software\Classes\${OPENWITH_PROGID}\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+  WriteRegStr SHCTX "${OPENWITH_APPKEY}" "FriendlyAppName" "${PRODUCTNAME}"
+  WriteRegStr SHCTX "${OPENWITH_APPKEY}\DefaultIcon" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\",0"
+  WriteRegStr SHCTX "${OPENWITH_APPKEY}\shell\open\command" "" "$\"$INSTDIR\${MAINBINARYNAME}.exe$\" $\"%1$\""
+  ; Any other file Windows perceives as text (PerceivedType=text).
+  WriteRegStr SHCTX "Software\Classes\SystemFileAssociations\text\OpenWithList\${MAINBINARYNAME}.exe" "" ""
+  !insertmacro OpenWithExtensions RegisterOpenWithExtension
+  !insertmacro NotifyAssociationsChanged
+
   ; Register Explorer entries in the installation's registry scope when enabled.
   ${If} $ContextMenuState = 1
     WriteRegStr SHCTX "Software\Classes\Directory\shell\OpenIDEA" "" "Open with ${PRODUCTNAME}"
@@ -908,6 +1036,11 @@ Section Uninstall
     DeleteRegKey SHCTX "Software\Classes\Directory\shell\OpenIDEA"
     DeleteRegKey SHCTX "Software\Classes\*\shell\OpenIDEA"
     DeleteRegKey SHCTX "Software\Classes\Directory\Background\shell\OpenIDEA"
+    !insertmacro OpenWithExtensions UnregisterOpenWithExtension
+    DeleteRegKey SHCTX "Software\Classes\SystemFileAssociations\text\OpenWithList\${MAINBINARYNAME}.exe"
+    DeleteRegKey SHCTX "${OPENWITH_APPKEY}"
+    DeleteRegKey SHCTX "Software\Classes\${OPENWITH_PROGID}"
+    !insertmacro NotifyAssociationsChanged
   ${EndIf}
 
   ; Delete uninstaller

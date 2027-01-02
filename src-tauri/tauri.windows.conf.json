@@ -19,8 +19,8 @@
   "bundle": {
     "windows": {
       "wix": {
-        "fragmentPaths": ["windows/update-relaunch.wxs"],
-        "componentGroupRefs": ["OpenIdeaUpdateRelaunch"]
+        "fragmentPaths": ["windows/update-relaunch.wxs", "windows/open-with.wxs"],
+        "componentGroupRefs": ["OpenIdeaUpdateRelaunch", "OpenIdeaOpenWith"]
       },
       "nsis": {
         "installMode": "both",
