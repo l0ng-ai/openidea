@@ -2301,15 +2301,34 @@ fn local_catalog_options(
 fn remote_catalog_options(
     cache: &ide_workspace::dependencies::VersionCache,
     target: &ide_workspace::dependencies::gradle::CompletionTarget,
+    repositories: &ide_workspace::dependencies::gradle::RepositorySet,
     cancel: &CancellationToken,
 ) -> Vec<PomCompletionOption> {
-    use ide_workspace::dependencies::gradle::CompletionKind;
+    remote_catalog_options_with(target, repositories, cancel, |source, key| cache.versions(source, key, cancel))
+}
+
+fn remote_catalog_options_with(
+    target: &ide_workspace::dependencies::gradle::CompletionTarget,
+    repositories: &ide_workspace::dependencies::gradle::RepositorySet,
+    cancel: &CancellationToken,
+    mut lookup: impl FnMut(&dyn ide_workspace::dependencies::DependencyVersionSource, &str) -> IdeResult<Vec<String>>,
+) -> Vec<PomCompletionOption> {
+    use ide_workspace::dependencies::gradle::{CompletionKind, RepositoryKind};
     use ide_workspace::dependencies::maven::decode_artifact_version;
     let mut out = Vec::new();
+    let google = RepositoryKind::Google;
+    let central = RepositoryKind::MavenCentral;
+    let allows_group = |group: &str, source: &RepositoryKind| repositories.catalog_public_group_allowed(group, source);
+    let allows_prefix =
+        |prefix: &str, source: &RepositoryKind| repositories.catalog_public_prefix_allowed(prefix, source);
     match target.kind {
         CompletionKind::Group => {
-            if let Ok(groups) = cache.versions(&GoogleMavenGroups, "groups", cancel) {
-                for group in groups.into_iter().filter(|group| group.starts_with(&target.typed)) {
+            if allows_prefix(&target.typed, &google)
+                && let Ok(groups) = lookup(&GoogleMavenGroups, "groups")
+            {
+                for group in
+                    groups.into_iter().filter(|group| group.starts_with(&target.typed) && allows_group(group, &google))
+                {
                     if cancel.is_cancelled() {
                         break;
                     }
@@ -2317,9 +2336,11 @@ fn remote_catalog_options(
                 }
             }
             if !target.typed.is_empty()
-                && let Ok(groups) = cache.versions(&MavenCentralGroups, &target.typed, cancel)
+                && !cancel.is_cancelled()
+                && allows_prefix(&target.typed, &central)
+                && let Ok(groups) = lookup(&MavenCentralGroups, &target.typed)
             {
-                for group in groups {
+                for group in groups.into_iter().filter(|group| allows_group(group, &central)) {
                     if cancel.is_cancelled() {
                         break;
                     }
@@ -2332,7 +2353,9 @@ fn remote_catalog_options(
                 if cancel.is_cancelled() {
                     return dedupe_options(out);
                 }
-                if let Ok(artifacts) = cache.versions(&GoogleMavenArtifacts { group: group.clone() }, group, cancel) {
+                if allows_group(group, &google)
+                    && let Ok(artifacts) = lookup(&GoogleMavenArtifacts { group: group.clone() }, group)
+                {
                     for artifact in artifacts.into_iter().filter(|artifact| artifact.starts_with(&target.typed)) {
                         if cancel.is_cancelled() {
                             break;
@@ -2341,8 +2364,8 @@ fn remote_catalog_options(
                     }
                 }
                 if !cancel.is_cancelled()
-                    && let Ok(artifacts) =
-                        cache.versions(&MavenCentralArtifacts { group: group.clone() }, &target.typed, cancel)
+                    && allows_group(group, &central)
+                    && let Ok(artifacts) = lookup(&MavenCentralArtifacts { group: group.clone() }, &target.typed)
                 {
                     for raw in artifacts {
                         if cancel.is_cancelled() {
@@ -2357,49 +2380,61 @@ fn remote_catalog_options(
         CompletionKind::Module => {
             if let Some((group, artifact_prefix)) = target.typed.split_once(':') {
                 if !group.is_empty() {
-                    if let Ok(artifacts) =
-                        cache.versions(&GoogleMavenArtifacts { group: group.to_owned() }, group, cancel)
+                    if !cancel.is_cancelled()
+                        && allows_group(group, &google)
+                        && let Ok(artifacts) = lookup(&GoogleMavenArtifacts { group: group.to_owned() }, group)
                     {
                         for artifact in artifacts.into_iter().filter(|artifact| artifact.starts_with(artifact_prefix)) {
-                            out.push(PomCompletionOption::simple(format!("{group}:{artifact}"), None));
-                        }
-                    }
-                    if let Ok(artifacts) =
-                        cache.versions(&MavenCentralArtifacts { group: group.to_owned() }, artifact_prefix, cancel)
-                    {
-                        for raw in artifacts {
-                            let (artifact, _) = decode_artifact_version(&raw);
-                            out.push(PomCompletionOption::simple(format!("{group}:{artifact}"), None));
-                        }
-                    }
-                }
-            } else if !target.typed.is_empty() {
-                let groups = cache.versions(&GoogleMavenGroups, "groups", cancel).unwrap_or_default();
-                for group in groups.into_iter().filter(|group| group.starts_with(&target.typed)).take(6) {
-                    if cancel.is_cancelled() {
-                        break;
-                    }
-                    if let Ok(artifacts) =
-                        cache.versions(&GoogleMavenArtifacts { group: group.clone() }, &group, cancel)
-                    {
-                        for artifact in artifacts {
                             if cancel.is_cancelled() {
                                 break;
                             }
                             out.push(PomCompletionOption::simple(format!("{group}:{artifact}"), None));
                         }
                     }
+                    if !cancel.is_cancelled()
+                        && allows_group(group, &central)
+                        && let Ok(artifacts) =
+                            lookup(&MavenCentralArtifacts { group: group.to_owned() }, artifact_prefix)
+                    {
+                        for raw in artifacts {
+                            if cancel.is_cancelled() {
+                                break;
+                            }
+                            let (artifact, _) = decode_artifact_version(&raw);
+                            out.push(PomCompletionOption::simple(format!("{group}:{artifact}"), None));
+                        }
+                    }
                 }
-                if !cancel.is_cancelled()
-                    && let Ok(groups) = cache.versions(&MavenCentralGroups, &target.typed, cancel)
-                {
-                    for group in groups.into_iter().take(6) {
+            } else if !target.typed.is_empty() {
+                if allows_prefix(&target.typed, &google) && !cancel.is_cancelled() {
+                    let groups = lookup(&GoogleMavenGroups, "groups").unwrap_or_default();
+                    for group in groups
+                        .into_iter()
+                        .filter(|group| group.starts_with(&target.typed) && allows_group(group, &google))
+                        .take(6)
+                    {
                         if cancel.is_cancelled() {
                             break;
                         }
-                        if let Ok(artifacts) =
-                            cache.versions(&MavenCentralArtifacts { group: group.clone() }, "", cancel)
-                        {
+                        if let Ok(artifacts) = lookup(&GoogleMavenArtifacts { group: group.clone() }, &group) {
+                            for artifact in artifacts {
+                                if cancel.is_cancelled() {
+                                    break;
+                                }
+                                out.push(PomCompletionOption::simple(format!("{group}:{artifact}"), None));
+                            }
+                        }
+                    }
+                }
+                if !cancel.is_cancelled()
+                    && allows_prefix(&target.typed, &central)
+                    && let Ok(groups) = lookup(&MavenCentralGroups, &target.typed)
+                {
+                    for group in groups.into_iter().filter(|group| allows_group(group, &central)).take(6) {
+                        if cancel.is_cancelled() {
+                            break;
+                        }
+                        if let Ok(artifacts) = lookup(&MavenCentralArtifacts { group: group.clone() }, "") {
                             for raw in artifacts {
                                 if cancel.is_cancelled() {
                                     break;
@@ -2470,7 +2505,7 @@ pub async fn maven_dependency_completion(
                 return Ok(None);
             }
             if snap.path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("toml")) {
-                let (dir, settings_text, _) = gradle_project_files(&project, &snap.path);
+                let (dir, settings_text, build_text) = gradle_project_files(&project, &snap.path);
                 if !is_declared_gradle_catalog(&settings_text, &snap.path) {
                     return Ok(None);
                 }
@@ -2486,11 +2521,12 @@ pub async fn maven_dependency_completion(
                     Vec::new()
                 } else {
                     let (cache, target) = (cache.clone(), target.clone());
+                    let repositories = ide_workspace::dependencies::gradle::repository_set(&settings_text, &build_text);
                     let worker_cancel = cancel.child_token();
                     let worker_token = worker_cancel.clone();
                     let (tx, rx) = std::sync::mpsc::channel();
                     std::thread::spawn(move || {
-                        let _ = tx.send(remote_catalog_options(&cache, &target, &worker_token));
+                        let _ = tx.send(remote_catalog_options(&cache, &target, &repositories, &worker_token));
                     });
                     let remote = rx.recv_timeout(CENTRAL_WAIT).unwrap_or_default();
                     worker_cancel.cancel();
@@ -4782,6 +4818,155 @@ mod maven_completion_tests {
         let version = complete(empty_version).await.unwrap().unwrap();
         assert_eq!(version.kind, PomCompletionKind::Version);
         assert_eq!(labels(&version), ["2.0", "9.9"]);
+        host.close_project("main");
+    }
+
+    #[test]
+    fn gradle_exclusive_coordinate_lookup_does_not_ask_public_sources() {
+        use ide_workspace::dependencies::gradle::{CompletionKind, CompletionTarget, repository_set};
+        let repositories = repository_set(
+            "",
+            r#"
+repositories {
+    google()
+    mavenCentral()
+    exclusiveContent {
+        forRepository { maven { url = uri("https://packages.invalid/maven") } }
+        filter { includeGroup("com.synthetic.private") }
+    }
+    exclusiveContent {
+        forRepository { google() }
+        filter { includeGroup("com.synthetic.googleonly") }
+    }
+}
+"#,
+        );
+        let cancel = CancellationToken::new();
+        for (kind, typed, group, expected) in [
+            (CompletionKind::Group, "com.synthetic.priv", None, vec![]),
+            (CompletionKind::Module, "com.synthetic.priv", None, vec![]),
+            (CompletionKind::Module, "com.synthetic.private:fi", Some("com.synthetic.private"), vec![]),
+            (CompletionKind::Name, "fi", Some("com.synthetic.private"), vec![]),
+            (
+                CompletionKind::Name,
+                "fi",
+                Some("com.synthetic.public"),
+                vec!["google-maven-artifacts", "maven-central-artifacts-v2"],
+            ),
+            (
+                CompletionKind::Module,
+                "com.synthetic.googleonly:fi",
+                Some("com.synthetic.googleonly"),
+                vec!["google-maven-artifacts"],
+            ),
+        ] {
+            let target =
+                CompletionTarget { from: 0, to: 0, typed: typed.into(), kind, group: group.map(str::to_owned) };
+            let mut calls = Vec::new();
+            let _ = remote_catalog_options_with(&target, &repositories, &cancel, |source, _| {
+                calls.push(source.id());
+                Ok(Vec::new())
+            });
+            assert_eq!(calls, expected, "{target:?}");
+        }
+        // A public group-prefix response can itself contain an exclusive group;
+        // never turn that into a second artifact query. Prefix here deliberately
+        // doesn't overlap the private literal. The returned value is synthetic.
+        let target =
+            CompletionTarget { from: 0, to: 0, typed: "org.public".into(), kind: CompletionKind::Module, group: None };
+        let mut calls = Vec::new();
+        let result = remote_catalog_options_with(&target, &repositories, &cancel, |source, _| {
+            calls.push(source.id());
+            Ok(vec!["com.synthetic.private".into()])
+        });
+        assert!(result.is_empty());
+        assert_eq!(calls, ["google-maven-groups", "maven-central-groups"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn gradle_exclusive_coordinate_completion_keeps_private_prefixes_local() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = ide_core::canonicalize(temp.path()).unwrap();
+        let (root, repo) = (base.join("project"), base.join("repository"));
+        std::fs::create_dir_all(root.join("gradle")).unwrap();
+        std::fs::create_dir_all(base.join("config")).unwrap();
+        std::fs::write(
+            base.join("config/settings.toml"),
+            format!(
+                "[languages.java.maven]\nlocalRepository = \"{}\"\n[languages.java.gradle]\nuserHome = \"{}\"\n",
+                repo.to_string_lossy().replace('\\', "/"),
+                base.join("gradle-home").to_string_lossy().replace('\\', "/")
+            ),
+        )
+        .unwrap();
+        let jar = repo.join("com/synthetic/private/local/1.0/local-1.0.jar");
+        std::fs::create_dir_all(jar.parent().unwrap()).unwrap();
+        std::fs::write(&jar, b"").unwrap();
+        std::fs::write(
+            root.join("settings.gradle.kts"),
+            r#"
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+        exclusiveContent {
+            forRepository { maven { url = uri("https://packages.invalid/maven") } }
+            filter { includeGroup("com.synthetic.private") }
+        }
+    }
+}
+"#,
+        )
+        .unwrap();
+        let text = r#"[libraries]
+private = { group = "com.synthetic.private", name = "local", version = "1.0" }
+privateModule = { module = "com.synthetic.private:local", version = "1.0" }
+privatePrefix = { module = "com.synthetic.priv", version = "1.0" }
+public = { group = "com.synthetic.public", name = "public", version = "1.0" }
+"#;
+        let path = root.join("gradle/libs.versions.toml");
+        std::fs::write(&path, text).unwrap();
+        let host =
+            Host::new(crate::HostConfig { local_data_dir: base.join("local"), ..crate::HostConfig::for_test(&base) });
+        let project = host.open_project("main", &root).unwrap();
+        let info = project.documents.open(&path).unwrap();
+        let token = CancellationToken::new();
+        const GOOGLE_GROUPS: &str = "google-maven-groups";
+        const GOOGLE_ARTIFACTS: &str = "google-maven-artifacts";
+        // Every route the old implementation reaches is preseeded with
+        // synthetic metadata. Neither baseline nor fixed test uses a remote.
+        for (source, key, values) in [
+            (GOOGLE_GROUPS, "groups", vec!["com.synthetic.private", "com.synthetic.public"]),
+            (GOOGLE_ARTIFACTS, "com.synthetic.private", vec!["local-google"]),
+            (GOOGLE_ARTIFACTS, "com.synthetic.public", vec!["public-google"]),
+            (GROUPS, "com.synthetic.priv", vec!["com.synthetic.private", "com.synthetic.private.remote"]),
+            (ARTIFACTS, "com.synthetic.private\u{1}lo", vec!["local-central"]),
+            (ARTIFACTS, "com.synthetic.private\u{1}", vec!["local-central"]),
+            (ARTIFACTS, "com.synthetic.private.remote\u{1}", vec!["remote-central"]),
+            (ARTIFACTS, "com.synthetic.public\u{1}pub", vec!["public-central"]),
+        ] {
+            host.dependency_versions.versions(&FakeSource(source, values), key, &token).unwrap();
+        }
+        let at = |needle: &str| (text.find(needle).unwrap() + needle.len()) as u32;
+        let labels = |c: PomCompletion| c.options.into_iter().map(|o| o.label).collect::<Vec<_>>();
+        let complete =
+            |offset, request| maven_dependency_completion(&host, "main", info.id, offset, RequestId(request));
+
+        let public = labels(complete(at("name = \"pub"), 620).await.unwrap().unwrap());
+        assert!(public.iter().any(|s| s == "public-google"));
+        assert!(public.iter().any(|s| s == "public-central"));
+        let name = labels(complete(at("name = \"lo"), 621).await.unwrap().unwrap());
+        assert!(name.iter().any(|s| s == "local"), "{name:?}");
+        assert!(!name.iter().any(|s| s == "local-central" || s == "local-google"), "{name:?}");
+        let module = labels(complete(at("module = \"com.synthetic.private:lo"), 622).await.unwrap().unwrap());
+        assert!(module.iter().any(|s| s == "com.synthetic.private:local"), "{module:?}");
+        assert!(!module.iter().any(|s| s.contains("-central") || s.contains("-google")), "{module:?}");
+        let group = labels(complete(at("group = \"com.synthetic.priv"), 623).await.unwrap().unwrap());
+        assert!(group.iter().any(|s| s == "com.synthetic.private"), "{group:?}");
+        assert!(!group.iter().any(|s| s == "com.synthetic.private.remote"), "{group:?}");
+        let prefix = labels(complete(at("module = \"com.synthetic.priv"), 624).await.unwrap().unwrap());
+        // Partial module text is a private-group prefix even before ":" exists.
+        assert!(!prefix.iter().any(|s| s.contains("-central") || s.contains("-google")), "{prefix:?}");
         host.close_project("main");
     }
 

@@ -394,10 +394,100 @@ impl GradleRepository {
     }
 }
 
+/// Exclusive filters are not ordinary content filters. In particular, a group
+/// can be excluded from earlier public repositories even when its exclusive
+/// repository is unavailable or cannot be resolved without executing Gradle.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ExclusiveContent {
+    groups: Option<Vec<GroupFilter>>,
+    repositories: Vec<GradleRepository>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RepositorySet {
     pub plugins: Vec<GradleRepository>,
     pub libraries: Vec<GradleRepository>,
+    plugin_exclusive: Vec<ExclusiveContent>,
+    library_exclusive: Vec<ExclusiveContent>,
+    plugin_declared: bool,
+    library_declared: bool,
+}
+
+impl RepositorySet {
+    /// Public coordinate searches must use the same exact-group routing as
+    /// version lookup. Apply this before reading a cache or issuing a query.
+    pub fn catalog_public_group_allowed(&self, group: &str, source: &RepositoryKind) -> bool {
+        self.repositories_for(group, false)
+            .is_none_or(|repositories| repositories.iter().any(|repo| &repo.kind == source))
+    }
+
+    /// A prefix isn't yet a coordinate. Even a partial exclusive group is
+    /// sensitive, and static regex/unknown filters cannot prove disjointness.
+    /// Prefer local completion until a non-conflicting prefix or exact
+    /// group is available.
+    pub fn catalog_public_prefix_allowed(&self, prefix: &str, source: &RepositoryKind) -> bool {
+        let overlaps = |filter: &GroupFilter| {
+            filter.regex || filter.group.starts_with(prefix) || prefix.starts_with(&format!("{}.", filter.group))
+        };
+        if self
+            .library_exclusive
+            .iter()
+            .any(|rule| rule.groups.as_ref().is_none_or(|groups| groups.iter().any(overlaps)))
+        {
+            return false;
+        }
+        if !self.library_declared && self.libraries.is_empty() && self.library_exclusive.is_empty() {
+            return true;
+        }
+        self.libraries.iter().any(|repo| {
+            &repo.kind == source
+                && (repo.include_groups.is_empty()
+                    || repo.include_groups.iter().any(|filter| {
+                        !filter.regex
+                            && (filter.group.starts_with(prefix)
+                                || (filter.subgroups && prefix.starts_with(&format!("{}.", filter.group))))
+                    }))
+                && !repo.exclude_groups.iter().any(overlaps)
+        })
+    }
+
+    /// None means no declared repositories (the usual defaults may be used).
+    /// Some(empty) means there is a declaration but no safely usable remote
+    /// route. Apply this selection *before* consulting a repository cache.
+    pub fn repositories_for(&self, group: &str, plugin_marker: bool) -> Option<Vec<&GradleRepository>> {
+        let (declared, exclusive, has_declaration) = if plugin_marker {
+            (&self.plugins, &self.plugin_exclusive, self.plugin_declared)
+        } else {
+            (&self.libraries, &self.library_exclusive, self.library_declared)
+        };
+        if exclusive.iter().any(|rule| rule.groups.is_none()) {
+            return Some(Vec::new());
+        }
+        let mut matching = exclusive.iter().filter(|rule| {
+            rule.groups.as_ref().is_some_and(|groups| {
+                groups.iter().any(|filter| {
+                    if filter.regex {
+                        // Gradle's regex group filter matches the whole group.
+                        regex::Regex::new(&format!(r"\A(?:{})\z", filter.group)).is_ok_and(|re| re.is_match(group))
+                    } else {
+                        filter.matches(group)
+                    }
+                })
+            })
+        });
+        if let Some(rule) = matching.next() {
+            // Do not guess how overlapping independent declarations resolve.
+            if matching.next().is_some() {
+                return Some(Vec::new());
+            }
+            return Some(rule.repositories.iter().filter(|repo| repo.matches(group)).collect());
+        }
+        if !has_declaration && declared.is_empty() && exclusive.is_empty() {
+            None
+        } else {
+            Some(declared.iter().filter(|repo| repo.matches(group)).collect())
+        }
+    }
 }
 
 fn is_ident(byte: u8) -> bool {
@@ -589,11 +679,243 @@ fn group_filters(text: &str, keywords: &[(&str, bool, bool)]) -> Vec<GroupFilter
     out
 }
 
-fn parse_repository_body(text: &str, mask: &[u8], range: (usize, usize)) -> Vec<GradleRepository> {
+// A narrow static reader for exclusiveContent. Unlike the permissive ordinary
+// repository parser, unrecognized selectors must never imply a public fallback.
+fn policy_trivia(text: &str, mut index: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    loop {
+        while bytes.get(index).is_some_and(|b| b.is_ascii_whitespace() || *b == b';') {
+            index += 1;
+        }
+        if bytes.get(index..index + 2) == Some(b"//") {
+            index = text[index..].find('\n').map_or(text.len(), |end| index + end + 1);
+        } else if bytes.get(index..index + 2) == Some(b"/*") {
+            index += 2;
+            index += text[index..].find("*/")? + 2;
+        } else {
+            return Some(index);
+        }
+    }
+}
+
+fn policy_ident(text: &str, start: usize) -> Option<(&str, usize)> {
+    let mut end = start;
+    while text.as_bytes().get(end).is_some_and(|b| is_ident(*b)) {
+        end += 1;
+    }
+    (end > start).then(|| (&text[start..end], end))
+}
+
+fn policy_literal(text: &str, start: usize) -> Option<(String, usize)> {
+    let quote = *text.as_bytes().get(start)?;
+    if quote != b'\'' && quote != b'"' {
+        return None;
+    }
+    let mut index = start + 1;
+    let mut value = Vec::new();
+    while let Some(&byte) = text.as_bytes().get(index) {
+        index += 1;
+        if byte == quote {
+            return Some((String::from_utf8(value).ok()?, index));
+        }
+        if byte == b'\\' {
+            let escaped = *text.as_bytes().get(index)?;
+            if escaped != b'\\' && escaped != quote {
+                return None;
+            }
+            value.push(escaped);
+            index += 1;
+        } else if byte == b'$' || byte == b'\n' || byte == b'\r' {
+            // No interpolation, multiline literals, or evaluated expressions.
+            return None;
+        } else {
+            value.push(byte);
+        }
+    }
+    None
+}
+
+fn simple_group_regex(pattern: &str) -> bool {
+    // Static common group patterns with equivalent ASCII semantics in Java
+    // and Rust. Other regex dialect constructs can fail closed rather than
+    // silently widening the permitted repository set.
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            if !matches!(chars.next(), Some('.' | '-' | '_' | '\\')) {
+                return false;
+            }
+        } else if !c.is_ascii_alphanumeric() && !".-_*+?()|".contains(c) {
+            return false;
+        }
+    }
+    !pattern.contains("(?") && regex::Regex::new(&format!(r"\A(?:{pattern})\z")).is_ok()
+}
+
+fn exclusive_groups(text: &str) -> Option<Vec<GroupFilter>> {
+    let mut index = policy_trivia(text, 0)?;
+    let mut groups = Vec::new();
+    while index < text.len() {
+        let (name, after) = policy_ident(text, index)?;
+        let (subgroups, regex) = match name {
+            "includeGroup" => (false, false),
+            "includeGroupAndSubgroups" => (true, false),
+            "includeGroupByRegex" => (false, true),
+            // Module/version filters, dynamic expressions, and new DSL forms
+            // cannot safely be approximated by a group-only selector.
+            _ => return None,
+        };
+        index = policy_trivia(text, after)?;
+        let parenthesized = text.as_bytes().get(index) == Some(&b'(');
+        if parenthesized {
+            index = policy_trivia(text, index + 1)?;
+        }
+        let (group, after) = policy_literal(text, index)?;
+        if group.is_empty() || (regex && !simple_group_regex(&group)) {
+            return None;
+        }
+        index = policy_trivia(text, after)?;
+        if parenthesized {
+            if text.as_bytes().get(index) != Some(&b')') {
+                return None;
+            }
+            index = policy_trivia(text, index + 1)?;
+        }
+        groups.push(GroupFilter { group, subgroups, regex });
+    }
+    (!groups.is_empty()).then_some(groups)
+}
+
+fn exclusive_repository(text: &str) -> Option<GradleRepository> {
+    let index = policy_trivia(text, 0)?;
+    let (name, after) = policy_ident(text, index)?;
+    let mut index = policy_trivia(text, after)?;
+    let kind = match name {
+        "mavenCentral" | "google" | "gradlePluginPortal" | "mavenLocal" => {
+            if text.as_bytes().get(index) != Some(&b'(') {
+                return None;
+            }
+            index = policy_trivia(text, index + 1)?;
+            if text.as_bytes().get(index) != Some(&b')') {
+                return None;
+            }
+            index = policy_trivia(text, index + 1)?;
+            match name {
+                "mavenCentral" => RepositoryKind::MavenCentral,
+                "google" => RepositoryKind::Google,
+                "gradlePluginPortal" => RepositoryKind::PluginPortal,
+                _ => RepositoryKind::MavenLocal,
+            }
+        }
+        "maven" => {
+            if text.as_bytes().get(index) != Some(&b'{') {
+                return None;
+            }
+            index = policy_trivia(text, index + 1)?;
+            let (property, after) = policy_ident(text, index)?;
+            if property != "url" {
+                return None;
+            }
+            index = policy_trivia(text, after)?;
+            if text.as_bytes().get(index) != Some(&b'=') {
+                return None;
+            }
+            index = policy_trivia(text, index + 1)?;
+            let uri = text[index..].starts_with("uri") && policy_ident(text, index)?.0 == "uri";
+            if uri {
+                index = policy_trivia(text, index + 3)?;
+                if text.as_bytes().get(index) != Some(&b'(') {
+                    return None;
+                }
+                index = policy_trivia(text, index + 1)?;
+            }
+            let (url, after) = policy_literal(text, index)?;
+            index = policy_trivia(text, after)?;
+            if uri {
+                if text.as_bytes().get(index) != Some(&b')') {
+                    return None;
+                }
+                index = policy_trivia(text, index + 1)?;
+            }
+            if text.as_bytes().get(index) != Some(&b'}') {
+                return None;
+            }
+            index = policy_trivia(text, index + 1)?;
+            if !(url.starts_with("https://") || url.starts_with("http://"))
+                || url.contains(['@', '?', '#', '\\'])
+                || url.chars().any(char::is_whitespace)
+            {
+                return None;
+            }
+            RepositoryKind::Maven { url: url.trim_end_matches('/').to_owned() }
+        }
+        _ => return None,
+    };
+    if index != text.len() {
+        return None;
+    }
+    Some(GradleRepository { kind, include_groups: Vec::new(), exclude_groups: Vec::new() })
+}
+
+fn exclusive_content(text: &str) -> ExclusiveContent {
+    fn parse(text: &str) -> Option<ExclusiveContent> {
+        let mask = mask_source(text);
+        let mut index = policy_trivia(text, 0)?;
+        let mut groups = None;
+        let mut repositories = None;
+        while index < text.len() {
+            let (name, after) = policy_ident(text, index)?;
+            index = policy_trivia(text, after)?;
+            let open = *text.as_bytes().get(index)?;
+            let close_byte = match open {
+                b'{' => b'}',
+                b'(' => b')',
+                _ => return None,
+            };
+            let close = matching_close(&mask, index, open, close_byte, text.len())?;
+            let body = &text[index + 1..close];
+            match name {
+                "filter" if open == b'{' && groups.is_none() => groups = Some(exclusive_groups(body)?),
+                "forRepository" | "forRepositories" if repositories.is_none() => {
+                    // Named/dynamic repositories or unsupported repository
+                    // content may not be resolvable statically. Keep the
+                    // filter, but omit remote lookup for matching coordinates.
+                    repositories = Some(if name == "forRepository" && open == b'{' {
+                        exclusive_repository(body).into_iter().collect()
+                    } else {
+                        Vec::new()
+                    });
+                }
+                _ => return None,
+            }
+            index = policy_trivia(text, close + 1)?;
+        }
+        Some(ExclusiveContent { groups, repositories: repositories.unwrap_or_default() })
+    }
+    parse(text).unwrap_or_default()
+}
+
+fn parse_repository_body(
+    text: &str,
+    mask: &[u8],
+    range: (usize, usize),
+    exclusive: &mut Vec<ExclusiveContent>,
+) -> Vec<GradleRepository> {
     let (start, end) = range;
     let mut out = Vec::new();
+    let exclusive_before = exclusive.len();
     let mut index = start;
     while index < end {
+        if mask[index] == b'{'
+            && let Some(close) = matching_close(mask, index, b'{', b'}', end)
+            && find_ident(mask, "exclusiveContent", index + 1, close).is_some()
+        {
+            // An unbound block (for example after a conditional call) is
+            // not a proven repository declaration.
+            exclusive.push(ExclusiveContent::default());
+            index = close + 1;
+            continue;
+        }
         if !is_ident(mask[index]) {
             index += 1;
             continue;
@@ -605,6 +927,17 @@ fn parse_repository_body(text: &str, mask: &[u8], range: (usize, usize)) -> Vec<
         let word = &text[word_start..index];
         let after = skip_space(mask, index);
         let open = mask.get(after).copied();
+        if word == "exclusiveContent" {
+            if open == Some(b'{')
+                && let Some(close) = matching_close(mask, after, b'{', b'}', end)
+            {
+                exclusive.push(exclusive_content(&text[after + 1..close]));
+                index = close + 1;
+            } else {
+                exclusive.push(ExclusiveContent::default());
+            }
+            continue;
+        }
         let (body, next) = if open == Some(b'{') {
             let Some(close) = matching_close(mask, after, b'{', b'}', end) else { continue };
             ((after + 1, close), close + 1)
@@ -614,38 +947,6 @@ fn parse_repository_body(text: &str, mask: &[u8], range: (usize, usize)) -> Vec<
         } else {
             ((after, after), after)
         };
-        if matches!(word, "exclusiveContent" | "forRepository") && open == Some(b'{') {
-            let mut repos = parse_repository_body(text, mask, body);
-            if word == "exclusiveContent" {
-                let includes = group_filters(
-                    &text[body.0..body.1],
-                    &[
-                        ("includeGroupAndSubgroups", true, false),
-                        ("includeGroup", false, false),
-                        ("includeGroupByRegex", false, true),
-                    ],
-                );
-                let excludes = group_filters(
-                    &text[body.0..body.1],
-                    &[
-                        ("excludeGroupAndSubgroups", true, false),
-                        ("excludeGroup", false, false),
-                        ("excludeGroupByRegex", false, true),
-                    ],
-                );
-                for repository in &mut repos {
-                    if repository.include_groups.is_empty() {
-                        repository.include_groups = includes.clone();
-                    }
-                    if repository.exclude_groups.is_empty() {
-                        repository.exclude_groups = excludes.clone();
-                    }
-                }
-            }
-            push_repositories(&mut out, repos);
-            index = next;
-            continue;
-        }
         let (kind, filters) = match word {
             "google" => (Some(RepositoryKind::Google), true),
             "mavenCentral" => (Some(RepositoryKind::MavenCentral), true),
@@ -689,6 +990,18 @@ fn parse_repository_body(text: &str, mask: &[u8], range: (usize, usize)) -> Vec<
             out.push(repository);
         }
     }
+    // A conditional, helper, or other unsupported nested declaration may
+    // have been skipped by the lightweight repository parser. Do not turn an
+    // observed but unparsed exclusive declaration into a public fallback.
+    let mut position = start;
+    let mut declarations = 0;
+    while let Some(found) = find_ident(mask, "exclusiveContent", position, end) {
+        declarations += 1;
+        position = found + "exclusiveContent".len();
+    }
+    if declarations > exclusive.len() - exclusive_before {
+        exclusive.push(ExclusiveContent::default());
+    }
     out
 }
 
@@ -700,30 +1013,68 @@ fn push_repositories(out: &mut Vec<GradleRepository>, repositories: Vec<GradleRe
     }
 }
 
+fn exclusive_positions(mask: &[u8], from: usize, to: usize) -> Vec<usize> {
+    let mut positions = Vec::new();
+    let mut cursor = from;
+    while let Some(position) = find_ident(mask, "exclusiveContent", cursor, to) {
+        positions.push(position);
+        cursor = position + "exclusiveContent".len();
+    }
+    positions
+}
+
 pub fn repository_set(settings: &str, build: &str) -> RepositorySet {
     let mut out = RepositorySet::default();
     let settings_mask = mask_source(settings);
+    let mut settings_scoped = std::collections::HashSet::new();
     for management in named_blocks(settings, &settings_mask, "pluginManagement", 0, settings.len()) {
         for repositories in named_blocks(settings, &settings_mask, "repositories", management.0, management.1) {
-            push_repositories(&mut out.plugins, parse_repository_body(settings, &settings_mask, repositories));
+            out.plugin_declared = true;
+            settings_scoped.extend(exclusive_positions(&settings_mask, repositories.0, repositories.1));
+            push_repositories(
+                &mut out.plugins,
+                parse_repository_body(settings, &settings_mask, repositories, &mut out.plugin_exclusive),
+            );
         }
     }
     for management in named_blocks(settings, &settings_mask, "dependencyResolutionManagement", 0, settings.len()) {
         for repositories in named_blocks(settings, &settings_mask, "repositories", management.0, management.1) {
-            push_repositories(&mut out.libraries, parse_repository_body(settings, &settings_mask, repositories));
+            out.library_declared = true;
+            settings_scoped.extend(exclusive_positions(&settings_mask, repositories.0, repositories.1));
+            push_repositories(
+                &mut out.libraries,
+                parse_repository_body(settings, &settings_mask, repositories, &mut out.library_exclusive),
+            );
         }
     }
     let build_mask = mask_source(build);
+    let mut build_scoped = std::collections::HashSet::new();
     let buildscript = named_blocks(build, &build_mask, "buildscript", 0, build.len());
     for repositories in named_blocks(build, &build_mask, "repositories", 0, build.len()) {
+        build_scoped.extend(exclusive_positions(&build_mask, repositories.0, repositories.1));
         let inside_buildscript =
             buildscript.iter().any(|(start, end)| repositories.0 >= *start && repositories.1 <= *end);
-        let parsed = parse_repository_body(build, &build_mask, repositories);
         if inside_buildscript {
-            push_repositories(&mut out.plugins, parsed);
+            out.plugin_declared = true;
+            push_repositories(
+                &mut out.plugins,
+                parse_repository_body(build, &build_mask, repositories, &mut out.plugin_exclusive),
+            );
         } else {
-            push_repositories(&mut out.libraries, parsed);
+            out.library_declared = true;
+            push_repositories(
+                &mut out.libraries,
+                parse_repository_body(build, &build_mask, repositories, &mut out.library_exclusive),
+            );
         }
+    }
+    if exclusive_positions(&settings_mask, 0, settings.len()).iter().any(|p| !settings_scoped.contains(p))
+        || exclusive_positions(&build_mask, 0, build.len()).iter().any(|p| !build_scoped.contains(p))
+    {
+        // Observed exclusive DSL outside the recognized blocks has unknown
+        // scope. Never infer a public default for either scope.
+        out.plugin_exclusive.push(ExclusiveContent::default());
+        out.library_exclusive.push(ExclusiveContent::default());
     }
     out
 }
@@ -831,7 +1182,7 @@ dependencyResolutionManagement {
         maven { url = uri("https://repo.example.com/maven/") }
         exclusiveContent {
             forRepository { maven { url = uri("https://jitpack.io") } }
-            filter { includeGroupByRegex("com\\.github\\.*") }
+            filter { includeGroupByRegex("com\\.github\\..*") }
         }
     }
 }
@@ -842,7 +1193,7 @@ dependencyResolutionManagement {
         assert!(set.plugins[0].matches("androidx.core"));
         assert!(!set.plugins[0].matches("org.example"));
         assert_eq!(set.plugins[2].kind, RepositoryKind::PluginPortal);
-        assert_eq!(set.libraries.len(), 5);
+        assert_eq!(set.libraries.len(), 4);
         assert_eq!(set.libraries[0].kind, RepositoryKind::Google);
         assert!(set.libraries[0].matches("com.google.android.material"));
         assert!(!set.libraries[0].matches("org.example"));
@@ -850,9 +1201,156 @@ dependencyResolutionManagement {
         assert_eq!(set.libraries[2].kind, RepositoryKind::MavenCentral);
         assert_eq!(set.libraries[3].kind, RepositoryKind::Maven { url: "https://repo.example.com/maven".into() });
         assert!(set.libraries[3].matches("org.example"));
-        assert_eq!(set.libraries[4].kind, RepositoryKind::Maven { url: "https://jitpack.io".into() });
-        assert!(set.libraries[4].matches("com.github.example"));
-        assert!(!set.libraries[4].matches("org.example"));
+        let exclusive = set.repositories_for("com.github.example", false).unwrap();
+        assert_eq!(exclusive.len(), 1);
+        assert_eq!(exclusive[0].kind, RepositoryKind::Maven { url: "https://jitpack.io".into() });
+        let unrelated = set.repositories_for("org.example", false).unwrap();
+        assert!(unrelated.iter().any(|repo| repo.kind == RepositoryKind::MavenCentral));
+        assert!(!unrelated.iter().any(|repo| repo.kind == exclusive[0].kind));
+    }
+
+    #[test]
+    fn gradle_exclusive_routes_preserve_scope_and_groovy_literals() {
+        let settings = r#"
+pluginManagement {
+    repositories {
+        gradlePluginPortal()
+        exclusiveContent {
+            forRepository { maven { url = "https://plugins.invalid/maven" } }
+            filter { includeGroup 'com.synthetic.plugin' }
+        }
+    }
+}
+dependencyResolutionManagement {
+    repositories {
+        mavenCentral()
+        exclusiveContent {
+            // Static Groovy and Kotlin DSL filters.
+            forRepository { maven { url = uri("https://packages.invalid/maven/") } }
+            filter {
+                includeGroupAndSubgroups("com.synthetic.private")
+                includeGroup "com.synthetic.other"
+            }
+        }
+    }
+}
+"#;
+        let set = repository_set(settings, "");
+        let private = RepositoryKind::Maven { url: "https://packages.invalid/maven".into() };
+        let plugin = RepositoryKind::Maven { url: "https://plugins.invalid/maven".into() };
+        for group in ["com.synthetic.private", "com.synthetic.private.nested", "com.synthetic.other"] {
+            let routes = set.repositories_for(group, false).unwrap();
+            assert_eq!(routes.len(), 1);
+            assert_eq!(routes[0].kind, private);
+        }
+        assert_eq!(
+            set.repositories_for("com.synthetic.privatewrong", false).unwrap()[0].kind,
+            RepositoryKind::MavenCentral
+        );
+        assert_eq!(set.repositories_for("com.synthetic.plugin", false).unwrap()[0].kind, RepositoryKind::MavenCentral);
+        assert_eq!(set.repositories_for("com.synthetic.plugin", true).unwrap()[0].kind, plugin);
+        assert_eq!(set.repositories_for("com.synthetic.private", true).unwrap()[0].kind, RepositoryKind::PluginPortal);
+    }
+
+    #[test]
+    fn gradle_unresolved_exclusive_routes_never_fall_back() {
+        for repository in [
+            "forRepository { maven { url = uri(privateUrl) } }",
+            "forRepositories(privateRepository)",
+            "forRepository { maven { url = uri(\"https://$host/maven\") } }",
+        ] {
+            let build = format!(
+                r#"repositories {{
+                mavenCentral()
+                exclusiveContent {{ {repository} filter {{ includeGroup("com.synthetic.private") }} }}
+            }}"#
+            );
+            let set = repository_set("", &build);
+            assert!(set.repositories_for("com.synthetic.private", false).unwrap().is_empty());
+            assert_eq!(
+                set.repositories_for("com.synthetic.public", false).unwrap()[0].kind,
+                RepositoryKind::MavenCentral
+            );
+        }
+        for selector in [
+            "includeModule(\"com.synthetic.private\", \"fixture\")",
+            "includeGroup(groupVariable)",
+            "includeGroup(\"com.synthetic.private\" + suffix)",
+            "includeGroupByRegex(\"(?=private).+\")",
+            "includeGroup(\"com.synthetic.private\"); includeModule(\"other\", \"module\")",
+        ] {
+            let build = format!(
+                r#"repositories {{
+                mavenCentral()
+                exclusiveContent {{ forRepository {{ mavenCentral() }} filter {{ {selector} }} }}
+            }}"#
+            );
+            let set = repository_set("", &build);
+            assert!(set.repositories_for("com.synthetic.private", false).unwrap().is_empty(), "{selector}");
+            assert!(set.repositories_for("com.synthetic.public", false).unwrap().is_empty(), "{selector}");
+            assert!(set.repositories_for("com.synthetic.plugin", true).is_none());
+        }
+        let set = repository_set(
+            "",
+            r#"repositories {
+            mavenCentral()
+            if (custom) { exclusiveContent { forRepository { mavenCentral() } filter { includeGroup("private") } } }
+        }"#,
+        );
+        assert!(set.repositories_for("private", false).unwrap().is_empty());
+    }
+
+    #[test]
+    fn gradle_exclusive_only_scope_and_overlapping_routes_do_not_use_defaults() {
+        let only = repository_set(
+            "",
+            r#"repositories {
+            exclusiveContent { forRepository { mavenCentral() } filter { includeGroup("one") } }
+        }"#,
+        );
+        assert_eq!(only.repositories_for("one", false).unwrap()[0].kind, RepositoryKind::MavenCentral);
+        assert!(only.repositories_for("two", false).unwrap().is_empty());
+        let overlap = repository_set(
+            "",
+            r#"repositories {
+            google()
+            exclusiveContent { forRepository { mavenCentral() } filter { includeGroup("one") } }
+            exclusiveContent { forRepository { google() } filter { includeGroup("one") } }
+        }"#,
+        );
+        assert!(overlap.repositories_for("one", false).unwrap().is_empty());
+        assert_eq!(overlap.repositories_for("two", false).unwrap()[0].kind, RepositoryKind::Google);
+    }
+
+    #[test]
+    fn gradle_unresolved_declared_scope_never_invents_default_repositories() {
+        let set = repository_set("", r#"repositories { maven { url = uri(privateUrl) } }"#);
+        assert!(set.repositories_for("com.synthetic.private", false).unwrap().is_empty());
+        assert!(!set.catalog_public_group_allowed("com.synthetic.private", &RepositoryKind::MavenCentral));
+        assert!(!set.catalog_public_prefix_allowed("com.synthetic.priv", &RepositoryKind::MavenCentral));
+        assert!(set.repositories_for("plugin", true).is_none());
+        let set = repository_set("", r#"repositories { }"#);
+        assert!(set.repositories_for("any.group", false).unwrap().is_empty());
+        let set = repository_set("", "");
+        assert!(set.repositories_for("any.group", false).is_none());
+        assert!(set.catalog_public_prefix_allowed("any", &RepositoryKind::MavenCentral));
+    }
+
+    #[test]
+    fn gradle_detected_exclusive_dsl_with_unknown_scope_is_not_public() {
+        let set = repository_set(
+            "",
+            r#"repositories.exclusiveContent {
+            forRepository { maven { url = uri(privateUrl) } }
+            filter { includeGroup("com.synthetic.private") }
+        }"#,
+        );
+        assert!(set.repositories_for("com.synthetic.private", false).unwrap().is_empty());
+        assert!(set.repositories_for("com.synthetic.private", true).unwrap().is_empty());
+        assert!(!set.catalog_public_prefix_allowed("com.synthetic.priv", &RepositoryKind::MavenCentral));
+        // A comment/string is not a declaration.
+        let set = repository_set("", "// exclusiveContent keyword in docs\nval note = \"exclusiveContent\"");
+        assert!(set.repositories_for("com.synthetic.public", false).is_none());
     }
 
     #[test]
