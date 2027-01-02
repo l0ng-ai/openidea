@@ -676,7 +676,8 @@ pub struct ProcessCounters {
     pub threads: Option<u32>,
 }
 
-/// Windows reads thread counts from the caller's snapshot. Other systems query the process directly.
+/// Windows uses the caller's snapshot for process membership and thread counts.
+/// Other systems query the process directly.
 pub fn process_counters(pid: u32, table: Option<&ProcessTable>) -> ProcessCounters {
     imp::process_counters(pid, table)
 }
@@ -1212,6 +1213,19 @@ mod imp {
     }
 }
 
+#[cfg(any(windows, test))]
+fn windows_process_counters(
+    pid: u32,
+    table: Option<&ProcessTable>,
+    working_set: impl FnOnce() -> Option<u64>,
+) -> ProcessCounters {
+    // OpenProcess can still open a terminated process while another handle keeps it alive.
+    if table.is_some_and(|t| t.get(pid).is_none()) {
+        return ProcessCounters::default();
+    }
+    ProcessCounters { resident_bytes: working_set(), threads: table.and_then(|t| t.threads(pid)) }
+}
+
 #[cfg(windows)]
 #[allow(non_snake_case, unsafe_code)]
 mod imp {
@@ -1322,10 +1336,7 @@ mod imp {
     }
 
     pub fn process_counters(pid: u32, table: Option<&super::ProcessTable>) -> super::ProcessCounters {
-        super::ProcessCounters {
-            resident_bytes: memory_info(pid).map(|info| info.WorkingSetSize as u64),
-            threads: table.and_then(|t| t.threads(pid)),
-        }
+        super::windows_process_counters(pid, table, || memory_info(pid).map(|info| info.WorkingSetSize as u64))
     }
 
     // Same reader as ide-dap's attach::windows_processes::image_path, which keeps its own copy
@@ -1686,6 +1697,18 @@ mod tests {
         });
         assert_eq!(after.threads.unwrap(), before.threads.unwrap() + 3);
         assert!(after.resident_bytes.is_some_and(|bytes| bytes > 0));
+    }
+
+    #[test]
+    fn windows_counters_only_read_processes_in_the_supplied_snapshot() {
+        let mut table = ProcessTable::from_entries([e(7, 1, "child")]);
+        table.threads.insert(7, 3);
+        let missing = windows_process_counters(8, Some(&table), || panic!("queried an unlisted process"));
+        assert_eq!(missing, ProcessCounters::default());
+        let listed = windows_process_counters(7, Some(&table), || Some(32_768));
+        assert_eq!(listed, ProcessCounters { resident_bytes: Some(32_768), threads: Some(3) });
+        let direct = windows_process_counters(8, None, || Some(32_768));
+        assert_eq!(direct, ProcessCounters { resident_bytes: Some(32_768), threads: None });
     }
 
     #[test]
