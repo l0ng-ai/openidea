@@ -1,6 +1,7 @@
 /** Reads keys and values from the editor's own YAML syntax tree (`@lezer/yaml`). */
 import type { Text } from "@codemirror/state";
 import type { SyntaxNode, Tree } from "@lezer/common";
+import { decodeQuotedYamlKey } from "@/editor/core/cm/yamlKey";
 
 const VALUES = new Set([
   "BlockMapping",
@@ -39,7 +40,11 @@ export function scalarText(doc: Text, node: SyntaxNode | null): string {
 
 const keyOf = (doc: Text, pair: SyntaxNode) => {
   const key = pair.getChild("Key");
-  return key && scalarText(doc, valueIn(key));
+  const node = key && valueIn(key);
+  if (node?.name === "QuotedLiteral") {
+    return decodeQuotedYamlKey(doc.sliceString(node.from, node.to)) ?? scalarText(doc, node);
+  }
+  return scalarText(doc, node);
 };
 
 /** The pairs of a mapping, by key; the value is null after a bare `key:`. */

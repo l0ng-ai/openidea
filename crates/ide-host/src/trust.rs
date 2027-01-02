@@ -7,7 +7,7 @@ use specta::Type;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Default, Serialize, Deserialize, Type)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct TrustDecisions {
     pub projects: Vec<PathBuf>,
@@ -685,6 +685,7 @@ impl crate::Host {
                     .collect();
                 for window in windows {
                     self.mcp_requests.withdraw(&window);
+                    self.claude_ide.stop(&window);
                     let requests = self.project_requests.write().remove(&window).unwrap_or_default();
                     for request in requests {
                         self.cancel_request(request);

@@ -29,8 +29,11 @@ export const JUNIT_RUNNER_MAIN = "ai.openidea.junit.Runner";
 /** Run configuration kinds launched as a JVM main class. */
 export const JVM_APPLICATION_KINDS = ["application", "spring-boot"];
 
-export function isJvmApplication(config: Pick<RunConfig, "kind">): boolean {
-  return JVM_APPLICATION_KINDS.includes(config.kind);
+export function isJvmApplication(config: Pick<RunConfig, "kind" | "args">): boolean {
+  // A JUnit configuration of a project without a build tool starts OpenIDEA's runner itself.
+  return (
+    JVM_APPLICATION_KINDS.includes(config.kind) || (config.kind === "junit" && config.args.includes(JUNIT_RUNNER_MAIN))
+  );
 }
 
 /** Run configuration kinds whose JVM gets the plugins' Java agents (`[[contributes.javaAgents]]`). */
@@ -215,6 +218,7 @@ export function jvmModuleDir(
 /** Recover the classpath module of configurations saved before it was stored separately. */
 export async function findJavaModule(config: RunConfig): Promise<string | null> {
   if (config.module != null) return config.module;
+  if (config.kind === "junit") return config.params?.module && config.params.module !== "." ? config.params.module : "";
   const main = parseJavaArgs(config.args).mainClass;
   if (!main) return null;
   const modules = await classModules(main);

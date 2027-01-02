@@ -251,7 +251,7 @@ if ($ExecutionContext.SessionState.LanguageMode -eq 'FullLanguage' -and ${functi
   }
 }"#;
 
-const POWERSHELL_ARGS: [&str; 4] = ["-ExecutionPolicy", "Bypass", "-NoExit", "-Command"];
+const POWERSHELL_ARGS: [&str; 4] = ["-ExecutionPolicy", "RemoteSigned", "-NoExit", "-Command"];
 
 /// Directory holding the generated startup files (written on demand). Keyed by the scripts'
 /// content as well as the version, so builds with different scripts (a dev build next to a
@@ -328,8 +328,8 @@ pub(crate) fn apply(
             args.extend(["-NoExit".into(), "-Command".into(), line.into()]);
             return true;
         }
-        // Process-scope Bypass, so npm.ps1 and other script shims run under the default
-        // Restricted policy; a Group Policy setting still takes precedence.
+        // RemoteSigned allows local npm.ps1 shims but not unsigned downloaded scripts.
+        // Group Policy still takes precedence.
         args.extend(POWERSHELL_ARGS.map(Into::into));
         args.push(match activation {
             Some(line) => format!("{POWERSHELL_INIT}; {line}"),
@@ -469,7 +469,7 @@ mod tests {
             let mut env = BTreeMap::new();
             assert_eq!(apply(shell, &mut args, &mut env, None), cfg!(windows));
             if cfg!(windows) {
-                assert_eq!(args, ["-ExecutionPolicy", "Bypass", "-NoExit", "-Command", POWERSHELL_INIT]);
+                assert_eq!(args, ["-ExecutionPolicy", "RemoteSigned", "-NoExit", "-Command", POWERSHELL_INIT]);
             } else {
                 assert!(args.is_empty());
             }
@@ -501,6 +501,22 @@ mod tests {
         let mut args = vec!["-l".into()];
         assert!(apply("fish", &mut args, &mut BTreeMap::new(), Some(line)));
         assert_eq!(args, ["-l", "--init-command", &format!("{line}; {FISH_INIT}")]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn powershell_policy_allows_a_local_npm_shim() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("npm.ps1"), "Write-Output 'local-shim-ok'").unwrap();
+        let output = std::process::Command::new("powershell.exe")
+            .current_dir(dir.path())
+            .args(["-NoProfile", "-NonInteractive"])
+            .args(&POWERSHELL_ARGS[..2])
+            .args(["-File", "npm.ps1"])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "local-shim-ok");
     }
 
     #[test]

@@ -95,6 +95,19 @@ pub struct Markup {
 pub struct Hover {
     pub contents: Markup,
     pub range: Option<Range>,
+    /// Shown below `contents`.
+    #[serde(default)]
+    #[specta(optional)]
+    pub image: Option<HoverImage>,
+}
+
+/// A picture of the project in a plugin's hover. The host checked the file and its size.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HoverImage {
+    pub path: IpcPath,
+    pub width: u32,
+    pub height: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Type)]
@@ -305,6 +318,10 @@ pub struct FormatOptions {
     #[serde(default)]
     #[specta(optional)]
     pub lsp_only: bool,
+    /// The indent was chosen for the file in the status bar: a formatting profile doesn't replace it.
+    #[serde(default)]
+    #[specta(optional)]
+    pub indent_chosen: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

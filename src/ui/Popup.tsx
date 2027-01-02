@@ -31,6 +31,7 @@ import {
 } from "@floating-ui/react-dom";
 import { screenInsets } from "./screenInsets";
 import { lockDragCursor } from "./dragCursor";
+import { useExitFade } from "./exitFade";
 import { FOCUSABLE, onWindowDeactivate, openLayer, trapTab } from "./popupState";
 import { tx } from "@/platform/i18n";
 import styles from "./Popup.module.css";
@@ -139,15 +140,24 @@ const edgePadding = () => {
   return { top: i.top + 6, right: i.right + 6, bottom: i.bottom + 6, left: i.left + 6 };
 };
 
+type Scrolled = { element: Element; top: number }[];
+
+/** `popup` and the lists in it that are scrolled: at their natural height they go back to the top. */
+const scrolledIn = (popup: HTMLElement): Scrolled =>
+  [popup, ...popup.querySelectorAll("*")]
+    .filter((element) => element.scrollTop > 0)
+    .map((element) => ({ element, top: element.scrollTop }));
+
 const measureNaturalHeight: Middleware = {
   name: "measureNaturalHeight",
   fn({ elements, middlewareData }) {
     // Keep the new cap through internal flip/size restarts, not through the next update.
     if (middlewareData.measureNaturalHeight) return {};
-    const scrollTop = elements.floating.scrollTop;
+    const limited = !!elements.floating.style.maxHeight;
+    const scrolled = limited ? scrolledIn(elements.floating) : [];
     elements.floating.style.removeProperty("overflow-y");
     const previousLimit = elements.floating.style.removeProperty("max-height");
-    return { data: { scrollTop }, reset: previousLimit ? { rects: true } : undefined };
+    return { data: { scrolled }, reset: previousLimit ? { rects: true } : undefined };
   },
 };
 
@@ -264,8 +274,8 @@ function PopupInner({
             // A popup as wide as its content: a scrollbar that only appears on overflow takes its
             // width from the content (menu labels get cut). Always shown, it widens the popup instead.
             if (rects.floating.height > maxHeight && !(fitToScreen && resizable)) floatingStyle.overflowY = "scroll";
-            const scrollTop = middlewareData.measureNaturalHeight?.scrollTop;
-            if (scrollTop) elements.floating.scrollTop = scrollTop;
+            const scrolled = (middlewareData.measureNaturalHeight?.scrolled ?? []) as Scrolled;
+            for (const { element, top } of scrolled) element.scrollTop = top;
           }
           const anchorLimit = maxWidthOverAnchor === undefined ? Infinity : rects.reference.width + maxWidthOverAnchor;
           const width = Math.max(0, Math.min(availableWidth, anchorLimit));
@@ -301,6 +311,7 @@ function PopupInner({
     whileElementsMounted: resizable || maxWidthOverAnchor !== undefined ? watchPopupSize : autoUpdate,
   });
   const elRef = useRef<HTMLDivElement | null>(null);
+  useExitFade(elRef);
   const onCloseRef = useRef(onClose);
   useLayoutEffect(() => {
     onCloseRef.current = onClose;

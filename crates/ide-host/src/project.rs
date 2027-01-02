@@ -89,6 +89,8 @@ pub struct Project {
     pub(crate) library_files: crate::ops::library_files::Cache,
     pub(crate) library_classes: crate::ops::library_classes::Cache,
     pub(crate) library_roots: crate::ops::java::LibraryRootsCache,
+    /// The runs of run configurations, for the MCP run tools.
+    pub(crate) config_runs: Arc<crate::mcp::run::config_runs::ConfigRuns>,
     /// Undo stack of file move / rename refactorings.
     pub moves: FileMoves,
     /// Per refactoring in [`Self::moves`], where it put Git index entries: its undo moves only these back.
@@ -164,6 +166,8 @@ pub struct Project {
     pub http_cookies: Arc<ide_http::CookieJar>,
     /// Session variables from `client.global.set` in `.http` response handlers.
     pub http_globals: Arc<Mutex<std::collections::HashMap<String, String>>>,
+    /// OAuth 2.0 access tokens of `$auth.token("id")` in `.http` files, in memory only.
+    pub http_auth: Arc<ide_http::TokenStore>,
     /// Coding agent tasks (Agents tool window).
     pub agents: Arc<ide_agent::AgentManager>,
     pub(crate) statuslines: Mutex<HashMap<String, crate::ops::agent::StatuslineSlot>>,
@@ -228,6 +232,24 @@ pub struct Project {
     /// the files trusted on their own.
     pub light: bool,
     trust: Arc<crate::trust::TrustStore>,
+}
+
+/// Default local/TCP Docker endpoint from Services (`docker.json`), ignoring disconnected
+/// or SSH-tunnelled endpoints that cannot be passed directly to a background language server.
+fn default_docker_endpoint(data_dir: &Path) -> ide_docker::DockerEndpoint {
+    ide_docker::load_settings(data_dir)
+        .connections
+        .into_iter()
+        .find(|c| !c.disconnected && !matches!(c.endpoint, ide_docker::DockerEndpoint::Ssh { .. }))
+        .map(|c| c.endpoint)
+        .unwrap_or_default()
+}
+
+/// Environment of the default Docker endpoint for the Dockerfile language servers. They run the
+/// `docker` on `PATH`, also when the engine chosen in Settings cannot be used.
+fn dockerfile_server_env(data_dir: &Path) -> BTreeMap<String, String> {
+    let endpoint = default_docker_endpoint(data_dir);
+    ide_docker::run_env(&endpoint).unwrap_or_else(|_| endpoint.env_vars())
 }
 
 /// clangd reads the active CMake profile's `compile_commands.json`, as CLion's code insight follows
@@ -406,6 +428,7 @@ impl Host {
             let sink = sink.clone();
             let trust_store = self.trust.clone();
             let formatter_problem = std::sync::Mutex::new(None);
+            let analyzer_formatter_problem = std::sync::Mutex::new(None);
             lsp.set_config_hook(Box::new(move |cfg, server_root| {
                 // A loose file's folder isn't a project: its workspace and settings files don't count.
                 let member = if loose {
@@ -444,6 +467,18 @@ impl Host {
                 }
                 ide_sdk::apply::server_launch_overrides(cfg, &effective);
                 ide_sdk::apply::configure_server_with_trust(cfg, root, server_root, &effective, workspace_trust);
+                if matches!(cfg.name.as_str(), ide_sdk::docker::MODERN_SERVER | ide_sdk::docker::LEGACY_SERVER) {
+                    let docker_bin = ide_docker::docker_executable();
+                    let docker_env = dockerfile_server_env(&data_dir);
+                    ide_sdk::docker::configure_with_host(
+                        cfg,
+                        root,
+                        server_root,
+                        &effective,
+                        docker_bin.as_deref(),
+                        &docker_env,
+                    );
+                }
                 configure_clangd_database(cfg, root, &effective);
                 ide_sdk::json_schemas::configure(cfg, root, &effective.json_schemas);
                 crate::ts_code_style::configure(cfg, server_root, &effective);
@@ -631,6 +666,22 @@ impl Host {
                 ide_sdk::php::configure_intelephense_storage(cfg, &data_dir);
                 let java = effective.editor.code_style.languages.get("java");
                 ide_sdk::apply::configure_java_analyzer_hard_wrap(cfg, java.and_then(|s| s.hard_wrap_at));
+                if cfg.name == "java-analyzer" {
+                    let problem = java
+                        .and_then(|style| ide_lsp::jdtls::configure_java_analyzer_profile(cfg, style, root).err())
+                        .map(|err| err.to_string());
+                    let mut previous = analyzer_formatter_problem.lock().unwrap();
+                    if problem != *previous {
+                        if let Some(body) = &problem {
+                            sink.emit(IdeEvent::Notify {
+                                level: ide_core::event::NotifyLevel::Warning,
+                                title: "Java formatter configuration unavailable".into(),
+                                body: Some(body.clone()),
+                            });
+                        }
+                        *previous = problem;
+                    }
+                }
                 if cfg.name == "java-analyzer" && !loose {
                     let detected = detected_roots.read().clone();
                     let window = java_import_exclusions(window_root, &settings.effective(), &detected, false);
@@ -664,6 +715,27 @@ impl Host {
             }));
         }
         {
+            lsp.set_restart_hook(Box::new(|name| {
+                if matches!(name, ide_sdk::docker::MODERN_SERVER | ide_sdk::docker::LEGACY_SERVER) {
+                    ide_sdk::docker::invalidate_probe_cache();
+                }
+            }));
+            let probe_settings = settings.clone();
+            let probe_data_dir = self.local_data_dir.clone();
+            lsp.set_dockerfile_probe_hook(Box::new(move |project_root| {
+                let effective = probe_settings.effective();
+                let docker_bin = ide_docker::docker_executable();
+                let docker_env = dockerfile_server_env(&probe_data_dir);
+                ide_sdk::docker::probe_state_changed(
+                    project_root,
+                    project_root,
+                    &effective,
+                    docker_bin.as_deref(),
+                    &docker_env,
+                )
+            }));
+        }
+        {
             let settings = settings.clone();
             let root = root.to_path_buf();
             let data_dir = self.local_data_dir.clone();
@@ -682,6 +754,14 @@ impl Host {
                     );
                 }
             }));
+        }
+        {
+            let settings = settings.clone();
+            lsp.stop_idle_servers_after(move || {
+                let general = settings.effective().general.clone();
+                let minutes = u64::from(general.stop_idle_language_servers_minutes.max(1));
+                general.stop_idle_language_servers.then(|| std::time::Duration::from_secs(minutes * 60))
+            });
         }
         {
             let settings = settings.clone();
@@ -875,11 +955,19 @@ impl Host {
         lsp.set_java_workspace_projects(workspace_projects(&root));
         lsp.set_java_source_attachments(crate::ops::lsp::load_java_source_attachments(&build_cache));
         let settings = Arc::new(settings);
+        let linked_maven_builds = Arc::new(LinkedMavenBuilds {
+            root: root.clone(),
+            settings: settings.clone(),
+            detected_roots: detected_roots.clone(),
+            external_roots: external_roots.clone(),
+            member_excludes: member_excludes.clone(),
+            found: Mutex::new(None),
+        });
         {
-            let settings = settings.clone();
+            let (settings, linked) = (settings.clone(), linked_maven_builds.clone());
             // Workspace members have independent settings.
             lsp.set_jdtls_shared_hook(Box::new(move || {
-                !is_workspace && settings.effective().languages.java.jdtls_shared
+                !is_workspace && (settings.effective().languages.java.jdtls_shared || linked.found())
             }));
         }
         self.configure_language_servers(
@@ -1002,6 +1090,7 @@ impl Host {
             let runtime = self.runtime.clone();
             let lsp = lsp.clone();
             let trusted = trusted.clone();
+            let linked_maven_builds = linked_maven_builds.clone();
             let trust_store = self.trust.clone();
             let build_cache = build_cache.clone();
             let notify_watch_exhausted = notify_watch_exhausted.clone();
@@ -1044,6 +1133,11 @@ impl Host {
                         || batch.modified.iter().any(|p| ide_build::maven::is_load_input_path(p))
                     {
                         ide_build::maven::invalidate_loads(&root);
+                    }
+                    if changed.iter().chain(&batch.removed).any(|p| ide_build::maven::is_load_input_path(p))
+                        && linked_maven_builds.changed()
+                    {
+                        lsp.reconfigure_soon();
                     }
                     let (ignored, ignored_gone) = ignored_changes(batch);
                     index.ignore_rules_changed(&batch.ignore_rules);
@@ -1099,6 +1193,13 @@ impl Host {
                         && let Some(host) = host.upgrade()
                     {
                         crate::ops::project::project_settings_file_changed(&host, &root);
+                    }
+                    // The project's `.noai` marker added, removed or edited: AI policy reacts live.
+                    let noai_file = root.join(ide_core::ai_policy::NOAI_FILE);
+                    if changed.iter().chain(&batch.removed).chain(&batch.ignored).any(|p| p == &noai_file)
+                        && let Some(host) = host.upgrade()
+                    {
+                        crate::ai_policy::project_noai_changed(&host, &root);
                     }
                     // The local run configurations, which Git ignores: `FsChanged` leaves them out.
                     if batch.ignored.contains(&local_run_configs) {
@@ -1548,6 +1649,7 @@ impl Host {
             library_files: Mutex::default(),
             library_classes: Mutex::default(),
             library_roots: Mutex::default(),
+            config_runs: Default::default(),
             moves: FileMoves::new(),
             index_moves: Default::default(),
             index,
@@ -1582,6 +1684,7 @@ impl Host {
             http_history,
             http_cookies: self.http_cookie_jar(&project_key),
             http_globals: Arc::default(),
+            http_auth: Arc::default(),
             agents,
             statuslines: Mutex::default(),
             notebooks,
@@ -1921,8 +2024,26 @@ impl Host {
                 }),
             )));
         }
+        let sign_ins = self.mcp_sign_ins.clone();
+        let servers = {
+            let root = root.clone();
+            Arc::new(move || crate::ops::agent::session_mcp_servers(&settings, &approvals, &secrets, &root))
+        };
+        {
+            let (servers, sign_ins, root) = (servers.clone(), sign_ins.clone(), root.clone());
+            agents.set_mcp_prepare_hook(Box::new(move || {
+                let (servers, sign_ins, root) = (servers.clone(), sign_ins.clone(), root.clone());
+                Box::pin(async move {
+                    if let Ok(servers) = crate::ops::blocking(move || Ok(servers())).await {
+                        sign_ins.prepare(&servers, Some(&root)).await;
+                    }
+                })
+            }));
+        }
         agents.set_mcp_servers_hook(Box::new(move || {
-            crate::ops::agent::session_mcp_servers(&settings, &approvals, &secrets, &root)
+            let mut servers = servers();
+            sign_ins.authorize(&mut servers, Some(&root));
+            servers
         }));
         {
             let mcp_executable = self.mcp_executable.clone();
@@ -2112,6 +2233,7 @@ impl Host {
             library_files: Mutex::default(),
             library_classes: Mutex::default(),
             library_roots: Mutex::default(),
+            config_runs: Default::default(),
             moves: FileMoves::new(),
             index_moves: Default::default(),
             index,
@@ -2146,6 +2268,7 @@ impl Host {
             http_history,
             http_cookies: self.http_cookie_jar(&project_key),
             http_globals: Arc::default(),
+            http_auth: Arc::default(),
             agents,
             statuslines: Mutex::default(),
             notebooks,
@@ -3790,6 +3913,47 @@ fn linked_java_builds(root: &Path, java: &ide_core::settings::JavaSettings, excl
     }
     linked.extend(gradle);
     linked
+}
+
+/// Whether the project's Maven builds without a common parent depend on each other: one jdtls then
+/// imports them all, since separate ones see each other's modules only as jars.
+struct LinkedMavenBuilds {
+    root: PathBuf,
+    settings: Arc<SettingsStore>,
+    detected_roots: Arc<RwLock<Vec<SourceFolder>>>,
+    external_roots: Arc<RwLock<Vec<SourceFolder>>>,
+    member_excludes: MemberExcludes,
+    /// `None` until a Java language server asks.
+    found: Mutex<Option<bool>>,
+}
+
+impl LinkedMavenBuilds {
+    fn found(&self) -> bool {
+        *self.found.lock().get_or_insert_with(|| self.look())
+    }
+
+    /// Looks again after a POM changed; whether the answer did.
+    fn changed(&self) -> bool {
+        let mut found = self.found.lock();
+        let Some(before) = *found else { return false };
+        let now = self.look();
+        *found = Some(now);
+        now != before
+    }
+
+    fn look(&self) -> bool {
+        let settings = self.settings.effective();
+        let (detected, external, members) = (
+            self.detected_roots.read().clone(),
+            self.external_roots.read().clone(),
+            self.member_excludes.read().clone(),
+        );
+        let matcher =
+            ide_vfs::ExcludeMatcher::new(&project_exclude_globs(&self.root, &settings, &detected, &external, &members));
+        ide_build::maven::builds_use_each_other(&self.root, &settings.languages.java.maven, |dir| {
+            dir.strip_prefix(&self.root).is_ok_and(|rel| matcher.is_excluded(rel))
+        })
+    }
 }
 
 /// The projects of the workspace window at `root`, whether it is a container or the opened

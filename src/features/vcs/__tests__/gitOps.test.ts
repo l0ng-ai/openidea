@@ -20,7 +20,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
 
 import { rollbackPlan } from "../changeOps";
 import { addToVcsTargets } from "../changeTargets";
-import { commitRepos, planCommit, renamedFromPath } from "../changes";
+import { changedPathsUnder, commitRepos, planCommit, renamedFromPath } from "../changes";
 import { refsSignature } from "../logStore";
 import { newestFirst } from "../operations";
 import {
@@ -150,6 +150,34 @@ describe("commit plan and rollback with renames", () => {
       });
     } finally {
       useVcs.setState({ roots: [], kinds: {} });
+    }
+  });
+});
+
+describe("changelist drops", () => {
+  it("keeps the first selection order for staging and status order for moving", () => {
+    const paths = ["/p/dir/b", "/p/dir/", "/p/dir/b", "/p/dir/sub"];
+    const files = ["dir/a", "dir/sub/c", "dir/b", "dir2/d"];
+    const untracked = files.map((p) => fs(p, { unstaged: "untracked" }));
+    const changed = files.map((p) => fs(p, { unstaged: "modified" }));
+    expect(addToVcsTargets(paths, untracked)).toEqual(["/p/dir/b", "/p/dir/a", "/p/dir/sub/c"]);
+    expect(changedPathsUnder(paths, changed)).toEqual(["/p/dir/a", "/p/dir/sub/c", "/p/dir/b"]);
+  });
+
+  it.each([
+    ["untracked", addToVcsTargets],
+    ["modified", changedPathsUnder],
+  ] as const)("does not compare every %s file with every selected path", (unstaged, targets) => {
+    const status = Array.from({ length: 200 }, (_, i) => fs(`src/${i}.ts`, { unstaged }));
+    const paths = status.map((f) => f.path);
+    const startsWith = vi.spyOn(String.prototype, "startsWith");
+    try {
+      const result = targets(paths, status);
+      // Scanning the selection for every file takes at least 19,900 prefix checks.
+      expect(startsWith.mock.calls.length).toBeLessThan(2_000);
+      expect(result).toEqual(paths);
+    } finally {
+      startsWith.mockRestore();
     }
   });
 });

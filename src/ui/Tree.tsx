@@ -40,7 +40,7 @@ import { SpeedSearchQuery } from "./SpeedSearchQuery";
 import styles from "./Tree.module.css";
 import { T } from "./T";
 import { setContext } from "@/platform/context";
-import { hasShortcutOverride, isMacHost, registerKeyClaim } from "@/platform/keymap";
+import { hasShortcutOverride, isJumpToSourceKey, isMacHost, registerKeyClaim } from "@/platform/keymap";
 import { useGivenTx } from "@/platform/i18n";
 import { useTreeReorder, type TreeReorder } from "./treeReorder";
 import { startPointerDrag, type DragData } from "./pointerDrag";
@@ -906,8 +906,9 @@ export function Tree<T>(props: TreeProps<T>) {
     const range = e.shiftKey && multiSelect;
     // With Show Only Matches on, the filter stays while the tree is navigated or expanded (as for a click).
     const keepFilter = speedSearchField && onlyMatches;
-    // Jump to Source (F4 / ⌘↓): the tree's own handler, else it activates like Enter.
-    if (e.key === "F4" || (e.key === "ArrowDown" && e.metaKey && !e.shiftKey && !e.altKey)) {
+    // Jump to Source: the tree's own handler, else it activates like Enter. With shortcuts of the
+    // user's own, a tree that names its action leaves the key to it.
+    if (isJumpToSourceKey(e, props.jumpToSourceAction)) {
       if (!row || (props.jumpToSourceAction && hasShortcutOverride(props.jumpToSourceAction))) return;
       if (!keepFilter) endSearch();
       if (!onJumpToSource || (!row.loading && onJumpToSource(row.node, selected) === false)) activate(row, e);

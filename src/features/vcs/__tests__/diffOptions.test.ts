@@ -18,7 +18,7 @@ import { diffInput, diffTitle, sideFile, sideKey } from "../diffInput";
 import { changedLineGutters, chunkKind, diffWordPieces, diffWords, viewerBase } from "../cm";
 import { unifiedChunkRows } from "../chunkRows";
 import { codeSoftWraps } from "@/editor/core/cm/prefs";
-import { restoresVcsText } from "@/editor/core/model/document";
+import { restoresVcsText } from "@/editor/api";
 import { usePlatform } from "@/platform/platformInfo";
 
 const doc = (s: string) => Text.of(s.split("\n"));
@@ -510,8 +510,8 @@ describe("diff options", () => {
     expect([bars(".cm-deletedLineGutter"), bars(".cm-changedLineGutter")]).toEqual([1, 1]);
     expect(view.dom.querySelectorAll(".cm-gutter:not(.cm-changeGutter) .cm-gutterElement:empty")).toHaveLength(0);
     expect(rows(view, "deleted")).toEqual([
-      ["    int a;", "-4ch"],
-      ["\tlong c;", "-4ch"],
+      ["    int a;", "calc(-1 * calc(4 * 1ch + 4 * var(--openidea-editor-letter-spacing, 0px)))"],
+      ["\tlong c;", "calc(-1 * calc(4 * 1ch + 4 * var(--openidea-editor-letter-spacing, 0px)))"],
     ]);
     expect([...view.dom.querySelectorAll(".cm-diffChunkWord")].map((w) => w.textContent)).toEqual(["a;", "\tlong c"]);
     view.destroy();
@@ -750,7 +750,7 @@ describe("compare entry points", () => {
     expect(whole.left).toEqual({ type: "text", text: "clip", label: "From Clipboard", editable: true });
     expect(sideFile(whole.right, whole.path)).toBe("/p/a.ts");
     expect(whole.right).toMatchObject({ label: "a.ts", labelDetail: "/p" });
-    const sel = clipboardDiffData("/p/a.ts", "clip", "sel");
+    const sel = clipboardDiffData("/p/a.ts", "clip", { from: 2, to: 5, document: "a sel b" });
     expect(sideFile(sel.right, sel.path)).toBeNull();
     expect(sel.right).toMatchObject({ label: "Selection from a.ts", labelDetail: "/p" });
     expect(diffTitle(sel)).toBe("Clipboard ↔ a.ts (selection)");

@@ -67,6 +67,10 @@ pub trait PluginWorkspace: Send + Sync {
     fn open_editors(&self, _client: &str) -> Result<Vec<ide_plugin::OpenEditor>, HostError> {
         Ok(Vec::new())
     }
+    /// The language id the IDE assigns to `path` by file name and extension only (API 1.28).
+    fn language_for_path(&self, _client: Option<&str>, _root: Option<&Path>, _path: &str) -> Option<String> {
+        None
+    }
     /// Shared Find in Files service, preferring the invoking window's document store.
     fn search_text(
         &self,
@@ -1304,9 +1308,61 @@ pub(super) struct Shared {
     log_tabs: Mutex<HashMap<(String, String), LogTabs>>,
     /// plugin → (UiStore revision, parsed setting schemas) so `settings.get` avoids re-parsing JSON.
     setting_schemas: RwLock<HashMap<String, (u64, Arc<SettingSchemaMap>)>>,
+    /// plugin → bounded read-through cache for small `storage.get` values and one-time dir setup.
+    storage_cache: Mutex<HashMap<String, PluginStorageCache>>,
 }
 
 type SettingSchemaMap = HashMap<String, super::ui_points::SettingSchema>;
+
+/// Values larger than this bypass the in-memory `storage.get` cache so big plugin state blobs stay off heap.
+const MAX_CACHED_STORAGE_VALUE_BYTES: usize = 64 << 10;
+/// Cap per-plugin cached `storage.get` keys.
+const MAX_CACHED_STORAGE_ENTRIES: usize = 256;
+/// Cap per-plugin cached `storage.get` bytes (UTF-8 keys + values).
+const MAX_CACHED_STORAGE_BYTES: usize = 1 << 20;
+
+#[derive(Default)]
+pub(super) struct PluginStorageCache {
+    generation: u64,
+    entries: HashMap<String, Option<String>>,
+    bytes: usize,
+}
+
+impl PluginStorageCache {
+    fn entry_bytes(key: &str, value: &Option<String>) -> usize {
+        key.len() + value.as_ref().map_or(0, String::len)
+    }
+
+    fn remove(&mut self, key: &str) {
+        if let Some(old) = self.entries.remove(key) {
+            self.bytes = self.bytes.saturating_sub(Self::entry_bytes(key, &old));
+        }
+    }
+
+    fn put(&mut self, key: &str, value: Option<String>) {
+        self.remove(key);
+        if value.as_ref().is_some_and(|v| v.len() > MAX_CACHED_STORAGE_VALUE_BYTES) {
+            return;
+        }
+        let added = Self::entry_bytes(key, &value);
+        if self.entries.len() >= MAX_CACHED_STORAGE_ENTRIES
+            || self.bytes.saturating_add(added) > MAX_CACHED_STORAGE_BYTES
+        {
+            self.entries.clear();
+            self.bytes = 0;
+        }
+        if added <= MAX_CACHED_STORAGE_BYTES {
+            self.entries.insert(key.to_owned(), value);
+            self.bytes += added;
+        }
+    }
+
+    fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.entries.clear();
+        self.bytes = 0;
+    }
+}
 
 /// A window's log tabs of one plugin: key → what it runs, oldest first.
 type LogTabs = Vec<(String, ide_plugin::ServiceLog)>;
@@ -1335,16 +1391,106 @@ pub(super) fn setting_hosts(value: &str) -> Result<BTreeSet<String>, String> {
     value
         .split_whitespace()
         .enumerate()
-        .map(|(index, item)| {
-            let host = if item.contains("://") {
-                ide_plugin::net_host(item)
-            } else {
-                Ok(item.trim_end_matches('.').to_owned())
-            };
-            host.and_then(|h| ide_extension::manifest_host(&h))
-                .map_err(|_| format!("item {} is not a host or HTTP(S) URL", index + 1))
-        })
+        .map(|(index, item)| setting_host(item).map_err(|_| format!("item {} is not a host or HTTP(S) URL", index + 1)))
         .collect()
+}
+
+fn setting_host(item: &str) -> Result<String, ()> {
+    let host =
+        if item.contains("://") { ide_plugin::net_host(item) } else { Ok(item.trim_end_matches('.').to_owned()) };
+    host.and_then(|h| ide_extension::manifest_host(&h)).map_err(|_| ())
+}
+
+/// Hosts a `net:setting:` grant derives from a setting value and its schema.
+/// String settings keep the whitespace-separated list. String arrays parse
+/// each item as one host. Object tables take only `"format": "uri"` columns.
+pub(super) fn hosts_from_setting(
+    schema: &super::ui_points::SettingSchema,
+    value: &serde_json::Value,
+) -> Result<BTreeSet<String>, String> {
+    match schema.kind.as_str() {
+        "string" => setting_hosts(value.as_str().unwrap_or("")),
+        "array" => {
+            let items = value.as_array().ok_or_else(|| "setting is not an array".to_string())?;
+            let item = schema.items.as_deref().ok_or_else(|| "array setting has no items".to_string())?;
+            let mut hosts = BTreeSet::new();
+            match item.kind.as_str() {
+                "string" => {
+                    for (index, entry) in items.iter().enumerate() {
+                        insert_setting_host(&mut hosts, entry.as_str().unwrap_or(""), index)?;
+                    }
+                }
+                "object" => {
+                    let uri_columns: Vec<&str> = item
+                        .properties
+                        .iter()
+                        .filter(|column| column.kind == "string" && column.format.as_deref() == Some("uri"))
+                        .map(|column| column.key.as_str())
+                        .collect();
+                    if uri_columns.is_empty() {
+                        return Err("array setting has no `uri` column".into());
+                    }
+                    for (index, entry) in items.iter().enumerate() {
+                        let row = entry.as_object().ok_or_else(|| format!("item {} is not a table row", index + 1))?;
+                        for column in &uri_columns {
+                            insert_setting_host(
+                                &mut hosts,
+                                row.get(*column).and_then(|v| v.as_str()).unwrap_or(""),
+                                index,
+                            )?;
+                        }
+                    }
+                }
+                _ => return Err("array setting items must be strings or objects".into()),
+            }
+            Ok(hosts)
+        }
+        _ => Err("setting is not a host source".into()),
+    }
+}
+
+fn insert_setting_host(hosts: &mut BTreeSet<String>, raw: &str, index: usize) -> Result<(), String> {
+    let item = raw.trim();
+    if item.is_empty() {
+        return Ok(());
+    }
+    if item.chars().any(char::is_whitespace) {
+        return Err(format!("item {} is not a host or HTTP(S) URL", index + 1));
+    }
+    hosts.insert(setting_host(item).map_err(|_| format!("item {} is not a host or HTTP(S) URL", index + 1))?);
+    Ok(())
+}
+
+/// Whether a settings schema can supply hosts for `net:setting:<key>`.
+pub(super) fn net_setting_source(schema: &super::ui_points::SettingSchema) -> Result<(), String> {
+    match schema.kind.as_str() {
+        "string" => Ok(()),
+        "array" => {
+            let item = schema.items.as_deref().ok_or_else(|| {
+                format!("needs a `string` or `array` setting {:?} in the plugin's own settings schema", schema.key)
+            })?;
+            match item.kind.as_str() {
+                "string" => Ok(()),
+                "object"
+                    if item
+                        .properties
+                        .iter()
+                        .any(|column| column.kind == "string" && column.format.as_deref() == Some("uri")) =>
+                {
+                    Ok(())
+                }
+                "object" => Err(format!(
+                    "array setting {:?} needs a column with `\"format\": \"uri\"` in the plugin's own settings schema",
+                    schema.key
+                )),
+                _ => Err(format!(
+                    "needs a `string` or `array` setting {:?} in the plugin's own settings schema",
+                    schema.key
+                )),
+            }
+        }
+        _ => Err(format!("needs a `string` or `array` setting {:?} in the plugin's own settings schema", schema.key)),
+    }
 }
 
 /// Log tabs a plugin's code may have open in one window; opening more forgets
@@ -1429,6 +1575,7 @@ impl Shared {
             project_closes: Mutex::default(),
             log_tabs: Mutex::default(),
             setting_schemas: RwLock::default(),
+            storage_cache: Mutex::default(),
         })
     }
 
@@ -1881,6 +2028,13 @@ impl Shared {
     pub fn storage_dir(&self, plugin: &str) -> PathBuf {
         self.data_dir.join(plugin).join("storage")
     }
+
+    /// Drops cached setting schemas and `storage.get` entries for `plugin` (on uninstall).
+    pub fn invalidate_plugin_caches(&self, plugin: &str) {
+        self.setting_schemas.write().remove(plugin);
+        let mut caches = self.storage_cache.lock();
+        caches.entry(plugin.to_owned()).or_default().invalidate();
+    }
 }
 
 fn storage_io(e: std::io::Error) -> HostError {
@@ -2031,7 +2185,7 @@ impl PluginApi {
     }
 
     /// `request` with its secrets filled in and a redirect policy that checks
-    /// every hop against its grants; the caller sets the timeout.
+    /// every hop against its grants, or follows none; the caller sets the timeout.
     fn http_request(
         &self,
         request: HttpRequest,
@@ -2134,6 +2288,7 @@ impl PluginApi {
                 Err(error) => attempt.error(error),
             }
         });
+        let policy = if request.follow_redirects { policy } else { reqwest::redirect::Policy::none() };
         let client = ide_http::client::build_with_redirect(&ide_core::proxy_settings::proxy(), policy)
             .map_err(|e| HostError::Failed(e.message))?;
         let builder = client.request(method, &request.url).headers(headers);
@@ -2587,6 +2742,48 @@ impl PluginApi {
         serde_json::from_str::<String>(&raw).ok()
     }
 
+    fn setting_schemas(&self) -> Arc<SettingSchemaMap> {
+        let revision = self.shared.ui.revision();
+        let cached = self.shared.setting_schemas.read();
+        if let Some((_, map)) = cached.get(self.id()).filter(|(rev, _)| *rev == revision) {
+            return map.clone();
+        }
+        drop(cached);
+        let parsed: SettingSchemaMap = self
+            .shared
+            .ui
+            .items(super::ui_points::SETTINGS, Some(self.id()))
+            .into_iter()
+            .find_map(|item| {
+                serde_json::from_value::<Vec<super::ui_points::SettingSchema>>(item.decl.get("properties")?.clone())
+                    .ok()
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .map(|setting| (setting.key.clone(), setting))
+            .collect();
+        let parsed = Arc::new(parsed);
+        self.shared.setting_schemas.write().insert(self.id().to_owned(), (revision, parsed.clone()));
+        parsed
+    }
+
+    pub(super) fn setting_schema(&self, key: &str) -> Option<super::ui_points::SettingSchema> {
+        self.setting_schemas().get(key).cloned()
+    }
+
+    /// The JSON value of `key` (`None` when the plugin has no such setting).
+    pub(super) fn setting_json(&self, key: &str) -> Option<serde_json::Value> {
+        let raw = self.setting(None, key)?;
+        serde_json::from_str(&raw).ok()
+    }
+
+    /// Hosts the plugin's `net:setting:<key>` grant derives from the stored value.
+    pub(super) fn current_setting_hosts(&self, key: &str) -> Result<BTreeSet<String>, String> {
+        let schema = self.setting_schema(key).ok_or_else(|| format!("setting {key:?} is missing"))?;
+        let value = self.setting_json(key).ok_or_else(|| format!("setting {key:?} holds no value"))?;
+        hosts_from_setting(&schema, &value)
+    }
+
     /// The plugin's `net:setting:` grants whose host is approved, each with the `net:` one
     /// it stands for.
     pub(super) fn approved_setting_hosts(&self, subject: &Subject) -> Vec<(Capability, Capability)> {
@@ -2618,8 +2815,7 @@ impl PluginApi {
         }
         let mut rows = Vec::new();
         for cap in derived {
-            let current =
-                self.setting_value(&setting_key(&cap)).and_then(|v| setting_hosts(&v).ok()).unwrap_or_default();
+            let current = self.current_setting_hosts(&setting_key(&cap)).unwrap_or_default();
             let key = cap.to_string();
             let mut ledger = self.shared.ledger.lock();
             // Prune as soon as a changed setting is observed, even outside Settings.
@@ -3384,6 +3580,13 @@ impl HostApi for PluginApi {
 
     fn open_editors(&self, client: &str) -> Result<Vec<ide_plugin::OpenEditor>, HostError> {
         self.shared.workspace().ok_or_else(|| HostError::NotFound("window project".into()))?.open_editors(client)
+    }
+    fn language_for_path(&self, invocation: &ide_plugin::Invocation, path: &str) -> Option<String> {
+        self.shared.workspace()?.language_for_path(
+            invocation.client.as_deref(),
+            invocation.workspace_root.as_deref(),
+            path,
+        )
     }
     fn editor_open(
         &self,
@@ -4256,12 +4459,26 @@ impl HostApi for PluginApi {
     }
 
     fn storage_get(&self, key: &str) -> Result<Option<String>, HostError> {
+        let generation = {
+            let mut caches = self.shared.storage_cache.lock();
+            let cache = caches.entry(self.id().to_owned()).or_default();
+            if let Some(value) = cache.entries.get(key) {
+                return Ok(value.clone());
+            }
+            cache.generation
+        };
         let file = self.storage()?.join(entry_name(key));
-        match std::fs::read(&file) {
-            Ok(bytes) => Ok(decode_entry(&bytes).filter(|(k, _)| *k == key).map(|(_, v)| v.to_owned())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(storage_io(e)),
+        let value = match std::fs::read(&file) {
+            Ok(bytes) => decode_entry(&bytes).filter(|(k, _)| *k == key).map(|(_, v)| v.to_owned()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(storage_io(e)),
+        };
+        let mut caches = self.shared.storage_cache.lock();
+        let cache = caches.entry(self.id().to_owned()).or_default();
+        if cache.generation == generation {
+            cache.put(key, value.clone());
         }
+        Ok(value)
     }
 
     fn storage_set(&self, key: &str, value: Option<String>) -> Result<(), HostError> {
@@ -4271,10 +4488,15 @@ impl HostApi for PluginApi {
         let dir = self.storage()?;
         let file = dir.join(entry_name(key));
         let Some(value) = value else {
-            return match std::fs::remove_file(&file) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(storage_io(e)),
-                _ => Ok(()),
-            };
+            match std::fs::remove_file(&file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(storage_io(e)),
+                _ => {}
+            }
+            let mut caches = self.shared.storage_cache.lock();
+            let cache = caches.entry(self.id().to_owned()).or_default();
+            cache.generation = cache.generation.wrapping_add(1);
+            cache.put(key, None);
+            return Ok(());
         };
         let others: usize = entries(&dir)?.filter(|(name, _)| *name != file).map(|(_, size)| size).sum();
         if others + key.len() + value.len() > MAX_STORAGE {
@@ -4283,7 +4505,12 @@ impl HostApi for PluginApi {
                 MAX_STORAGE >> 20
             )));
         }
-        write_entry(&dir, key, &value)
+        write_entry(&dir, key, &value)?;
+        let mut caches = self.shared.storage_cache.lock();
+        let cache = caches.entry(self.id().to_owned()).or_default();
+        cache.generation = cache.generation.wrapping_add(1);
+        cache.put(key, Some(value));
+        Ok(())
     }
 
     fn storage_keys(&self, prefix: &str) -> Result<Vec<String>, HostError> {
@@ -4910,10 +5137,7 @@ impl HostApi for PluginApi {
         // dialog (#3809).
         if self.pkg.manifest.capabilities.all().any(|cap| {
             matches!(cap, Capability::NetSetting { http: false, key: _ })
-                && self
-                    .setting_value(&setting_key(cap))
-                    .and_then(|v| setting_hosts(&v).ok())
-                    .is_some_and(|hosts| hosts.contains(host.as_str()))
+                && self.current_setting_hosts(&setting_key(cap)).is_ok_and(|hosts| hosts.contains(host.as_str()))
         }) {
             return Ok(None);
         }
@@ -5876,34 +6100,7 @@ impl HostApi for PluginApi {
     }
 
     fn setting(&self, root: Option<&Path>, key: &str) -> Option<String> {
-        let revision = self.shared.ui.revision();
-        let schema = {
-            let cached = self.shared.setting_schemas.read();
-            cached.get(self.id()).filter(|(rev, _)| *rev == revision).map(|(_, map)| map.clone())
-        };
-        let schema = match schema {
-            Some(cached) => cached,
-            None => {
-                let parsed: SettingSchemaMap = self
-                    .shared
-                    .ui
-                    .items(super::ui_points::SETTINGS, Some(self.id()))
-                    .into_iter()
-                    .find_map(|item| {
-                        serde_json::from_value::<Vec<super::ui_points::SettingSchema>>(
-                            item.decl.get("properties")?.clone(),
-                        )
-                        .ok()
-                    })
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|setting| (setting.key.clone(), setting))
-                    .collect();
-                let parsed = Arc::new(parsed);
-                self.shared.setting_schemas.write().insert(self.id().to_owned(), (revision, parsed.clone()));
-                parsed
-            }
-        };
+        let schema = self.setting_schemas();
         let setting = schema.get(key)?;
         let user = self.shared.workspace().and_then(|workspace| workspace.plugin_setting(self.id(), root, key));
         let value = user.as_ref().filter(|v| setting.accepts(v)).unwrap_or(&setting.default);

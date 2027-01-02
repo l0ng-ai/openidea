@@ -1,4 +1,5 @@
-/* PopupMenu: 6px vertical insets, 24px items with inset rounded selection, shortcuts right-aligned in secondary text. */
+/* PopupMenu: 6px vertical insets, 24px items with 1px outer insets (26px row pitch, as in IDEA) and inset rounded
+ * selection, shortcuts right-aligned in secondary text. */
 .popup {
   padding: 6px 0;
   min-width: 180px;
@@ -35,7 +36,7 @@
   align-items: center;
   gap: var(--space-1-5);
   height: var(--h-list-row);
-  margin: 0 6px;
+  margin: 1px 6px;
   padding: 0 8px 0 6px;
   border-radius: var(--radius-selection, 5px);
   color: var(--fg-strong);
@@ -187,9 +188,10 @@
 }
 
 :global(:root[data-form-factor="phone"]) .item {
-  /* A full-width row: the whole fingertip target is the row itself. */
+  /* A full-width row: the whole fingertip target is the row itself, with no outer insets. */
   min-height: var(--phone-hit, 44px);
   height: auto;
+  margin-block: 0;
   padding-block: var(--space-2);
 }
 :global(:root[data-form-factor="phone"]) .label {

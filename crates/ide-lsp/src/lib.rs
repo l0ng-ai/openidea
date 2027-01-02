@@ -24,6 +24,7 @@ mod flutter_outline;
 mod go_mod;
 mod go_scope;
 mod handler;
+mod idle;
 mod injections;
 mod inspect;
 mod java_build_coordinator;
@@ -41,6 +42,7 @@ mod notebook;
 mod phoxite;
 mod plugin_requests;
 mod pull;
+mod pydantic_field;
 mod python_lsp;
 mod razor;
 mod roslyn;
@@ -136,6 +138,10 @@ const USAGES_TIMEOUT: Duration = Duration::from_secs(300);
 const ACCESS_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_ACCESS_FILES: usize = 200;
 
+/// Above this many changes in one edit, sync the full document text instead of replaying every
+/// change through `DocText::apply` and forwarding thousands of incremental LSP events.
+const MAX_INCREMENTAL_CHANGES: usize = 256;
+
 fn did_change_content(
     sync: SyncKind,
     in_sync: bool,
@@ -178,6 +184,10 @@ pub type PrepareFn = dyn Fn(&LanguageServerConfig, &Path, &CancellationToken) + 
 pub type ServersFn = dyn Fn(&LanguageId, &[LanguageServerConfig]) -> Vec<LanguageServerConfig> + Send + Sync;
 /// Whether language servers may see a file edited without a project.
 pub type FileTrustFn = dyn Fn(&Path) -> bool + Send + Sync;
+/// Called before a manual restart of `server_name` (e.g. to clear cached tool probes).
+pub type RestartFn = dyn Fn(&str) + Send + Sync;
+/// Re-probes Dockerfile Buildx availability off the UI thread; returns `true` only on a state flip.
+pub type DockerfileProbeFn = dyn Fn(&Path) -> bool + Send + Sync;
 type JdtRecoveryFn = dyn Fn(DocId, VirtualDocumentContent, &dyn Fn() -> bool) + Send + Sync;
 
 struct Attached {
@@ -533,6 +543,9 @@ pub struct LspManager {
     config_hook: RwLock<Option<ConfigHook>>,
     prepare_hook: RwLock<Option<Arc<PrepareFn>>>,
     servers_hook: RwLock<Option<Arc<ServersFn>>>,
+    restart_hook: RwLock<Option<Arc<RestartFn>>>,
+    dockerfile_probe_hook: RwLock<Option<Arc<DockerfileProbeFn>>>,
+    dockerfile_probe_inflight: Arc<AtomicBool>,
     candidates_hook: RwLock<Option<Arc<CandidateFn>>>,
     excludes_hook: RwLock<Option<Arc<external_project::ExcludesFn>>>,
     /// Script libraries by contributor ([`Self::set_script_libraries`]).
@@ -985,6 +998,9 @@ impl LspManager {
             config_hook: RwLock::new(None),
             prepare_hook: RwLock::new(None),
             servers_hook: RwLock::new(None),
+            restart_hook: RwLock::new(None),
+            dockerfile_probe_hook: RwLock::new(None),
+            dockerfile_probe_inflight: Arc::new(AtomicBool::new(false)),
             candidates_hook: RwLock::new(None),
             excludes_hook: RwLock::new(None),
             script_libraries: Mutex::default(),
@@ -2574,10 +2590,10 @@ impl LspManager {
         let mut events: HashMap<u8, Vec<Value>> = HashMap::new();
         let text = Arc::make_mut(&mut d.text);
         let mut in_sync = true;
-        if had_swap {
-            // Both the local copy and the servers hold the revision's text.
-            // The workspace has already applied the edit: take its full text
-            // instead of replaying changes against the wrong content.
+        if had_swap || changes.len() > MAX_INCREMENTAL_CHANGES {
+            // Both the local copy and the servers hold the revision's text when `had_swap` is
+            // set; for a huge edit batch, replaying every change into `DocText` and sending
+            // thousands of incremental LSP events is O(E * N) here and in the server.
             text.set(&full_text());
             in_sync = false;
         } else {
@@ -2769,6 +2785,7 @@ impl LspManager {
             }
         }
         let asmdef_path = ide_language::unity_asmdef::kind_for_path(&d.path).is_some().then(|| d.path.clone());
+        let is_dockerfile = d.language.as_str() == "dockerfile";
         drop(docs);
         for (server, generation) in recheck {
             self.resync_documents_except(&server, generation, Some(doc));
@@ -2780,6 +2797,34 @@ impl LspManager {
         self.schedule_pull(doc, None, Duration::ZERO);
         self.pull_dependents(doc);
         self.go_mod_saved(doc);
+        if is_dockerfile {
+            self.refresh_dockerfile_probe_soon();
+        }
+    }
+
+    /// Re-probes Docker/Buildx availability in the background on Dockerfile saves (single-flight);
+    /// reconfigures servers only when the probe reports an online/offline state flip.
+    fn refresh_dockerfile_probe_soon(&self) {
+        let Some(hook) = self.dockerfile_probe_hook.read().clone() else { return };
+        let Some(me) = self.me.upgrade() else { return };
+        if self.dockerfile_probe_inflight.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            return;
+        }
+        let inflight = self.dockerfile_probe_inflight.clone();
+        let root = self.project_root.clone();
+        self.runtime.spawn(async move {
+            struct Guard(Arc<AtomicBool>);
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    self.0.store(false, Ordering::Release);
+                }
+            }
+            let _guard = Guard(inflight);
+            let flipped = tokio::task::spawn_blocking(move || hook(&root)).await.unwrap_or(false);
+            if flipped {
+                me.reconfigure_soon();
+            }
+        });
     }
 
     pub fn did_close(&self, doc: DocId) {
@@ -2816,6 +2861,13 @@ impl LspManager {
             self.notify_svelte_ts_or_js(&d.language, &d.canonical, None);
         }
         for a in &d.servers {
+            {
+                let mut usage = a.server.usage.lock();
+                usage.last = std::time::Instant::now();
+                if d.path.is_absolute() {
+                    usage.file = Some((d.path.clone(), d.language.clone()));
+                }
+            }
             self.forget_pulled(&a.server, &d.path, a.server.running().as_ref());
             let Some(run) = a.server.running() else { continue };
             if a.opened_gen == Some(run.generation)
@@ -3003,6 +3055,7 @@ impl LspManager {
             cancel.cloned()
         };
         let stamp = self.injected_request_stamp(&params);
+        t.server.usage.lock().last = std::time::Instant::now();
         let fut = async {
             let mut value = t.run.peer.request::<Value, Value>(method, params, cancel).await?;
             virtual_doc::normalize_uris(&mut value);
@@ -4829,13 +4882,15 @@ impl LspManager {
         query: &str,
         cancel: CancellationToken,
     ) -> IdeResult<Vec<WorkspaceSymbol>> {
+        let resumed = self.resume_for_symbols(&servers, &cancel).await;
+        let timeout = if resumed { idle::RESUMED_TIMEOUT } else { DEFAULT_TIMEOUT };
         let targets = self.ready_targets(&servers, |c| c.has("workspaceSymbolProvider")).await;
         if targets.is_empty() {
             return Err(unsupported(&servers, "workspace symbols"));
         }
         let requests = targets.iter().map(|t| {
             let cancel = &cancel;
-            async move { (t, self.target_symbols(t, query, cancel, DEFAULT_TIMEOUT).await) }
+            async move { (t, self.target_symbols(t, query, cancel, timeout).await) }
         });
         let mut out = Outcome::new();
         for (t, r) in join_all(requests).await {
@@ -5060,21 +5115,26 @@ impl LspManager {
     }
 
     /// Go to Source Definition: the JavaScript implementation of what `pos` refers to, not its
-    /// `.d.ts` declaration (vtsls' `typescript.goToSourceDefinition`).
+    /// `.d.ts` declaration (vtsls' `typescript.goToSourceDefinition`; web-ls and TypeScript 7
+    /// have a request of their own).
     pub async fn source_definition(&self, doc: DocId, pos: Pos, cancel: CancellationToken) -> IdeResult<Vec<Location>> {
-        let (t, result) = self
-            .vtsls_command(
-                doc,
-                "typescript.goToSourceDefinition",
-                |snap, t| Some(json!([snap.uri, snap.position(t, pos)])),
-                Some(&cancel),
-            )
-            .await?;
-        let locs: Vec<lsp::Location> = serde_json::from_value::<Option<_>>(result)
-            .map_err(|e| IdeError::internal(format!("typescript.goToSourceDefinition: {e}")))?
-            .unwrap_or_default();
+        const COMMAND: &str = "typescript.goToSourceDefinition";
+        let by_request =
+            |c: &ServerCaps| c.restriction.definition() && c.has_sub("experimental", "customSourceDefinitionProvider");
+        let by_command = |c: &ServerCaps| c.commands().iter().any(|c| c == COMMAND);
+        let feature = "go to source definition";
+        let (snap, targets) = self.doc_targets(doc, feature, |c| by_request(c) || by_command(c)).await?;
+        let (asked, others): (Vec<_>, Vec<_>) = targets.into_iter().partition(|t| by_request(&t.caps()));
+        if !asked.is_empty() {
+            let method = "custom/textDocument/sourceDefinition";
+            return self.goto_in(&snap, &asked, method, pos, Some(&cancel), None).await;
+        }
+        let t = others.iter().find(|t| t.server.name == "vtsls").ok_or_else(|| unsupported(&snap.servers, feature))?;
+        let params = json!({ "command": COMMAND, "arguments": [snap.uri, snap.position(t, pos)] });
+        let locs: Option<Vec<lsp::Location>> =
+            self.call(t, "workspace/executeCommand", params, Some(&cancel), LONG_TIMEOUT).await?;
         let conv = self.conv(t.enc());
-        Ok(locs.iter().filter_map(|l| conv.location(l)).collect())
+        Ok(locs.iter().flatten().filter_map(|l| conv.location(l)).collect())
     }
 
     /// Opens the `tsconfig.json` / `jsconfig.json` of `doc`'s project, or the TS Server log:
@@ -5885,6 +5945,16 @@ impl LspManager {
             self.configuration_cache.lock().invalidate_paths();
         }
         let servers: Vec<Arc<Server>> = self.servers.lock().clone();
+        if servers.iter().any(|s| s.name == xml_catalog::SERVER && only.is_none_or(|ids| ids.contains(&s.id)))
+            && (created.iter().chain(removed).any(|path| xml_catalog::affects_catalog(path))
+                || modified.iter().any(|path| xml_catalog::is_spring_schemas(path)))
+            && let Some(me) = self.me.upgrade()
+        {
+            me.reconfigure_soon();
+        }
+        for server in &servers {
+            server.idle_files_changed(self.sink(), modified.iter().chain(removed));
+        }
         let reload = if servers.iter().any(|s| s.name == roslyn::NAME) {
             roslyn::projects_under_new_editorconfigs(created)
         } else {
@@ -6204,7 +6274,7 @@ impl LspManager {
         opened.hold(&path_to_snapshot, language, text);
         let params = json!({
             "textDocument": { "uri": opened.files[0].1 },
-            "options": { "tabSize": options.tab_size, "insertSpaces": options.insert_spaces },
+            "options": jdtls::format_request_options(&target.server.effective_config(), &options),
         });
         let edits: Option<Vec<lsp::TextEdit>> =
             self.call(target, "textDocument/formatting", params, None, DEFAULT_TIMEOUT).await?;
@@ -6233,7 +6303,7 @@ impl LspManager {
         let t = &targets[0];
         let mut params = json!({
             "textDocument": snap.ident(),
-            "options": { "tabSize": options.tab_size, "insertSpaces": options.insert_spaces },
+            "options": jdtls::format_request_options(&t.server.effective_config(), &options),
         });
         if let Some(r) = range {
             params["range"] = json!(snap.range(t, r));
@@ -6270,7 +6340,7 @@ impl LspManager {
             match r {
                 Ok(hints) => {
                     let conv = self.conv(t.enc());
-                    let tsserver = t.server.config.tsserver_project;
+                    let all_parameters = t.server.config.tsserver_project || t.server.name == "web-ls";
                     let text = snap.text.as_str();
                     let acc = out.value.get_or_insert_with(Vec::new);
                     acc.extend(
@@ -6280,7 +6350,7 @@ impl LspManager {
                             .map(|h| convert::inlay_hint(&conv, &snap.path, h))
                             // The TypeScript servers send all parameter names: keep WebStorm's.
                             .filter(|h| {
-                                !tsserver
+                                !all_parameters
                                     || h.kind != InlayKind::Parameter
                                     || ts_parameter_hints::shown_at(&text[snap.text.byte_offset(h.position)..])
                             }),
@@ -7353,6 +7423,14 @@ impl LspManager {
         *self.servers_hook.write() = Some(Arc::from(hook));
     }
 
+    pub fn set_restart_hook(&self, hook: Box<RestartFn>) {
+        *self.restart_hook.write() = Some(Arc::from(hook));
+    }
+
+    pub fn set_dockerfile_probe_hook(&self, hook: Box<DockerfileProbeFn>) {
+        *self.dockerfile_probe_hook.write() = Some(Arc::from(hook));
+    }
+
     /// The server's base configuration with the settings hook applied.
     fn configured(&self, server: &Server) -> LanguageServerConfig {
         let mut cfg = server.config.clone();
@@ -7382,7 +7460,7 @@ impl LspManager {
             compose::configure_yaml_compose_schemas(&mut cfg, &self.open_compose_files());
         }
         if cfg.name == xml_catalog::SERVER {
-            xml_catalog::configure_lemminx_catalogs(&mut cfg);
+            xml_catalog::configure_lemminx_catalogs(&mut cfg, &self.project_root);
         }
         cfg
     }
@@ -7780,6 +7858,9 @@ impl LspManager {
                     s.root.display()
                 )));
             }
+            if let Some(hook) = self.restart_hook.read().clone() {
+                hook(&s.name);
+            }
             if s.generation() == 0 {
                 return Ok(());
             }
@@ -7790,6 +7871,11 @@ impl LspManager {
             self.detach_shadowed_fallbacks().await;
             s
         };
+        if matches!(s.name.as_str(), dockerfile::LEGACY_SERVER | dockerfile::MODERN_SERVER)
+            && let Some(me) = self.me.upgrade()
+        {
+            me.reconfigure_soon();
+        }
         match s.wait_ready(Duration::from_secs(60)).await {
             Some(_) => Ok(()),
             // Still importing the project: the restart worked, the server is just not ready yet.

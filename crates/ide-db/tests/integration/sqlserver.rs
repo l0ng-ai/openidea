@@ -140,7 +140,7 @@ async fn sqlserver_submits_binary_keys_and_values_as_bytes() {
     let edits = [
         ide_db::DbRowEdit::Update {
             key: vec![cell("id", "0x0102")],
-            values: vec![cell("name", "renamed"), cell("data", "0xCAFF")],
+            values: vec![cell("name", "O'林"), cell("data", "0xCAFF")],
         },
         ide_db::DbRowEdit::Delete { key: vec![cell("id", "0x0304")] },
     ];
@@ -154,7 +154,7 @@ async fn sqlserver_submits_binary_keys_and_values_as_bytes() {
         )
         .await
         .unwrap();
-    assert_eq!(r.rows, [["0x0102", "renamed", "0xCAFF"].map(|v| Some(v.to_owned()))]);
+    assert_eq!(r.rows, [["0x0102", "O'林", "0xCAFF"].map(|v| Some(v.to_owned()))]);
     db.execute("s", &format!("DROP TABLE dbo.{table}"), 1, &c).await.unwrap();
 }
 
@@ -650,5 +650,53 @@ async fn sqlserver_lists_server_and_database_objects() {
         format!("DROP LOGIN {name}"),
     ] {
         db.execute("s", &stmt, 1, &c).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn sqlserver_tells_computed_and_generated_columns() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp).await else { return };
+    let c = CancellationToken::new();
+    let schema = format!("oi_generated_{}", std::process::id());
+    for stmt in [
+        format!("CREATE SCHEMA {schema}"),
+        format!(
+            "CREATE TABLE {schema}.orders (id int IDENTITY PRIMARY KEY, price int, doubled AS price * 2, \
+             total AS price * 3 PERSISTED, note varchar(10) CONSTRAINT {schema}_note DEFAULT 'new')"
+        ),
+    ] {
+        db.execute("s", &stmt, 10, &c).await.unwrap();
+    }
+    let orders = db.table_details("s", &schema, "orders").await.unwrap();
+    assert_eq!(crate::common::computed_and_generated(&orders), (vec!["doubled", "total"], vec!["id"]));
+    assert_eq!(orders.columns[4].default_constraint, Some(format!("{schema}_note")));
+    for stmt in [format!("DROP TABLE {schema}.orders"), format!("DROP SCHEMA {schema}")] {
+        db.execute("s", &stmt, 10, &c).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn sqlserver_tells_expressions_and_identity_seeds() {
+    let tmp = tempfile::tempdir().unwrap();
+    let Some(db) = manager(&tmp).await else { return };
+    let c = CancellationToken::new();
+    let schema = format!("oi_expression_{}", std::process::id());
+    for stmt in [
+        format!("CREATE SCHEMA {schema}"),
+        format!(
+            "CREATE TABLE {schema}.orders (id int IDENTITY(1000, 5), price int, doubled AS price * 2, \
+             total AS price * 3 PERSISTED)"
+        ),
+    ] {
+        db.execute("s", &stmt, 10, &c).await.unwrap();
+    }
+    let orders = db.table_details("s", &schema, "orders").await.unwrap();
+    assert_eq!(
+        crate::common::filled_columns(&orders),
+        ["id Always 1000, 5", "doubled Virtual ([price]*(2))", "total Stored ([price]*(3))"]
+    );
+    for stmt in [format!("DROP TABLE {schema}.orders"), format!("DROP SCHEMA {schema}")] {
+        db.execute("s", &stmt, 10, &c).await.unwrap();
     }
 }

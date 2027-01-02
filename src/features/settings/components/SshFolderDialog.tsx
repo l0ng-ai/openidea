@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import clsx from "clsx";
-import { call, commands, type RemoteEntry } from "@/platform/ipc";
+import type { RemoteEntry } from "@/platform/ipc";
 import { useTx } from "@/platform/i18n";
 import { Button, Dialog, Icon, IconButton, Input, T } from "@/ui";
+import { useSshMachine } from "../model/sshMachine";
 import { parentPath } from "../pages/runTargetsPaths";
 import styles from "./SshFolderDialog.module.css";
 
@@ -26,6 +27,7 @@ export function SshFolderDialog({
   onChoose: (path: string) => void;
 }) {
   const tx = useTx();
+  const machine = useSshMachine();
   const [path, setPath] = useState(initial || "~");
   const [pathText, setPathText] = useState(initial || "~");
   const [entries, setEntries] = useState<RemoteEntry[] | null>(null);
@@ -37,7 +39,7 @@ export function SshFolderDialog({
 
   useEffect(() => {
     let live = true;
-    call(commands.remoteList({ kind: "sftp", ssh: sshConfig }, request.path)).then(
+    machine.list(sshConfig, request.path).then(
       (list) => {
         if (!live) return;
         setEntries(list.filter((e) => e.isDir).sort((a, b) => a.name.localeCompare(b.name)));
@@ -53,7 +55,7 @@ export function SshFolderDialog({
     return () => {
       live = false;
     };
-  }, [sshConfig, request]);
+  }, [machine, sshConfig, request]);
 
   const go = useCallback((next: string) => {
     setEntries(null);
@@ -66,14 +68,14 @@ export function SshFolderDialog({
   const retry = () => go(path);
   const trust = async () => {
     try {
-      await call(commands.sshTrustHost(sshConfig));
+      await machine.trustHost(sshConfig);
       retry();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
   };
   const sendSecret = async () => {
-    await commands.sshSetSecret(sshConfig, secret, saveSecret);
+    await machine.setSecret(sshConfig, secret, saveSecret);
     setSecret("");
     retry();
   };

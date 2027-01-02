@@ -119,6 +119,12 @@ pub fn project_current(host: &Host, window: &str) -> Option<ProjectInfo> {
     host.project(window).ok().filter(|p| !p.light).map(|p| info(&p))
 }
 
+/// A local image in the project to use when no custom icon is set, as a data URL.
+#[command(trust = always)]
+pub async fn project_detect_icon(root: PathBuf) -> IdeResult<Option<String>> {
+    super::blocking_value(move || ide_workspace::project_icon::detect(&root)).await
+}
+
 /// Whether another window (a desktop window, a paired phone) shows this window's project too:
 /// leaving it then stops none of its processes or agent tasks.
 #[command(trust = always)]
@@ -146,7 +152,10 @@ fn settings_for_window(host: &Host, window: &str) -> Settings {
 #[command(trust = always, desktop_body = async)]
 pub async fn settings_get(host: &Arc<Host>, window: &str) -> Settings {
     let (h, window) = (host.clone(), window.to_owned());
-    host.runtime.spawn_blocking(move || settings_for_window(&h, &window)).await.expect("settings_get worker")
+    host.runtime
+        .spawn_blocking(ide_ssh::secrets::for_caller(move || settings_for_window(&h, &window)))
+        .await
+        .expect("settings_get worker")
 }
 
 /// Defaults plus the global layer, without any project's values: what new
@@ -155,7 +164,9 @@ pub async fn settings_get(host: &Arc<Host>, window: &str) -> Settings {
 pub async fn settings_get_global(host: &Arc<Host>) -> Settings {
     let h = host.clone();
     host.runtime
-        .spawn_blocking(move || h.with_settings_sync_password(h.with_proxy_password(h.global_settings.effective())))
+        .spawn_blocking(ide_ssh::secrets::for_caller(move || {
+            h.with_settings_sync_password(h.with_proxy_password(h.global_settings.effective()))
+        }))
         .await
         .expect("settings_get_global worker")
 }
@@ -542,7 +553,7 @@ pub fn record_recent(recent: &ide_workspace::RecentProjects, project: &Project) 
     Ok(())
 }
 
-/// File › Rename Project…: the display name of `window`'s project; an empty `name` restores the
+/// The display name of `window`'s project; an empty `name` restores the
 /// folder name. A workspace container renames the workspace, else it is stored in project settings.
 pub fn rename(host: &Host, window: &str, name: &str) -> IdeResult<Arc<Project>> {
     let project = host.project(window)?;
@@ -1094,6 +1105,14 @@ pub async fn workspace_create(
     .await
 }
 
+/// File › Rename Project…: the project's display name (title bar, recent projects); an empty
+/// `name` restores the folder name.
+#[command(trust = always, desktop_body = async)]
+pub async fn project_rename(host: &Arc<Host>, window: &str, name: String) -> IdeResult<ProjectInfo> {
+    let (h, window) = (host.clone(), window.to_owned());
+    host.blocking(move || rename(&h, &window, &name).map(|project| info(&project))).await
+}
+
 /// Manage Workspace: renames the window's workspace and sets its projects.
 #[command(trust = always, desktop_body = async)]
 pub async fn workspace_update(
@@ -1125,6 +1144,8 @@ ide_command::domain!(
     gh_set_project_account,
     open_project,
     project_current,
+    project_detect_icon,
+    project_rename,
     project_roots,
     project_shared,
     project_trust_list,

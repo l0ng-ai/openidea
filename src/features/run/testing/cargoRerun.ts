@@ -5,7 +5,7 @@ const CARGO_VALUES = new Set(
   (
     "-p --package --exclude --bin --example --test --bench -F --features --target --target-dir --profile " +
     "--cargo-profile -j --jobs --build-jobs --message-format --cargo-message-format --color --config -Z -C " +
-    "--manifest-path --lockfile-path -P -E --filterset --filter-expr --run-ignored --partition --test-threads " +
+    "-m --manifest-path --lockfile-path -P -E --filterset --filter-expr --run-ignored --partition --test-threads " +
     "--retries --flaky-result --max-fail --no-tests --failure-output --success-output --status-level " +
     "--final-status-level --show-progress --archive-file --config-file --user-config-file --tool-config-file"
   ).split(" "),
@@ -29,11 +29,15 @@ function optionsOf(args: string[], values: ReadonlySet<string>, keepFilters = fa
   for (let i = 0; i < args.length; i++) {
     const a = args[i]!;
     if (!keepFilters && !a.startsWith("-")) continue;
-    const value = values.has(a) ? args[i + 1] : undefined;
+    // `-rp app` is `-r -p app`.
+    const value = values.has(a.replace(/^-[qrv]+(?=\w$)/, "-")) ? args[i + 1] : undefined;
     out.push(value === undefined || value.startsWith("-") ? [a] : [a, args[++i]!]);
   }
   return out;
 }
+
+/** What follows a cargo subcommand, up to `--`: options with their values, and positional arguments alone. */
+export const cargoArguments = (args: string[]): Option[] => optionsOf(args, CARGO_VALUES, true);
 
 /** Cargo unions target selectors. An explicit gutter target replaces the base selection. */
 export function withoutCargoTargets(args: string[]): string[] {

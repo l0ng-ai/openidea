@@ -373,6 +373,7 @@ pub async fn start(config: WebServerConfig, base: PathBuf) -> IdeResult<RunningW
     }));
     host.mcp.set_stdio_link(base.join("bin").join("openidea-server"));
     host.mcp_background.serve_none();
+    host.claude_ide.enable(&host);
     host.mcp.apply(&host);
 
     if let Some(root) = std::env::var_os(crate::trust::TRUSTED_ROOT_ENV)
@@ -595,7 +596,7 @@ fn is_endpoint(path: &str, suffix: &str) -> bool {
     clean == suffix || clean.ends_with(suffix)
 }
 
-fn constant_time_eq(a: &str, b: &str) -> bool {
+pub(crate) fn constant_time_eq(a: &str, b: &str) -> bool {
     let (a, b) = (a.as_bytes(), b.as_bytes());
     if a.len() != b.len() {
         return false;

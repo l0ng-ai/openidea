@@ -189,7 +189,7 @@ export const httpParser: StreamParser<State> = {
     if (state.part === "start") {
       state.part = "rest";
 
-      if (stream.match(/^\s*(<>|>>!?|>|<)\s/)) {
+      if (stream.match(/^\s*(<>|>>!?|>|<@?)\s/)) {
         stream.skipToEnd();
         return "meta";
       }

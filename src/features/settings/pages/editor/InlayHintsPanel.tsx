@@ -1,11 +1,19 @@
 import { useState } from "react";
 import { monoFontFamily } from "@/platform/fonts";
 import { useTx } from "@/platform/i18n";
-import { List, T } from "@/ui";
+import { Icon, List, T, type IconName } from "@/ui";
 import { SearchLabel, Toggle } from "../../components/Form";
 import { useSearchQuery, useSetting } from "../../components/context";
 import { labelMatches, queryTerms } from "../../model/pages";
 import styles from "./InlayHintsPanel.module.css";
+
+interface Example {
+  id: string;
+  label: string;
+  language: string;
+  file: string;
+  parts: readonly (string | { annotation: string } | { icon: IconName })[];
+}
 
 const EXAMPLES = [
   {
@@ -41,13 +49,20 @@ const EXAMPLES = [
     ],
   },
   {
+    id: "urlPaths",
+    label: "URL paths",
+    language: "java",
+    file: "OrderController.java",
+    parts: ["@GetMapping(", { icon: "web" }, '"/orders")\npublic List<Order> orders() {\n    return service.all();\n}'],
+  },
+  {
     id: "other",
     label: "Other hints (chaining, closing labels…)",
     language: "go",
     file: "retry.go",
     parts: ["package retry\n\nconst delay = 5 * 60", { annotation: "= 300" }],
   },
-] as const;
+] as const satisfies readonly Example[];
 
 export const inlayHintLabels = EXAMPLES.map((example) => example.label);
 
@@ -107,12 +122,15 @@ export function InlayHintsPanel() {
               {example.parts.map((part, i) =>
                 typeof part === "string"
                   ? part
-                  : showHint && (
+                  : showHint &&
+                    ("icon" in part ? (
+                      <Icon className={styles.icon} name={part.icon} size={14} key="icon" />
+                    ) : (
                       // oxlint-disable-next-line react/no-array-index-key -- annotations can repeat; position is the identity
                       <span className={styles.hint} key={i}>
                         {part.annotation}
                       </span>
-                    ),
+                    )),
               )}
             </code>
           </pre>

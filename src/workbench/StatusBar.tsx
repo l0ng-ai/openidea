@@ -177,6 +177,7 @@ export function StatusBar({ lightEdit = false }: { lightEdit?: boolean }) {
     <footer
       ref={barRef}
       className={styles.bar}
+      data-status-bar=""
       aria-label={tx("Status bar")}
       onContextMenu={(e) => {
         if (e.defaultPrevented) return;

@@ -286,7 +286,12 @@ test("matches Preview Only typography and block styling in Live Preview", async 
         h1Code: { fontFamily: h1Code.fontFamily, fontSize: h1Code.fontSize, fontWeight: h1Code.fontWeight },
         strong: { fontWeight: strong.fontWeight },
         code: { fontFamily: code.fontFamily, fontSize: code.fontSize },
-        link: { textDecorationLine: link.textDecorationLine },
+        link: {
+          textDecorationLine: link.textDecorationLine,
+          textDecorationThickness: link.textDecorationThickness,
+          textUnderlineOffset: link.textUnderlineOffset,
+          textDecorationColor: link.textDecorationColor,
+        },
         list: { paddingInlineStart: list.paddingInlineStart, itemPitch },
         quote: { opacity: quote.opacity, paddingTop: quote.paddingTop, paddingBottom: quote.paddingBottom },
         th: { fontSize: th.fontSize, fontWeight: th.fontWeight, paddingTop: th.paddingTop },
@@ -305,7 +310,41 @@ test("matches Preview Only typography and block styling in Live Preview", async 
   expect(liveMetrics).toEqual(previewMetrics);
   expect(liveMetrics.h1.fontWeight).toBe("700");
   expect(liveMetrics.strong.fontWeight).toBe("700");
-  expect(liveMetrics.link.textDecorationLine).toBe("none");
+  expect(liveMetrics.link.textDecorationLine).toBe("underline");
+  expect(liveMetrics.link.textDecorationThickness).toBe("1px");
+
+  // Hovering a link strengthens its muted hairline underline to full currentColor.
+  const liveLink = page.locator('[data-markdown-rich-editor] [role="textbox"][aria-label="Rich Markdown editor"] li a');
+  const restDecoration = await liveLink.evaluate((el) => ({
+    color: getComputedStyle(el).color,
+    decorationColor: getComputedStyle(el).textDecorationColor,
+  }));
+  expect(restDecoration.decorationColor).not.toBe(restDecoration.color);
+  await liveLink.hover();
+  const hoverDecoration = await liveLink.evaluate((el) => ({
+    color: getComputedStyle(el).color,
+    decorationColor: getComputedStyle(el).textDecorationColor,
+  }));
+  expect(hoverDecoration.decorationColor).toBe(hoverDecoration.color);
+});
+
+test("keeps image-only badge links un-underlined in Preview Only and Live Preview", async ({ workbench: page }) => {
+  const badge =
+    "data:image/svg+xml;utf8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2260%22%20height%3D%2218%22%3E%3Crect%20width%3D%2260%22%20height%3D%2218%22%20fill%3D%22%232f855a%22%2F%3E%3C%2Fsvg%3E";
+  await openSample(page, `[Text link](https://example.com) and [![badge](${badge})](https://example.com/ci)\n`);
+
+  const check = async (rootSelector: string) => {
+    const links = page.locator(`${rootSelector} a`);
+    await expect(links).toHaveCount(2);
+    const lines = await links.evaluateAll((els) => els.map((el) => getComputedStyle(el).textDecorationLine));
+    expect(lines).toEqual(["underline", "none"]);
+  };
+
+  await page.getByRole("button", { name: "Preview Only", exact: true }).click();
+  await check('[role="document"][aria-label="Markdown preview"]');
+
+  await page.getByRole("button", { name: "Live Preview", exact: true }).click();
+  await check('[data-markdown-rich-editor] [role="textbox"][aria-label="Rich Markdown editor"]');
 });
 
 test("retains the reading position when switching between Preview Only and Live Preview", async ({
@@ -527,6 +566,212 @@ test("switches Markdown layout from an inactive split while a non-text tab is ac
 
   await expect(liveBtn).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("[data-markdown-rich-editor]")).toBeVisible();
+});
+
+test("edits hyperlinks in place via the anchored Preview Pill and Dual-Field Edit Card", async ({
+  workbench: page,
+}) => {
+  const sample = [
+    "# Service Runbook",
+    "",
+    "Monitor telemetry on dashboard [`dash-42`](https://example.com/dashboard/dash-42) or read [API Guide](./docs/api.md).",
+    "",
+    "## Alerts",
+    "",
+    "Jump to [Alerts](#alerts) for escalation steps.",
+    "",
+  ].join("\n");
+
+  await openSample(page, sample);
+  await page.getByRole("button", { name: "Live Preview", exact: true }).click();
+  const rich = page.locator("[data-markdown-rich-editor]");
+  await expect(rich).toBeVisible();
+
+  const codeLink = rich.locator('a[href="https://example.com/dashboard/dash-42"]');
+  await expect(codeLink).toBeVisible();
+  await codeLink.click();
+
+  // State 1: non-modal Preview Pill anchored directly beside the clicked link.
+  const previewPill = page.locator("[data-link-preview-pill]");
+  await expect(previewPill).toBeVisible();
+  await expect(previewPill.getByRole("button", { name: "https://example.com/dashboard/dash-42" })).toBeVisible();
+
+  const linkBox = (await codeLink.boundingBox())!;
+  const pillBox = (await previewPill.boundingBox())!;
+  expect(Math.abs(pillBox.y - (linkBox.y + linkBox.height))).toBeLessThan(24);
+
+  if (EVIDENCE) {
+    await page.screenshot({ path: `${EVIDENCE}/p1-after-preview-light.png`, animations: "disabled" });
+  }
+
+  // State 2: Edit Card opens anchored to the same link with both Text and Link fields.
+  await previewPill.getByRole("button", { name: "Edit link" }).click();
+  const dialog = page.getByRole("dialog", { name: "Edit link" });
+  await expect(dialog).toBeVisible();
+
+  const textInput = dialog.getByLabel("Link text");
+  const urlInput = dialog.getByLabel("Link URL");
+  await expect(textInput).toHaveValue("dash-42");
+  await expect(urlInput).toHaveValue("https://example.com/dashboard/dash-42");
+  await expect(urlInput).toBeFocused();
+
+  const dialogBox = (await dialog.boundingBox())!;
+  expect(Math.abs(dialogBox.y - (linkBox.y + linkBox.height))).toBeLessThan(24);
+
+  if (EVIDENCE) {
+    await page.screenshot({ path: `${EVIDENCE}/p1-after-edit-light.png`, animations: "disabled" });
+
+    await page.evaluate(async () => {
+      const themePath = "/src/workbench/theme.ts";
+      await (await import(/* @vite-ignore */ themePath)).setTheme("dark");
+    });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await page.screenshot({ path: `${EVIDENCE}/p1-after-edit-dark.png`, animations: "disabled" });
+
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    await page.evaluate(() => window.getSelection()?.removeAllRanges());
+    await codeLink.click();
+    await expect(previewPill).toBeVisible();
+    await page.screenshot({ path: `${EVIDENCE}/p1-after-preview-dark.png`, animations: "disabled" });
+
+    await page.evaluate(async () => {
+      const themePath = "/src/workbench/theme.ts";
+      await (await import(/* @vite-ignore */ themePath)).setTheme("light");
+    });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    await previewPill.getByRole("button", { name: "Edit link" }).click();
+    await expect(dialog).toBeVisible();
+  }
+
+  // Edit both text and URL together; nested inline code mark is preserved.
+  await textInput.fill("dash-99");
+  await urlInput.fill("https://example.com/dashboard/dash-99");
+  await urlInput.press("Enter");
+  await expect(dialog).toHaveCount(0);
+
+  const updatedLink = rich.locator('a[href="https://example.com/dashboard/dash-99"]');
+  await expect(updatedLink).toHaveText("dash-99");
+  await expect(updatedLink.locator("code")).toHaveText("dash-99");
+
+  // Mod+K inserts a new link at the caret.
+  const heading = rich.locator("h2", { hasText: "Alerts" });
+  await heading.click();
+  await page.keyboard.press(LINE_END_KEY);
+  await page.keyboard.type(" ");
+  await page.keyboard.press("Meta+Shift+u");
+  const insertDialog = page.getByRole("dialog", { name: "Insert link" });
+  await expect(insertDialog).toBeVisible();
+  const insertText = insertDialog.getByLabel("Link text");
+  await expect(insertText).toBeFocused();
+  await insertText.fill("Runbook");
+  await insertText.press("Enter");
+  const insertUrl = insertDialog.getByLabel("Link URL");
+  await expect(insertUrl).toBeFocused();
+  await insertUrl.fill("./runbook.md");
+  await insertUrl.press("Enter");
+  await expect(insertDialog).toHaveCount(0);
+
+  // Synced back cleanly to the backing CodeMirror Markdown document.
+  const rawSource = await page.evaluate(async () => {
+    const apiModule = "/src/editor/api.ts";
+    const { editorsFor } = await import(/* @vite-ignore */ apiModule);
+    return editorsFor("/dev/acme-api/README.md")[0]?.view.state.doc.toString() ?? "";
+  });
+  expect(rawSource).toContain("[`dash-99`](https://example.com/dashboard/dash-99)");
+  expect(rawSource).toContain("## Alerts [Runbook](./runbook.md)");
+});
+
+test("autocompletes #headings and relative ./ files inside the Live Preview Link Editor", async ({
+  workbench: page,
+}) => {
+  const sample = ["# Service Runbook", "", "## Telemetry Overview", "", "## Escalation Steps", "", "See ", ""].join(
+    "\n",
+  );
+
+  await openSample(page, sample);
+  await page.evaluate(async () => {
+    const backendModule = "/src/editor/core/backend.ts";
+    const { docBackend } = await import(/* @vite-ignore */ backendModule);
+    docBackend().files.set("/dev/acme-api/docs/architecture.md", "# Architecture\n");
+    docBackend().files.set("/dev/acme-api/docs/oncall.md", "# On-Call\n");
+  });
+
+  await page.getByRole("button", { name: "Live Preview", exact: true }).click();
+  const rich = page.locator("[data-markdown-rich-editor]");
+  await expect(rich).toBeVisible();
+
+  const para = rich.locator("p", { hasText: "See" });
+  await para.click();
+  await page.keyboard.press(LINE_END_KEY);
+  await page.keyboard.press("Meta+Shift+u");
+
+  const dialog = page.getByRole("dialog", { name: "Insert link" });
+  await expect(dialog).toBeVisible();
+  const textInput = dialog.getByLabel("Link text");
+  const urlInput = dialog.getByLabel("Link URL");
+
+  // Type `#` to autocomplete in-document headings.
+  await urlInput.click();
+  await urlInput.fill("#");
+  const listbox = dialog.getByRole("listbox", { name: "Link suggestions" });
+  await expect(listbox).toBeVisible();
+  await expect(listbox.getByRole("option")).toHaveCount(3);
+
+  if (EVIDENCE) {
+    await page.screenshot({ path: `${EVIDENCE}/p2-headings-light.png`, animations: "disabled" });
+    await page.evaluate(async () => {
+      const themePath = "/src/workbench/theme.ts";
+      await (await import(/* @vite-ignore */ themePath)).setTheme("dark");
+    });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await page.screenshot({ path: `${EVIDENCE}/p2-headings-dark.png`, animations: "disabled" });
+    await page.evaluate(async () => {
+      const themePath = "/src/workbench/theme.ts";
+      await (await import(/* @vite-ignore */ themePath)).setTheme("light");
+    });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  }
+
+  // First Escape closes only the suggestions list; dialog remains open.
+  await urlInput.press("Escape");
+  await expect(listbox).toHaveCount(0);
+  await expect(dialog).toBeVisible();
+
+  // Type `./` to browse relative folders/files and drill into `./docs/`.
+  await urlInput.fill("./");
+  await expect(listbox).toBeVisible();
+  await expect(listbox.getByRole("option", { name: /docs\// })).toBeVisible();
+  if (EVIDENCE) {
+    await page.screenshot({ path: `${EVIDENCE}/p2-files-light.png`, animations: "disabled" });
+  }
+  await listbox.getByRole("option", { name: /docs\// }).click();
+  await expect(urlInput).toHaveValue("./docs/");
+  await expect(listbox.getByRole("option", { name: /architecture\.md/ })).toBeVisible();
+  if (EVIDENCE) {
+    await page.evaluate(async () => {
+      const themePath = "/src/workbench/theme.ts";
+      await (await import(/* @vite-ignore */ themePath)).setTheme("dark");
+    });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await page.screenshot({ path: `${EVIDENCE}/p2-files-dark.png`, animations: "disabled" });
+    await page.evaluate(async () => {
+      const themePath = "/src/workbench/theme.ts";
+      await (await import(/* @vite-ignore */ themePath)).setTheme("light");
+    });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  }
+  await listbox.getByRole("option", { name: /architecture\.md/ }).click();
+  await expect(urlInput).toHaveValue("./docs/architecture.md");
+  await expect(textInput).toHaveValue("architecture.md");
+  await urlInput.press("Enter");
+  await expect(dialog).toHaveCount(0);
+
+  const rawSource = await page.evaluate(async () => {
+    const apiModule = "/src/editor/api.ts";
+    const { editorsFor } = await import(/* @vite-ignore */ apiModule);
+    return editorsFor("/dev/acme-api/README.md")[0]?.view.state.doc.toString() ?? "";
+  });
+  expect(rawSource).toContain("[architecture.md](./docs/architecture.md)");
 });
 
 test("balances wide Markdown table columns in Preview Only and Live Preview", async ({ workbench: page }) => {
@@ -811,4 +1056,72 @@ test("drags table column borders to resize across Preview Only, Split, and Live 
   const afterKeyReset = await measureCols(previewSelector);
   expect(afterKeyReset.resized).toBeNull();
   expect(afterKeyReset.balanced).toBe(true);
+});
+
+test("opens Find in Preview with Cmd+F in Live Preview, steps matches, and closes with Escape", async ({
+  workbench: page,
+}) => {
+  const sample = [
+    "# Live Preview Find",
+    "",
+    "The first **needle** lives in the intro paragraph.",
+    "",
+    "| Column | Value |",
+    "| :--- | :--- |",
+    "| Match | Second needle in table |",
+    "",
+    "```ts",
+    'const third = "needle";',
+    "```",
+    "",
+  ].join("\n");
+
+  await openSample(page, sample);
+  await page.getByRole("button", { name: "Live Preview", exact: true }).click();
+  const rich = page.locator('[data-markdown-rich-editor] [role="textbox"][aria-label="Rich Markdown editor"]');
+  await expect(rich).toBeVisible();
+
+  // Cmd+F works immediately in Live Preview (even before clicking inside prose) and opens Find in Preview.
+  await page.keyboard.press("Meta+f");
+  const findInput = page.getByRole("textbox", { name: "Find in Preview" });
+  await expect(findInput).toBeVisible();
+  await expect(findInput).toBeFocused();
+
+  await findInput.fill("needle");
+  await expect(page.locator("[data-markdown-rich-editor]")).toContainText("1/3");
+
+  // Verify CSS Custom Highlights are active in Live Preview.
+  const highlightCounts = await page.evaluate(() => ({
+    current: CSS.highlights.get("markdown-preview-find-current")?.size ?? 0,
+    others: CSS.highlights.get("markdown-preview-find")?.size ?? 0,
+  }));
+  expect(highlightCounts).toEqual({ current: 1, others: 2 });
+
+  if (EVIDENCE) {
+    await page.screenshot({ path: `${EVIDENCE}/live-preview-find-light.png`, animations: "disabled" });
+    await page.evaluate(async () => {
+      const themeModule = "/src/workbench/theme.ts";
+      const { setTheme } = await import(/* @vite-ignore */ themeModule);
+      await setTheme("dark");
+    });
+    await page.screenshot({ path: `${EVIDENCE}/live-preview-find-dark.png`, animations: "disabled" });
+    await page.evaluate(async () => {
+      const themeModule = "/src/workbench/theme.ts";
+      const { setTheme } = await import(/* @vite-ignore */ themeModule);
+      await setTheme("light");
+    });
+  }
+
+  // Enter steps to the next match; Escape closes the bar and restores focus to the rich editor.
+  await findInput.press("Enter");
+  await expect(page.locator("[data-markdown-rich-editor]")).toContainText("2/3");
+
+  await page.keyboard.press("Escape");
+  await expect(findInput).toHaveCount(0);
+  await expect(rich).toBeFocused();
+
+  // Pressing Cmd+F again from inside the focused rich editor reopens the bar with the previous query.
+  await page.keyboard.press("Meta+f");
+  await expect(findInput).toBeVisible();
+  await expect(findInput).toHaveValue("needle");
 });

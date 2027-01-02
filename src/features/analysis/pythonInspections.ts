@@ -14,6 +14,7 @@ import { pythonIncorrectDocstringInspection } from "./pythonIncorrectDocstring";
 import { pythonListCreationInspection } from "./pythonListCreation";
 import { pythonLoopTargetInspection } from "./pythonLoopTargetInspection";
 import { pythonMethodFirstArgAssignmentInspection } from "./pythonMethodFirstArgAssignment";
+import { pythonMissingDocstringInspection } from "./pythonMissingDocstring";
 import { pythonNestedDecoratorsInspection } from "./pythonNestedDecorators";
 import { pythonPropertyDefinitionInspection } from "./pythonPropertyDefinition";
 import { pythonRedundantParenthesesInspection } from "./pythonRedundantParentheses";
@@ -38,6 +39,7 @@ const syntaxInspections = [
   pythonComparisonWithNoneInspection,
   pythonListCreationInspection,
   pythonIncorrectDocstringInspection,
+  pythonMissingDocstringInspection,
   pythonNestedDecoratorsInspection,
   pythonDictCreationInspection,
   pythonShadowingBuiltinsInspection,

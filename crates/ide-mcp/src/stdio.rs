@@ -1,9 +1,11 @@
 //! The stdio bridge: `<app exe> --mcp-stdio [--project <path>]`. MCP clients
 //! that start servers as processes (and configurations that must not hold a
 //! token) talk newline-delimited JSON-RPC to it; it relays each message to the
-//! running IDE's server, found through the discovery file.
+//! running IDE's server, found through the discovery file, and starts a server without a
+//! window when none runs.
 
 use crate::discovery::Discovery;
+use crate::launch::{Launcher, ServerCommand};
 use crate::protocol::{METHOD_NOT_FOUND, NOT_OPEN, SERVES_FOLDER, error_response};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -17,7 +19,11 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
 #[derive(Clone)]
 enum Target {
-    Discover(PathBuf),
+    Discover {
+        path: PathBuf,
+        /// Starts a server for a request that finds none.
+        launcher: Option<Arc<Launcher>>,
+    },
     Private(Discovery),
 }
 
@@ -30,14 +36,21 @@ struct BridgeState {
     picked_among: Vec<Discovery>,
     init_message: Option<Value>,
     initialized_on: HashSet<SocketAddr>,
+    /// The server whose event stream is open, or which has none.
+    listening: Option<Discovery>,
 }
 
 /// Runs the bridge on this process's stdin and stdout until stdin closes.
-/// `project` defaults to the current directory. Returns the exit code.
-pub fn run(discovery: &Path, project: Option<PathBuf>) -> i32 {
+/// `project` defaults to the current directory. A request that finds no server starts the one
+/// of `launch`, if given. Returns the exit code.
+pub fn run(discovery: &Path, project: Option<PathBuf>, launch: Option<ServerCommand>) -> i32 {
     let cwd = std::env::current_dir().unwrap_or_default();
     let project = project.map_or_else(|| cwd.clone(), |p| if p.is_absolute() { p } else { cwd.join(p) });
-    run_with(Target::Discover(discovery.to_owned()), project)
+    run_with(discover(discovery, launch), project)
+}
+
+fn discover(path: &Path, launch: Option<ServerCommand>) -> Target {
+    Target::Discover { path: path.to_owned(), launcher: launch.map(|command| Arc::new(Launcher::new(command))) }
 }
 
 /// Runs the stdio bridge pinned to one Swarm endpoint. Missing credentials fail closed.
@@ -79,7 +92,22 @@ where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    bridge_to(Target::Discover(discovery.to_owned()), project, input, output).await
+    bridge_to(discover(discovery, None), project, input, output).await
+}
+
+/// [`bridge`] that starts the server of `launch` for a request that finds none.
+pub async fn launching_bridge<R, W>(
+    discovery: &Path,
+    launch: ServerCommand,
+    project: &Path,
+    input: R,
+    output: W,
+) -> std::io::Result<()>
+where
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    bridge_to(discover(discovery, Some(launch)), project, input, output).await
 }
 
 async fn bridge_to<R, W>(target: Target, project: &Path, input: R, mut output: W) -> std::io::Result<()>
@@ -93,7 +121,6 @@ where
     let mut pending = tokio::task::JoinSet::new();
     // A subscription must follow the chosen server but never hold stdin open on EOF.
     let mut subscription = tokio::task::JoinSet::new();
-    let mut listening = None;
     let mut dynamic_tools = false;
     let (sent, mut received) = tokio::sync::mpsc::unbounded_channel::<Value>();
     let mut eof = false;
@@ -135,22 +162,22 @@ where
             if let Some(enabled) = reply.pointer("/result/capabilities/tools/listChanged").and_then(Value::as_bool) {
                 dynamic_tools = enabled;
             }
-            if dynamic_tools && !eof {
-                let preferred = state.lock().unwrap().preferred.clone();
-                if let Some(info) = preferred
-                    && (listening.as_ref() != Some(&info) || subscription.is_empty())
-                {
-                    subscription.abort_all();
+            if dynamic_tools
+                && !eof
+                && let Target::Discover { path, .. } = &target
+            {
+                let wanted = {
+                    let state = state.lock().unwrap();
+                    state.preferred.clone().filter(|preferred| state.listening.as_ref() != Some(preferred))
+                };
+                if let Some(info) = wanted {
+                    subscription.shutdown().await;
                     // Establish the stream before returning initialize. A client may list
                     // tools immediately and rely on notifications from that point on.
-                    if let Ok(Ok(response)) =
-                        tokio::time::timeout(PROBE_WAIT, request(&info, project, None, &scope)).await
-                        && response.status().is_success()
-                    {
-                        listening = Some(info);
-                        let sent = sent.clone();
-                        subscription.spawn(async move { read_answer(response, &sent).await });
-                    }
+                    let opened = listen(&info, project, &scope, &state).await;
+                    let (path, project, scope, sent, state) =
+                        (path.clone(), project.to_owned(), scope.clone(), sent.clone(), state.clone());
+                    subscription.spawn(async move { follow(opened, &path, &project, &scope, &sent, &state).await });
                 }
             }
             output.write_all(reply.to_string().as_bytes()).await?;
@@ -159,6 +186,57 @@ where
         }
     }
     Ok(())
+}
+
+/// The event stream of a server.
+enum Stream {
+    Open(hyper::Response<hyper::body::Incoming>),
+    /// It has none.
+    Refused,
+    /// It didn't answer.
+    Unreachable,
+}
+
+async fn listen(info: &Discovery, project: &Path, scope: &str, state: &Mutex<BridgeState>) -> Stream {
+    let answer = tokio::time::timeout(PROBE_WAIT, request(info, project, None, scope)).await;
+    let Ok(Ok(response)) = answer else { return Stream::Unreachable };
+    state.lock().unwrap().listening = Some(info.clone());
+    if response.status().is_success() { Stream::Open(response) } else { Stream::Refused }
+}
+
+/// Reads `stream` until it ends, then the one of the server that runs by then, and so on: a
+/// server without a window stays while a stream is open, also for a client that calls nothing.
+async fn follow(
+    mut stream: Stream,
+    discovery: &Path,
+    project: &Path,
+    scope: &str,
+    sent: &tokio::sync::mpsc::UnboundedSender<Value>,
+    state: &Mutex<BridgeState>,
+) {
+    loop {
+        match stream {
+            Stream::Refused => return,
+            Stream::Open(response) => {
+                // However it ended, the server that runs next is looked for.
+                let _ = read_answer(response, sent).await;
+                state.lock().unwrap().listening = None;
+            }
+            Stream::Unreachable => {}
+        }
+        tokio::time::sleep(LOOK_EVERY).await;
+        let mut candidates = Discovery::candidates(discovery);
+        stream = if candidates.is_empty() {
+            Stream::Unreachable
+        } else {
+            pick_again(&mut candidates, project, scope, state).await;
+            let picked = state.lock().unwrap().preferred.clone();
+            match picked {
+                Some(info) => listen(&info, project, scope, state).await,
+                None => Stream::Unreachable,
+            }
+        };
+    }
 }
 
 fn is_initialize(message: &Value) -> bool {
@@ -177,7 +255,20 @@ async fn relay(
     state: &Mutex<BridgeState>,
 ) -> Option<Value> {
     let response = match target {
-        Target::Discover(path) => post(path, project, message, scope, sent, state).await,
+        Target::Discover { path, launcher } => {
+            let ready = match launcher {
+                Some(launcher) if requests(message).is_empty() => {
+                    launcher.settled().await;
+                    Ok(())
+                }
+                Some(launcher) => launcher.ensure_running(path).await,
+                None => Ok(()),
+            };
+            match ready {
+                Ok(()) => post(path, project, message, scope, sent, state).await,
+                Err(e) => Err(e),
+            }
+        }
         Target::Private(info) => post_one(info, project, message, scope, sent).await,
     };
     let failure = match response {
@@ -311,6 +402,9 @@ fn own_id(kind: &str) -> String {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     format!("__openidea_{kind}_{}__", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
 }
+
+/// How often a bridge whose event stream ended looks for a server.
+const LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// How long a server has to answer a probe or take a cancellation.
 const PROBE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);

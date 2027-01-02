@@ -15,6 +15,7 @@ These agents are built in. Use **Install CLI** in [Coding Agents](#manage-agents
 | ------------------ | --------------------------- | --------------------- |
 | Claude Code        | `claude`                    | `claude`              |
 | Codex              | `codex app-server`          | `codex login`         |
+| Deep Code          | `deepcode acp`              | `deepcode --plus`     |
 | Gemini CLI         | `gemini --experimental-acp` | `gemini`              |
 | GitHub Copilot     | `copilot --acp`             | `copilot login`       |
 | Cursor             | `cursor-agent acp`          | `cursor-agent login`  |
@@ -115,6 +116,8 @@ To continue with another installed agent, use **Choose Agent for Next Message** 
 
 An agent can start subagents of its own while it works; Claude Code, Codex and OpenCode do. OpenIDEA lists the ones still working under the task that started it in the Agents tool window, indented behind a guide line, with a status of its own and the same icons and colours as a task. A row goes away when its subagent ends; a finished subagent stays as the parent row while a subagent it started still works.
 
+To ask Claude Code for one by name, type `@` and part of the name in a message, then choose it under **Subagents**: the list holds the project's (`.claude/agents`), your own (`~/.claude/agents`), those of its plugins and the built-in ones. It works in the first message of a new task too. The name is inserted as `@agent-<name>` or `@"<name> (agent)"`, the two forms Claude Code reads; the files stay above the subagents unless a subagent's name starts with what you typed. The list comes from Claude Code and is refreshed when one of its sessions starts or with **Refresh models**, so a subagent file you just added shows up in a new task after that; an open session keeps the list it started with.
+
 A subagent is not a task of its own. It cannot be pinned, put in a group, dragged, archived, found as its own row in **Search Everywhere**, or deleted alone; it goes when its task goes. The button left of the context-window meter in the message box opens the task's subagents above the input, finished ones included; clicking one opens it in a tab when conversations open in the editor, and in place in the tool window.
 
 A subagent's page shows the conversation it had, read-only, and takes no messages: a back button at its foot returns to the conversation it came from, and out of a subagent's own tab to its task. A card in a parent's conversation opens it the same way, read-only too. Agents that keep a subagent's session inside the task's own record and those that keep it in a file of its own are both listed.
@@ -131,6 +134,8 @@ Click **Show changes** in the task header to list the files the task changed. A 
 
 For a task in the project's own checkout, each file it can still roll back has **Rollback…** and **Keep** in the header of its diff. **Keep** folds the file, checks it off in the list and goes to the next file you haven't answered; it writes nothing. A folded file is shown first, as only what you can see is kept. **Undo Keep** takes it back. When an agent edits a kept file again, the file is unanswered again. The answers last until the task's last **Changes** tab is closed. With [Review edits in the editor](#review-edits-in-the-editor) on, **Keep** here and **Keep File** in the editor are the same answer: a file kept in one place is kept in the other. That answer can't be taken back, so there is no **Undo Keep** then.
 
+In a worktree task the button is **Accept…** instead of **Keep**: after a confirmation it copies that file into the local checkout, uncommitted, and goes to the next file. Copying brings over everything the task changed in the file, so the button is only where the diff shows all of that: not on the files of a commit, nor on a file that an earlier commit, or in **Last Turn** an earlier turn, changed too, nor on one that already had uncommitted changes when the task started in an existing worktree. To go through the committed files too, choose **Whole Task** and turn off **Commit** under **Group By** in the view options. A file is **Accepted** while the worktree and the local checkout have the same version of it, so an edit on either side brings the button back. **Undo Accept** takes back everything you accepted from the task, not only the last file. A file you changed yourself in the local checkout, or have open with unsaved edits, is left alone and the message says why.
+
 Drag the pane's left edge to resize it. The width applies to every task and is remembered across restarts.
 
 #### Review edits in the editor
@@ -139,16 +144,16 @@ Turn on **Review edits in the editor** in **Settings › Agents › General** to
 
 The editor highlights each pending change against the text before the agent, not against Git, shows the removed lines above it and marks the changed words. Two buttons stand under every change:
 
-- **Keep** (`Alt+Shift+K` on Windows and Linux; no default on macOS) accepts what you see, your own edits inside it included. It writes nothing to the file, and it cannot be taken back. It differs from **Accept** of a worktree task, which copies the task's changes into your checkout. **Keep File** (`Alt+Shift+S`, also not on macOS) keeps every change of the file; **Keep All Agent Changes** in **Find Action** keeps the whole queue. If a change moved on since it was shown, Keep leaves it waiting and shows the new text.
+- **Keep** (`Alt+Shift+K` on Windows and Linux; no default on macOS) accepts what you see, your own edits inside it included. It writes nothing to the file, and it cannot be taken back. It differs from **Accept** of a worktree task, which copies the task's changes into your checkout. **Keep File** (`Alt+Shift+S`, also not on macOS) keeps every change of the file; **Keep All Agent Changes** in **Find Action** keeps the whole queue, and asks first when the open file has nothing to answer or no text editor is active. If a change moved on since it was shown, Keep leaves it waiting and shows the new text.
 - **Undo** (`⌥⇧⌫` / `Alt+Shift+Backspace`) puts the text from before the agent back, together with whatever you changed inside that change; `⌘Z` / `Ctrl+Z` takes it back. **Undo Agent Changes in File** and **Undo All Agent Changes** are in **Find Action**. Undoing a file the agent created deletes it, after asking. A new file that no edit of the agent names (a command may have made it, or you, while one ran) is listed apart in that question.
 
 A bar at the top of the file counts its pending changes and the files of the queue. The arrows move between changes (`⌥⇧PageDown` and `⌥⇧PageUp`, or `Alt+Shift+PageDown` and `Alt+Shift+PageUp`), going on into the next file after the last one, or straight to the next or previous file. A move opens a folded block and scrolls to the first changed word, even deep inside a long wrapped paragraph. After Keep or Undo the editor goes to the change after the one you answered, wherever your caret was. The bar also has **Undo File**, **Keep File**, **Undo All** and **Keep All**; in a narrow editor the ones that don't fit are in its menu.
 
-While other files wait, a file with nothing to answer has a shorter bar with **Next File** and the number of files left. The status bar shows that number too, also with an agent chat or an image open: click it to go to the next change. You can hide it in the status bar's context menu; **Next Agent Change** and **Next File with Agent Changes** in **Find Action** open the queue either way. Both go away once nothing waits.
+While other files wait, a file with nothing to answer has a shorter bar: the number of files left between two arrows, **Undo All** and **Keep All**. The right arrow goes to the first file of the queue and the left one to the last, and the shortcuts do the same from there. **Undo All** and **Keep All** ask first. **Undo** in the notification takes an **Undo All** back; `⌘Z` / `Ctrl+Z` does too, but only in a file it changed. The status bar shows the number of files too, also with an agent chat or an image open: click it to go to the next change. You can hide it in the status bar's context menu; **Next Agent Change** and **Next File with Agent Changes** in **Find Action** open the queue either way. Both go away once nothing waits.
 
 You can undo edits while the agent or a background command keeps running. The agent can edit the same lines again. If those edits qualify for review, they appear as new changes. If a file changes before you undo, review the updated changes and try again. Undo writes nothing if the original text is uncertain or the encoding, BOM or line endings have changed.
 
-Pending changes stay across turns, tasks and restarts, and turning the setting off keeps the ones already there while adding no new ones. A commit of yours accepts what it put into `HEAD`: any commit made in the IDE, and one made elsewhere while no agent is working. A commit the agent made, or one made outside the IDE while a turn or its background command was running, leaves its changes pending. A process an agent leaves running after its turn counts as yours. `git stash` removes the changes it stashes; popping it brings them back until the IDE restarts. Binary files, files over 8 MiB, ignored files that are not open in an editor, and projects without Git are not reviewed.
+Pending changes stay across turns, tasks and restarts, and turning the setting off keeps the ones already there while adding no new ones. A commit of yours accepts what it put into `HEAD`: any commit made in the IDE, and one made elsewhere while no agent is working. A commit the agent made, or one made outside the IDE while a turn, its subagent or its background command was running, leaves its changes pending. A subagent that goes on after its agent's turn is still reviewed, but only the edits it makes with its edit tools: a command it runs then doesn't say which files it changes. Any other process an agent leaves running after its turn counts as yours. `git stash` removes the changes it stashes; popping it brings them back until the IDE restarts. Binary files, files over 8 MiB, ignored files that are not open in an editor, and projects without Git are not reviewed.
 
 The queue holds up to 64 MiB of text, counting each file both before and after the agent. When a file the agent changes has no room, the IDE says so once per turn and leaves that file unmarked until the turn ends, while files already in the queue stay in it. **Show changes** in the task still lists every file. Keep or undo what is waiting to make room for the next turn, which compares each file with how that turn found it.
 
@@ -167,7 +172,7 @@ Tasks open in editor tabs by default. To keep your code in view, choose **Chat i
 
 At the right end of the tabs, **+** starts a new draft and the clock (**Agent Session History**) lets you find and reopen conversations. Closing a tab leaves the task running and keeps its history. Closing the last tab brings back the task list. To return to editor tabs, choose **Chat in Editor** or drag a conversation into the editor.
 
-A task's context menu has **Open**, **Rename…**, **Open in Terminal**, **Copy to a New Task**, **Pin** / **Unpin**, **Move to Group**, **Archive** / **Unarchive** and **Delete…**. Deleting a worktree task also removes its worktree.
+A task's context menu has **Open**, **Rename…**, **Open in Terminal**, **Copy to a New Task**, **Pin** / **Unpin**, **Move to Group**, **Archive** / **Unarchive** and **Delete…**. Deleting a worktree task also removes its worktree; what happens to the agent's own session records is set separately (see [Deleting a task](#deleting-a-task)).
 
 Pinned tasks sit above every group. **Move to Group** puts a task in a group of your own, and so does dropping it on a group header; **New Group…** in the tool window's options menu (⋯) creates an empty one, and a group's own menu renames or removes it. Groups and pins are kept per project.
 
@@ -175,7 +180,19 @@ A task that started subagents lists the ones still working under it, indented be
 
 Tasks are saved per project and survive restarts. When the agent supports resuming sessions, the conversation continues where it left off on the next message; such an agent is also stopped after five idle minutes by default and started again when you send the next message. Adjust **Settings › Agents › General › Stop idle resumable agents after** (`agents.idleReleaseMinutes` in global `settings.toml`, 0 to 1440; `0` disables idle release) to keep idle agents running longer.
 
-To continue a session you started outside OpenIDEA, for example in a terminal, choose **Import Sessions…** in the menu of the Agents tool window. **This project** lists sessions that ran in the project's folder or in a project attached to it, **This repository** those of every Git worktree of its repository, with the branch checked out there, and **All projects** every session on the machine. An imported session continues in the folder it ran in. If that folder is missing, a session listed under **This repository** can be neither imported nor forked.
+To continue a session you started outside OpenIDEA, for example in a terminal, choose **Import Sessions…** in the menu of the Agents tool window. **This project** lists sessions that ran in the project's folder or in a project attached to it, **This repository** those of every Git worktree of its repository, with the branch checked out there, and **All projects** every session on the machine. An imported session continues in the folder it ran in. If that folder is missing, a session listed under **This repository** can be neither imported nor forked. A session that started subagents lists their sessions under it, dimmed and not selectable; importing it does not bring them.
+
+### Deleting a task
+
+**Delete…** removes the task from OpenIDEA. Its worktree is the dialog's checkbox, ticked for a worktree task as before; the branch and the files the agent changed always stay, so you can merge or cherry-pick the branch, or remove the worktree, with the Git tools when you are done with it.
+
+What happens to the agent's own session records — what its CLI shows and what **Import Sessions** lists — is set in **Settings › Agents › General › When deleting an agent task**:
+
+- **Ask every time** (the default) asks. It offers to remove the records too, unticked, so the task alone goes unless you say otherwise.
+- **Delete the record and the agent's history** deletes the records without asking.
+- **Delete the record only** keeps them, so you can carry on in the agent's CLI.
+
+The choice covers the task and every subagent it started; when there are any, the dialog says how many subagent sessions it includes. Files an agent keeps on disk go to the Trash; OpenCode keeps no trash of its sessions, so its records are deleted permanently, and the dialog says so before you confirm. If the agent refuses or cannot be reached, the records are kept and OpenIDEA says so. Deleting a session another task still uses keeps it.
 
 ## Manage agents
 
@@ -210,7 +227,7 @@ When **Claude Code** is signed in, **Sign In** shows the account its sessions us
 
 For **GitHub Copilot**, **Sign In › GitHub account** selects which GitHub account's Copilot subscription is used for AI model requests—either Copilot CLI's own default login (**Sign In…**) or any account signed into GitHub CLI (**Add account…**). When an agent or `gh` prints an OAuth device verification code during in-IDE sign-in (including on remote hosts), the sign-in dialog surfaces the one-time code above the terminal with **Copy** and **Copy Code & Open Browser** so you can authorize in your local browser in one click. **New Tasks** model options load automatically for the selected authenticated account, and **Apply** / **OK** saves the selection for new sessions.
 
-Click the context ring in the message box to open **Session Info**. The ring shows how much of this conversation’s context window is in use. If the agent reports subscription limits, the popover shows them separately with their reset times.
+Click the context ring in the message box to open **Session Info**. The ring shows how much of this conversation’s context window is in use. If the agent reports subscription limits, the popover shows them separately with their reset times. For Claude Code, Codex and GitHub Copilot it also shows the account the session is signed in to.
 
 Claude Code, Codex and GitHub Copilot can update limits during a session. When you open **Session Info**, OpenIDEA can also check limits for local Cursor, Gemini CLI, Kimi CLI, OpenCode, Antigravity, Hermes, OMP and Jcode sessions using the agent’s existing login or usage command. macOS may ask for access to Cursor’s Keychain entry. Remote sessions never use your local login.
 
@@ -234,6 +251,17 @@ The status line shows up to 200 characters of the first output line, preserving 
 - **Project (`Workspace`)**: saved in `.openidea/settings.toml`; entries with the same name override Global servers, and servers added outside OpenIDEA stay off until approved.
 - **Agent Configs**: discovers servers already configured in `~/.copilot/mcp-config.json` (and installed Copilot CLI plugins), `~/.claude.json`, `~/.codex/config.toml`, `~/.cursor/mcp.json`, `~/.gemini/settings.json`, `~/.jetbrains/mcp/mcp.json`, `.mcp.json`, and `.vscode/mcp.json` so you can import them into Global or Project settings with one click. You can also add or edit servers via structured fields or raw `mcpServers` JSON (**Add from JSON**), and run **Test Connection** to inspect the tools a server advertises.
 - **Per-session (`MCP` / `/mcp`)**: in both **New Agent Task** and active task conversations, open **MCP** in the composer toolbar (or run `/mcp`) to enable or disable individual servers—including the built-in `openidea` server—for that task only, or click **Reset** to return to the inherited defaults.
+
+#### Sign in to a remote server
+
+An HTTP or SSE server that uses OAuth has **Sign In…** on its page in **External Servers**. It opens the sign-in page in your web browser; once you confirm there, the server shows **Signed in** and new sessions get it with your access token. This also works in remote development: the browser opens on your computer, and the token is used where the agent runs.
+
+- The sign-in is kept in the OS credential store, never in settings files or copied JSON, and is refreshed before a session starts and before **Test Connection**. When the token of a running session is about to expire, your next message first restarts the agent with a new one and resumes the conversation. When the server no longer accepts it, the page shows **Sign-in expired**.
+- It counts for the address you signed in at. After a change of the URL, sign in again.
+- A server with its own `Authorization` header uses that header and has no sign-in. A project server has to be approved first.
+- **Sign Out** and deleting the server forget the sign-in and ask the authorization server to end it.
+
+The authorization server has to register apps automatically (dynamic client registration) and support PKCE. Otherwise add an `Authorization` header with a token from the service. In a browser (`openidea-server --web`) and in the phone app you can use a sign-in, but not start one.
 
 ### Agent skills
 

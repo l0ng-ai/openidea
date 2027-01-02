@@ -331,6 +331,44 @@ fn storage_quota_counts_utf8_keys_and_values_and_preserves_data_on_failure() {
 }
 
 #[test]
+fn storage_get_caches_small_entries_and_updates_on_write_delete_and_invalidate() {
+    let tmp = tempfile::tempdir().unwrap();
+    let api = api(tmp.path(), Arc::default());
+
+    // Missing key is cached as None; writing a small value updates the cache immediately.
+    assert_eq!(api.storage_get("missing").unwrap(), None);
+    api.storage_set("lang", Some("en".into())).unwrap();
+    let storage_dir = api.shared.storage_dir(api.id());
+    assert_eq!(api.storage_get("lang").unwrap().as_deref(), Some("en"));
+
+    // Remove the on-disk file behind the cache's back to prove cached reads skip the filesystem.
+    for entry in std::fs::read_dir(&storage_dir).unwrap().flatten() {
+        std::fs::remove_file(entry.path()).unwrap();
+    }
+    assert_eq!(api.storage_get("lang").unwrap().as_deref(), Some("en"));
+
+    // Updating a small key refreshes both disk and cache; deleting caches None.
+    api.storage_set("lang", Some("fr".into())).unwrap();
+    assert_eq!(api.storage_get("lang").unwrap().as_deref(), Some("fr"));
+    api.storage_set("lang", None).unwrap();
+    assert_eq!(api.storage_get("lang").unwrap(), None);
+
+    // Entries larger than MAX_CACHED_STORAGE_VALUE_BYTES bypass the cache and evict prior small values.
+    api.storage_set("blob", Some("small".into())).unwrap();
+    assert_eq!(api.storage_get("blob").unwrap().as_deref(), Some("small"));
+    let large = "x".repeat(MAX_CACHED_STORAGE_VALUE_BYTES + 1);
+    api.storage_set("blob", Some(large.clone())).unwrap();
+    assert!(!api.shared.storage_cache.lock().get(api.id()).unwrap().entries.contains_key("blob"));
+    assert_eq!(api.storage_get("blob").unwrap().as_deref(), Some(large.as_str()));
+
+    // Invalidation clears cached entries (used on plugin uninstall).
+    api.storage_set("lang", Some("de".into())).unwrap();
+    api.shared.invalidate_plugin_caches(api.id());
+    assert!(api.shared.storage_cache.lock().get(api.id()).unwrap().entries.is_empty());
+    assert_eq!(api.storage_get("lang").unwrap().as_deref(), Some("de"));
+}
+
+#[test]
 fn settings_get_caches_schema_by_ui_revision_and_uses_single_key_lookup() {
     use std::sync::atomic::AtomicUsize;
 
@@ -1152,6 +1190,7 @@ fn redirects_check_grants_before_connecting_and_downgrades_require_http() {
             body: None,
             timeout: Duration::from_secs(2),
             grants: vec![Capability::Net("localhost".into())],
+            follow_redirects: true,
         },
         &CancellationToken::new(),
     );
@@ -1200,6 +1239,7 @@ fn fetch_accepts_responses_up_to_16_mib_and_rejects_larger_bodies() {
                 body: None,
                 timeout: Duration::from_secs(10),
                 grants: vec![Capability::Net("127.0.0.1".into())],
+                follow_redirects: true,
             },
             &CancellationToken::new(),
         )
@@ -1218,6 +1258,7 @@ fn fetch_accepts_responses_up_to_16_mib_and_rejects_larger_bodies() {
                 body: None,
                 timeout: Duration::from_secs(10),
                 grants: vec![Capability::Net("127.0.0.1".into())],
+                follow_redirects: true,
             },
             &CancellationToken::new(),
         )
@@ -1292,6 +1333,7 @@ fn fetch_expands_secrets_in_utf8_request_bodies_and_form_encodes_values() {
                 body: Some(form_body),
                 timeout: Duration::from_secs(5),
                 grants: vec![Capability::Net("127.0.0.1".into())],
+                follow_redirects: true,
             },
             &CancellationToken::new(),
         )
@@ -1312,6 +1354,7 @@ fn fetch_expands_secrets_in_utf8_request_bodies_and_form_encodes_values() {
                 body: Some(br#"{"token":"{{secret:raw_tok}}"}"#.to_vec()),
                 timeout: Duration::from_secs(5),
                 grants: vec![Capability::Net("127.0.0.1".into())],
+                follow_redirects: true,
             },
             &CancellationToken::new(),
         )
@@ -1332,6 +1375,7 @@ fn fetch_expands_secrets_in_utf8_request_bodies_and_form_encodes_values() {
                 body: Some(bin.clone()),
                 timeout: Duration::from_secs(5),
                 grants: vec![Capability::Net("127.0.0.1".into())],
+                follow_redirects: true,
             },
             &CancellationToken::new(),
         )
@@ -1350,6 +1394,7 @@ fn fetch_expands_secrets_in_utf8_request_bodies_and_form_encodes_values() {
         body: Some(b"{{secret:refresh}}".to_vec()),
         timeout: Duration::from_secs(1),
         grants: Vec::new(),
+        follow_redirects: true,
     };
     assert!(matches!(api.fetch(request.clone(), &CancellationToken::new()), Err(HostError::Denied(_))));
     assert_eq!(forbidden.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
@@ -1368,6 +1413,7 @@ fn fetch_expands_secrets_in_utf8_request_bodies_and_form_encodes_values() {
             body: Some(b"refresh_token={{secret:unset}}".to_vec()),
             timeout: Duration::from_secs(1),
             grants: vec![Capability::Net("127.0.0.1".into())],
+            follow_redirects: true,
         },
         &CancellationToken::new(),
     );
@@ -1384,6 +1430,7 @@ fn fetch_expands_secrets_in_utf8_request_bodies_and_form_encodes_values() {
             body: Some(bomb),
             timeout: Duration::from_secs(1),
             grants: vec![Capability::Net("127.0.0.1".into())],
+            follow_redirects: true,
         },
         &CancellationToken::new(),
     );
@@ -2029,6 +2076,7 @@ fn fetch_does_not_redirect_credential_bodies_or_expose_reflected_locations() {
             body: Some(b"refresh_token={{secret:refresh}}".to_vec()),
             timeout: Duration::from_secs(2),
             grants: vec![Capability::Net("localhost".into()), Capability::Net("127.0.0.1".into())],
+            follow_redirects: true,
         };
         let (builder, _) = api.http_request(request.clone()).unwrap();
         assert!(!format!("{builder:?}").contains(secret));
@@ -2101,6 +2149,7 @@ fn fetch_allows_a_granted_follow_up_after_a_redirect_discards_the_secret_body() 
                 body: Some(b"{{secret:refresh}}".to_vec()),
                 timeout: Duration::from_secs(5),
                 grants: vec![Capability::Net("localhost".into()), Capability::Net("127.0.0.1".into())],
+                follow_redirects: true,
             },
             &CancellationToken::new(),
         )

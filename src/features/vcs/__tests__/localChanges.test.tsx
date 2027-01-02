@@ -185,6 +185,34 @@ describe("Changes tree diffs follow the commit interface setting (#1863)", () =>
     act(() => fireEvent.doubleClick(row));
   };
 
+  it.each(["local", "commit", "dialog"] as const)(
+    "groups %s by the enclosing Git root when a subfolder is open",
+    (mode) => {
+      const repo = "D:/work/repo";
+      const files = ["datagrid/a.ts", "note/docs/a.md", "note/project/b.md"].map((relPath) => ({
+        ...file,
+        path: `${repo}/${relPath}`,
+        relPath,
+      }));
+      useVcs.setState({ root: `${repo}/note`, repo, roots: [repo], status: files });
+      useCommit.setState({ groupByDir: true, groupByRepo: mode !== "dialog", groupByModule: false });
+      render(<ChangesTree mode={mode} />);
+
+      const tree = screen.getByRole("tree", { name: "Changes" });
+      expect(tree).not.toHaveTextContent("D:");
+      expect(screen.getAllByText("3 files")).toHaveLength(1);
+      const grid = screen.getByText("datagrid").closest('[role="treeitem"]')!;
+      const note = screen.getByText("note").closest('[role="treeitem"]')!;
+      expect(grid).toHaveTextContent("1 file");
+      expect(note).toHaveTextContent("2 files");
+      if (mode !== "local") {
+        fireEvent.mouseDown(screen.getByRole("checkbox", { name: "Include datagrid in commit" }), { button: 0 });
+        expect(screen.getByRole("checkbox", { name: "Include note in commit" })).toBeChecked();
+        expect(useCommit.getState().checks.get(files[0]!.path)).toBe("none");
+      }
+    },
+  );
+
   it("starts the dialog collapsed even if the Commit tool window expanded Unversioned Files", () => {
     useProject.setState({ project: { root: "/p" } as never });
     useVcs.setState({ status: [{ ...file, unstaged: "untracked" }] });

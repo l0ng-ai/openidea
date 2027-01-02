@@ -14,6 +14,7 @@ import {
 import { registerNativeFolderMenu } from "./nativeFolders";
 import { projectSession } from "@/platform/projectSession";
 import { useProject } from "@/platform/project";
+import { setContext } from "@/platform/context";
 import { initProjectRoots, useProjectRoots } from "@/platform/projectRoots";
 import { onFilesMoved } from "@/platform/fileOps";
 import { lazyWhen, folderIconName } from "@/ui";
@@ -23,6 +24,7 @@ import {
   provideProjectItemMenu,
   provideProjectViewExpanded,
   provideProjectViewSelection,
+  registerOpeningPreview,
   registerOverlay,
   registerProjectViewRoot,
   registerToolWindow,
@@ -50,6 +52,8 @@ import { selectedNodes, undoLastFileOperation } from "./operations";
 import { ProjectView } from "./ProjectView";
 import { SCOPE_FILES_LIMIT, scopeFiles } from "./scopeFiles";
 import { initProjectTypes } from "./projectTypes";
+import { CachedTreePreview } from "./CachedTreePreview";
+import { startRemoteTreeCache } from "./remoteCache";
 import {
   applyFsChange,
   dropOutlines,
@@ -360,6 +364,10 @@ export function activate(): () => void {
     if (ctx.projectViewFocus && !prev.projectViewFocus) publishLead();
   });
 
+  const unsubCached = useProjectTree.subscribe((s, prev) => {
+    if (s.cached !== prev.cached) setContext("projectTreeCached", s.cached !== null);
+  });
+
   const onWindowFocus = () => {
     if (useProjectTree.getState().unavailableRoots.size > 0) void reloadUnavailableRoots();
   };
@@ -393,6 +401,8 @@ export function activate(): () => void {
       setProjectViewLead(null);
     },
     unsubProject,
+    unsubCached,
+    startRemoteTreeCache(),
     unsubExtraRoots,
     unsubSolution,
     unsubExcludes,
@@ -414,6 +424,7 @@ export function activate(): () => void {
       headerMenu: useProjectHeaderMenu,
       titleMenu: useProjectTitleMenu,
     }),
+    registerOpeningPreview({ id: "project.cachedTree", component: CachedTreePreview }),
     registerOverlay({ id: "project.fileRefactor", component: FileRefactorDialogHost }),
     registerOverlay({ id: "project.addLibrary", component: AddLibraryDialogHost }),
     registerOverlay({ id: "project.fileNesting", component: FileNestingDialogHost }),

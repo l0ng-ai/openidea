@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { codeSoftWraps, indentPastedText, matchesFilePatterns, softWrapActive } from "./prefs";
+import { columnWidth } from "./lineInset";
 import { detectIndent, effectiveIndent, prefsOf, wrapExtension } from "./setup";
 import { ModifiedRanges, saveCleanupChanges } from "../model/document";
 import { enforceTabLimit, initialTabsState, openTab } from "../model/tabs";
@@ -24,7 +25,8 @@ describe("editor settings behaviour", () => {
       view.destroy();
       return { lines, wrapping };
     };
-    expect(linesWith(true, true)).toEqual({ lines: ["-4ch", "-4ch", ""], wrapping: true });
+    const indent = (cols: number) => `calc(-1 * ${columnWidth(cols)})`;
+    expect(linesWith(true, true)).toEqual({ lines: [indent(4), indent(4), ""], wrapping: true });
     expect(linesWith(true, false)).toEqual({ lines: ["", "", ""], wrapping: true });
     expect(linesWith(false, true)).toEqual({ lines: ["", "", ""], wrapping: false });
   });
@@ -37,7 +39,7 @@ describe("editor settings behaviour", () => {
     const line = view.contentDOM.querySelector<HTMLElement>(".cm-line")!;
     const word = line.appendChild(document.createElement("span"));
     word.style.display = "inline-block";
-    expect(getComputedStyle(line).textIndent).toBe("-64px");
+    expect(getComputedStyle(line).textIndent).toBe(`calc(-1 * ${columnWidth(8)})`);
     expect(getComputedStyle(word).textIndent).toBe("0px");
     view.destroy();
   });

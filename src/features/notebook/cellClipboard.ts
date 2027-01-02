@@ -9,6 +9,7 @@ import type { MenuItem } from "@/ui";
 import { notifications } from "@/workbench/contributions";
 import { target, type Focused } from "./runCell";
 import { cellAt, editable, settledCell } from "./splitMerge";
+import { cellOutputText, isErrorOutput, outputCopyText } from "./outputs";
 import { editorLines, type NotebookSession } from "./session";
 
 export const CELL_CLIPBOARD_MENU: MenuItem[] = [
@@ -49,6 +50,46 @@ async function copy(cell: NotebookCell): Promise<boolean> {
 async function copyCell() {
   const cell = selectedCell();
   if (cell) await copy(cell);
+}
+
+/** Copies cell output text and confirms or reports a clipboard failure. */
+export async function copyOutputValue(text: string): Promise<boolean> {
+  try {
+    await writeClipboardText(text);
+  } catch (error) {
+    notifications().notify({ level: "error", title: tx("Cannot copy the output"), body: String(error) });
+    return false;
+  }
+  notifications().notify({ level: "info", key: "notebook.copyOutput", title: tx("Copied to the clipboard") });
+  return true;
+}
+
+function selectedOutputText(kind: "normal" | "error"): string | null {
+  return cellOutputText(selectedCell()?.outputs ?? [], kind);
+}
+
+async function copySelectedOutput(kind: "normal" | "error") {
+  const text = selectedOutputText(kind);
+  if (text !== null) await copyOutputValue(text);
+}
+
+/** Context menu item for the right-clicked output block, if it has copyable text. */
+export function outputContextMenuFor(targetElement: HTMLElement, outputs: readonly unknown[]): MenuItem[] | null {
+  const block = targetElement.closest<HTMLElement>("[data-output-index]");
+  if (!block) return null;
+  const index = Number(block.dataset.outputIndex);
+  if (!Number.isInteger(index) || index < 0 || index >= outputs.length) return null;
+  const output = outputs[index];
+  const text = outputCopyText(output);
+  if (text === null) return null;
+  return [
+    {
+      id: "copy-output",
+      label: isErrorOutput(output) ? "Copy Error Output" : "Copy Output",
+      icon: "copy",
+      run: () => void copyOutputValue(text),
+    },
+  ];
 }
 
 async function cutCell() {
@@ -159,6 +200,22 @@ export function registerCellClipboardActions(): () => void {
   return registerActions([
     { ...shared, id: "notebook.cutCell", title: "Cut Cell", enabled: canChange, run: startCut },
     { ...shared, id: "notebook.copyCell", title: "Copy Cell", enabled: () => !!selectedCell(), run: copyCell },
+    {
+      ...shared,
+      id: "notebook.copyOutput",
+      title: "Copy Output",
+      icon: "copy",
+      enabled: () => selectedOutputText("normal") !== null,
+      run: () => copySelectedOutput("normal"),
+    },
+    {
+      ...shared,
+      id: "notebook.copyErrorOutput",
+      title: "Copy Error Output",
+      icon: "copy",
+      enabled: () => selectedOutputText("error") !== null,
+      run: () => copySelectedOutput("error"),
+    },
     {
       ...shared,
       id: "notebook.pasteCell",

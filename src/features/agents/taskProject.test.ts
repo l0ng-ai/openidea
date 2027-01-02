@@ -334,6 +334,8 @@ it("restores every task field from the phone subscription without a second subsc
     const tasks = [task("一个会话"), task("second")];
     const shared = { name: "shared", description: "相同", hint: null };
     const other = { name: "shared", description: "different", hint: null };
+    const reviewer = { name: "code-reviewer", description: "Reviews a change" };
+    const runner = { name: "test-runner", description: "Runs the tests" };
     const packed = [
       tasks,
       [shared, other],
@@ -341,10 +343,13 @@ it("restores every task field from the phone subscription without a second subsc
         [0, 1],
         [1, 0],
       ],
+      [reviewer, runner],
+      [[1, 0], []],
     ];
     backend.mobileSubscribe.mockResolvedValue(ok(gzipSync(JSON.stringify(packed)).toString("base64")));
     tasks[0]!.commands = [shared, other];
     tasks[1]!.commands = [other, shared];
+    tasks[0]!.subagentTypes = [runner, reviewer];
     await connect();
     expect([...useAgents.getState().tasks.values()]).toEqual(tasks);
     expect(backend.subscribe).not.toHaveBeenCalled();

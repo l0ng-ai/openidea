@@ -271,9 +271,7 @@ impl Launch {
         match result {
             Ok(info) => p.run = Some(info.id),
             Err(e) => {
-                if p.ended.is_none() {
-                    p.ended = Some((SystemTime::now(), None));
-                }
+                p.exited(None);
                 s.start_error = Some(e.message.clone());
             }
         }
@@ -282,10 +280,22 @@ impl Launch {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Actor {
     Agent,
     User,
+    /// Not certain: only a run of a run configuration ([`super::config_runs`]).
+    Unknown,
+}
+
+impl Actor {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Agent => "agent",
+            Self::User => "user",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 enum Intervention {
@@ -304,15 +314,65 @@ enum Escape {
     Sequence,
 }
 
-struct Process {
+pub(super) struct Process {
     generation: u64,
-    run: Option<RunId>,
-    by: Actor,
+    pub(super) run: Option<RunId>,
+    pub(super) by: Actor,
     started_at: SystemTime,
     /// Where its output starts in the tab's log.
     offset: u64,
-    ended: Option<(SystemTime, Option<i32>)>,
+    pub(super) ended: Option<(SystemTime, Option<i32>)>,
     stopped_by: Option<Actor>,
+}
+
+impl Process {
+    pub(super) fn new(by: Actor) -> Self {
+        Self { generation: 0, run: None, by, started_at: SystemTime::now(), offset: 0, ended: None, stopped_by: None }
+    }
+
+    pub(super) fn exited(&mut self, code: Option<i32>) {
+        if self.ended.is_none() {
+            self.ended = Some((SystemTime::now(), code));
+        }
+    }
+
+    /// A Stop by `by`: `false` when it has ended, or was stopped before. A second Stop kills what
+    /// the first asked to exit: still the first one's stop.
+    pub(super) fn stop(&mut self, by: Actor) -> bool {
+        let first = self.ended.is_none() && self.stopped_by.is_none();
+        if first {
+            self.stopped_by = Some(by);
+        }
+        first
+    }
+
+    pub(super) fn state(&self) -> &'static str {
+        match (self.ended, self.stopped_by) {
+            (None, _) if self.run.is_none() => "starting",
+            (None, Some(_)) => "stopping",
+            (None, None) => "running",
+            (Some(_), Some(Actor::Agent)) => "stoppedByAgent",
+            (Some(_), Some(_)) => "stoppedByUser",
+            (Some((_, Some(0))), None) => "succeeded",
+            (Some((_, Some(code))), None) if crash(code).is_some() => "crashed",
+            (Some(_), None) => "failed",
+        }
+    }
+
+    /// Who started it, when, and how it ended.
+    pub(super) fn describe(&self, out: &mut Map<String, Value>) {
+        out.insert("startedBy".into(), self.by.as_str().into());
+        out.insert("startedAt".into(), timestamp(self.started_at).into());
+        if let Some((at, code)) = self.ended {
+            out.insert("endedAt".into(), timestamp(at).into());
+            if let Some(code) = code {
+                out.insert("exitCode".into(), code.into());
+                if let Some(signal) = crash(code) {
+                    out.insert("crash".into(), signal.into());
+                }
+            }
+        }
+    }
 }
 
 struct Previous {
@@ -364,15 +424,7 @@ impl State {
         self.closed_at = None;
         self.typed.clear();
         self.escape = Escape::None;
-        self.process = Some(Process {
-            generation: self.generation,
-            run: None,
-            by,
-            started_at: now,
-            offset: self.log_len,
-            ended: None,
-            stopped_by: None,
-        });
+        self.process = Some(Process { generation: self.generation, offset: self.log_len, ..Process::new(by) });
         self.generation
     }
 }
@@ -464,8 +516,8 @@ impl AgentRun {
 
     fn exited(&self, generation: u64, code: Option<i32>) {
         let mut s = self.state.lock();
-        if let Some(p) = s.process.as_mut().filter(|p| p.generation == generation && p.ended.is_none()) {
-            p.ended = Some((SystemTime::now(), code));
+        if let Some(p) = s.process.as_mut().filter(|p| p.generation == generation) {
+            p.exited(code);
         }
         s.typed.clear();
         drop(s);
@@ -480,12 +532,9 @@ impl AgentRun {
     fn stopping(&self, id: RunId) {
         let mut s = self.state.lock();
         let actor = if s.agent_stop { Actor::Agent } else { Actor::User };
-        let Some(p) = s.process.as_mut().filter(|p| p.run == Some(id) && p.ended.is_none()) else { return };
-        // A second Stop kills what the first asked to exit: still the first one's stop.
-        if p.stopped_by.is_some() {
+        if !s.process.as_mut().is_some_and(|p| p.run == Some(id) && p.stop(actor)) {
             return;
         }
-        p.stopped_by = Some(actor);
         if actor == Actor::User {
             s.interventions.push((SystemTime::now(), Intervention::Stop));
         }
@@ -626,13 +675,8 @@ impl AgentRun {
         file.seek(SeekFrom::Start(from))?;
         let mut bytes = vec![0; (to - from) as usize];
         file.read_exact(&mut bytes)?;
-        let skip = bytes.iter().take_while(|b| (**b & 0xC0) == 0x80).count();
-        let valid = match std::str::from_utf8(&bytes[skip..]) {
-            Ok(_) => bytes.len(),
-            Err(e) => skip + e.valid_up_to(),
-        };
-        let text = String::from_utf8_lossy(&bytes[skip..valid]).into_owned();
-        Ok((text, from + skip as u64, from + valid as u64))
+        let (text, skipped, read) = whole_chars(&bytes);
+        Ok((text, from + skipped as u64, from + read as u64))
     }
 
     /// The last `lines` lines of the log, at most `max` bytes, from `from` on.
@@ -700,33 +744,14 @@ impl AgentRun {
         let state = match (&s.process, &s.start_error) {
             (_, Some(_)) => "startFailed",
             (None, None) => "starting",
-            (Some(p), None) => match (p.ended, p.stopped_by) {
-                (None, _) if p.run.is_none() => "starting",
-                (None, Some(_)) => "stopping",
-                (None, None) => "running",
-                (Some(_), Some(Actor::Agent)) => "stoppedByAgent",
-                (Some(_), Some(Actor::User)) => "stoppedByUser",
-                (Some((_, Some(0))), None) => "succeeded",
-                (Some((_, Some(code))), None) if crash(code).is_some() => "crashed",
-                (Some(_), None) => "failed",
-            },
+            (Some(p), None) => p.state(),
         };
         out.insert("state".into(), state.into());
         if let Some(error) = &s.start_error {
             out.insert("error".into(), error.clone().into());
         }
         if let Some(p) = &s.process {
-            out.insert("startedBy".into(), actor(p.by).into());
-            out.insert("startedAt".into(), timestamp(p.started_at).into());
-            if let Some((at, code)) = p.ended {
-                out.insert("endedAt".into(), timestamp(at).into());
-                if let Some(code) = code {
-                    out.insert("exitCode".into(), code.into());
-                    if let Some(signal) = crash(code) {
-                        out.insert("crash".into(), signal.into());
-                    }
-                }
-            }
+            p.describe(&mut out);
             out.insert("outputOffset".into(), p.offset.into());
         }
         out.insert("outputLength".into(), s.log_len.into());
@@ -762,11 +787,14 @@ impl AgentRun {
     }
 }
 
-fn actor(a: Actor) -> &'static str {
-    match a {
-        Actor::Agent => "agent",
-        Actor::User => "user",
-    }
+/// The whole characters of a piece of UTF-8 text, with where in `bytes` they start and end.
+pub(super) fn whole_chars(bytes: &[u8]) -> (String, usize, usize) {
+    let skip = bytes.iter().take_while(|b| (**b & 0xC0) == 0x80).count();
+    let valid = match std::str::from_utf8(&bytes[skip..]) {
+        Ok(_) => bytes.len(),
+        Err(e) => skip + e.valid_up_to(),
+    };
+    (String::from_utf8_lossy(&bytes[skip..valid]).into_owned(), skip, valid)
 }
 
 /// How a process that died of a fault reports it: `128 + signal` (from the signal itself or

@@ -29,6 +29,7 @@ mod linux_window_state;
 mod logging;
 #[cfg(target_os = "macos")]
 mod macos;
+mod mcp_serve;
 mod menu;
 mod mobile;
 #[cfg(target_os = "macos")]
@@ -79,7 +80,11 @@ pub use commands::declarations;
 /// Builds the tauri-specta builder holding every command and exported type.
 /// Also used by `export_bindings` (tests) to regenerate `src/bindings.ts`.
 pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
-    commands::builder().typ::<ide_core::IdeEvent>().dangerously_cast_bigints_to_number()
+    commands::builder()
+        .typ::<ide_core::IdeEvent>()
+        .constant("REMOTE_TREE_CACHE_VERSION", commands::remote_tree_cache::VERSION)
+        .constant("REMOTE_TREE_CACHE_MAX_FOLDERS", commands::remote_tree_cache::MAX_FOLDERS)
+        .dangerously_cast_bigints_to_number()
 }
 
 pub fn export_bindings(builder: &tauri_specta::Builder<tauri::Wry>) {
@@ -119,7 +124,9 @@ pub fn run() {
     let context = dev::configure(context);
     if let Some(project) = ide_mcp::stdio_request(&std::env::args().collect::<Vec<_>>()) {
         let app_data = ide_host::data_dirs::data_dir(&context.config().identifier).unwrap_or_default();
-        std::process::exit(ide_mcp::stdio::run(&ide_mcp::discovery_path(&app_data), project));
+        let identifier = context.config().identifier.clone();
+        let launch: ide_mcp::ServerCommand = Box::new(move || mcp_serve::command(&identifier));
+        std::process::exit(ide_mcp::stdio::run(&ide_mcp::discovery_path(&app_data), project, Some(launch)));
     }
     if std::env::args().skip(1).any(|a| a == "--scheduler") {
         std::process::exit(run_headless_scheduler(&context.config().identifier));
@@ -306,9 +313,9 @@ pub fn run() {
         mobile::start_if_paired(app.handle());
         {
             let state = app.state::<AppState>();
+            state.host.claude_ide.enable(&state.host);
             state.host.mcp.apply(&state.host);
-            let port = state.host.global_settings.effective().debugger.built_in_server_port;
-            state.built_in_server.apply(app.handle().clone(), state.host.clone(), port);
+            state.built_in_server.apply(app.handle().clone(), state.host.clone());
         }
         #[cfg(windows)]
         if let Err(error) = windows::allow_external_launches(app.handle()) {
@@ -325,6 +332,7 @@ pub fn run() {
         wheel_speed::install(app.handle());
         #[cfg(target_os = "macos")]
         if let Some(mtm) = objc2::MainThreadMarker::new() {
+            macos::disable_app_nap(mtm);
             macos::prepare_window_tabbing(mtm);
         }
         #[cfg(target_os = "macos")]
@@ -387,9 +395,11 @@ pub fn run() {
                 if let Ok(project) = state.host.project(window.label()) {
                     project.agents.unsubscribe(window.label());
                 }
+                state.host.window_closed(window.label());
                 // Any window can be the one a plugin is asking, an auxiliary one included:
                 // without this its prompt survives the window and the plugin waits forever.
                 state.plugins.forget_client(window.label());
+                state.built_in_server.urls.forget_window(window.label());
                 plugin_web::forget_window(window.label());
                 state.new_project_hosts.lock().remove(window.label());
             }
@@ -402,6 +412,18 @@ pub fn run() {
             {
                 page_swipe::forget(window.label());
                 titlebar::forget(window);
+            }
+            if let Some((windows::AuxKind::RunConfigs, parent)) = windows::auxiliary(window.label()) {
+                let _ = window.app_handle().emit_to(
+                    parent,
+                    "openidea://run-configs/closed",
+                    serde_json::json!({ "saved": false }),
+                );
+                let parent_closing =
+                    window.try_state::<WindowsState>().is_some_and(|w| w.quitting() || w.is_closing(parent));
+                if !parent_closing && let Some(parent_window) = window.app_handle().get_webview_window(parent) {
+                    windows::focus(&parent_window);
+                }
             }
             if windows::auxiliary_parent(window.label()).is_none() {
                 tracing::info!(window = window.label(), "project window closed");
@@ -601,34 +623,54 @@ pub(crate) fn dispatch_menu_action(app: &tauri::AppHandle, id: &str) {
     }
 }
 
+/// The app's directories, for a process without windows.
+struct AppDirs {
+    config: PathBuf,
+    data: PathBuf,
+    local_data: PathBuf,
+}
+
+impl AppDirs {
+    /// Creates the directories and puts the tools installed in them on `PATH`: call it before
+    /// other threads start.
+    fn resolve(identifier: &str) -> Result<Self, String> {
+        let dirs = Self {
+            config: ide_host::data_dirs::config_dir(identifier)?,
+            data: ide_host::data_dirs::data_dir(identifier)?,
+            local_data: ide_host::data_dirs::startup_local_data_dir(identifier)?,
+        };
+        for dir in [&dirs.config, &dirs.data, &dirs.local_data] {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        ide_tools::extend_process_path(&dirs.local_data);
+        Ok(dirs)
+    }
+}
+
+/// A host whose projects have no window to tell anything to.
+fn headless_host(dirs: &AppDirs, runtime: &tokio::runtime::Handle) -> ide_core::IdeResult<ide_host::Host> {
+    Ok(ide_host::Host::new(ide_host::HostConfig {
+        config_dir: dirs.config.clone(),
+        data_dir: dirs.data.clone(),
+        local_data_dir: dirs.local_data.clone(),
+        languages: Arc::new(ide_language::LanguageRegistry::load(Some(&dirs.config.join("languages")))?),
+        syntax: Arc::default(),
+        sink_for: Box::new(|_| Arc::new(ide_core::NullSink)),
+        owner: |w| w,
+        runtime: runtime.clone(),
+        project_environment: false,
+    }))
+}
+
 fn run_headless_scheduler(identifier: &str) -> i32 {
     logging::init(identifier);
     ide_core::process::raise_open_file_limit();
     let _ = ide_host::shell_env::inherit_login_shell_path(identifier);
-    let Ok(config_dir) = ide_host::data_dirs::config_dir(identifier) else { return 1 };
-    let Ok(data_dir) = ide_host::data_dirs::data_dir(identifier) else { return 1 };
-    let Ok(local_data_dir) = ide_host::data_dirs::startup_local_data_dir(identifier) else { return 1 };
-    let _ = std::fs::create_dir_all(&config_dir);
-    let _ = std::fs::create_dir_all(&data_dir);
-    let _ = std::fs::create_dir_all(&local_data_dir);
-    ide_tools::extend_process_path(&local_data_dir);
-    let Ok(languages) = ide_language::LanguageRegistry::load(Some(&config_dir.join("languages"))) else {
-        return 1;
-    };
+    let Ok(dirs) = AppDirs::resolve(identifier) else { return 1 };
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("tokio runtime");
     runtime.block_on(async move {
-        let host = ide_host::Host::new(ide_host::HostConfig {
-            config_dir,
-            data_dir,
-            local_data_dir,
-            languages: Arc::new(languages),
-            syntax: Arc::default(),
-            sink_for: Box::new(|_| Arc::new(ide_core::NullSink)),
-            owner: |w| w,
-            runtime: tokio::runtime::Handle::current(),
-            project_environment: false,
-        })
-        .shared();
+        let Ok(host) = headless_host(&dirs, &tokio::runtime::Handle::current()) else { return 1 };
+        let host = host.shared();
         host.mcp.apply(&host);
         host.automations.set_headless_worker_mode(true);
         host.automations.start(&host);

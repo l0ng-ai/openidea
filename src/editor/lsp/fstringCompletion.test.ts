@@ -181,6 +181,7 @@ describe("Python f-string occurrence from the syntax tree", () => {
       prefixTo: text.indexOf('"val'),
       insertPrefix: "f",
       closeAt: text.indexOf('"', text.indexOf("na")),
+      textBraces: [],
     });
   });
 
@@ -308,6 +309,147 @@ describe("Python f-string occurrence from the syntax tree", () => {
   });
 });
 
+/** `markedText` after `name` is accepted for the word before the caret; null when the literal stays plain. */
+function converted(markedText: string): string | null {
+  const { text, pos } = marked(markedText);
+  const occurrence = pythonFStringOccurrence(text, pos);
+  if (!occurrence) return null;
+  const { info } = buildFStringVirtualRequest(text, occurrence);
+  const word = /\w*$/.exec(text.slice(0, pos))![0].length;
+  const edits = [
+    { from: info.prefixFrom, to: info.prefixTo, insert: info.insertPrefix },
+    { from: pos - word, to: pos, insert: "name" },
+    ...info.textBraces.map((at) => ({ from: at + 1, to: at + 1, insert: text[at]! })),
+    ...(info.closeAt === null ? [] : [{ from: info.closeAt, to: info.closeAt, insert: "}" }]),
+  ].sort((a, b) => a.from - b.from || a.to - b.to);
+  return EditorState.create({ doc: text }).update({ changes: edits }).state.doc.toString();
+}
+
+describe("the text around the name in a converted Python string", () => {
+  it.each([
+    [`"Hello {na|, welcome"`, `f"Hello {name}, welcome"`],
+    [`"{na| and {other}"`, `f"{name} and {other}"`],
+    [`"<b>{na|</b> {other}"`, `f"<b>{name}</b> {other}"`],
+    [`"{na|. See {other}"`, `f"{name}. See {other}"`],
+    [`"{len(na|) items"`, `f"{len(name)} items"`],
+    [`"{a if na| else b"`, `f"{a if name else b}"`],
+    [`"{a if na| else 'no' (x)"`, `f"{a if name else 'no'} (x)"`],
+    [`"{a if na| else f(x)[0].b. End"`, `f"{a if name else f(x)[0].b}. End"`],
+    [`"{a if na| else -1"`, `f"{a if name else -1}"`],
+    [`"{na|.txt"`, `f"{name}.txt"`],
+    [`"{len(na| items"`, `f"{len(name} items"`],
+  ])("closes the field after the name: %s", (from, to) => {
+    expect(converted(from)).toBe(to);
+  });
+
+  it.each([
+    [`"{na|:.2f} left"`, `f"{name:.2f} left"`],
+    [`"{na|!r:>10} left"`, `f"{name!r:>10} left"`],
+    [`"{na|:{width}} left"`, `f"{name:{width}} left"`],
+    [`"{na|:{width}.{prec}f} left"`, `f"{name:{width}.{prec}f} left"`],
+    [`"{na|: .2f} left"`, `f"{name: .2f} left"`],
+    [`"{na|:%-d} left"`, `f"{name:%-d} left"`],
+    [`"{na|.get('x', {})} left"`, `f"{name.get('x', {})} left"`],
+    [`"{na| | {'a': 1}} left"`, `f"{name | {'a': 1}} left"`],
+    [`"""{na|\n} left"""`, `f"""{name\n} left"""`],
+    [`"{na|:YYYY-MM-DD}"`, `f"{name:YYYY-MM-DD}"`],
+    [`"{len(na|} items"`, `f"{len(name} items"`],
+    [`"{na|.join([f'{x}' for x in y])} left"`, `f"{name.join([f'{x}' for x in y])} left"`],
+    [`"{(na| := 1)} left"`, `f"{(name := 1)} left"`],
+    [`"{user.na|} left"`, `f"{user.name} left"`],
+    [`"{f({na|})} left"`, `f"{f({name})} left"`],
+    [`"""{f(na|,\n  b)} left"""`, `f"""{f(name,\n  b)} left"""`],
+    [`"{na| + 1} left"`, `f"{name + 1} left"`],
+    [`"{na| != 1} left"`, `f"{name != 1} left"`],
+    [`"{na|['a}']} left"`, `f"{name['a}']} left"`],
+    [`"{ na| } left"`, `f"{ name } left"`],
+    [`"{1 if na| else 2}"`, `f"{1 if name else 2}"`],
+    [`"{f({'a': na|})}"`, `f"{f({'a': name})}"`],
+  ])("keeps a field that is already closed: %s", (from, to) => {
+    expect(converted(from)).toBe(to);
+  });
+
+  it.each([
+    [`'{"id": 1, "user": "{na|"}'`, `f'{{"id": 1, "user": "{name}"}}'`],
+    [`'{"user": {"id": {na|}}'`, `f'{{"user": {{"id": {name}}}'`],
+    [`'{"a": {"b": 1}} {na|'`, `f'{{"a": {{"b": 1}}}} {name}'`],
+    [`"query { user(id: {na|) { id } }"`, `f"query {{ user(id: {name}) {{ id }} }}"`],
+    [`r"\\d{3}-{na|"`, `fr"\\d{{3}}-{name}"`],
+    [`"a {} b {na|"`, `f"a {{}} b {name}"`],
+    [`":-} {na| :-{"`, `f":-}} {name} :-{{"`],
+    [`"p{color: red} {na|"`, `f"p{{color: red}} {name}"`],
+    [`"{na|{3}"`, `f"{name}{{3}}"`],
+    [`"{na| - {other}, x}"`, `f"{name} - {other}, x}}"`],
+    [`"{a: 1} {na|: 2}"`, `f"{{a: 1}} {name}: 2}}"`],
+    [`r"\\p{Lu} {na|"`, `fr"\\p{{Lu}} {name}"`],
+    [`"\\p{Lu} {na|"`, `f"\\p{{Lu}} {name}"`],
+    [`"<i>{na|</i>}"`, `f"<i>{name}</i>}}"`],
+    [`"{if} {na|"`, `f"{{if}} {name}"`],
+  ])("doubles the braces of the text: %s", (from, to) => {
+    expect(converted(from)).toBe(to);
+  });
+
+  it.each([
+    [`"{first} {na|"`, `f"{first} {name}"`],
+    [`"{user.first!r:>10} {na|"`, `f"{user.first!r:>10} {name}"`],
+    [`"{now:%H:%M} {na|"`, `f"{now:%H:%M} {name}"`],
+    [`"{total:{na|}} left"`, `f"{total:{name}} left"`],
+    [`"{total:{width}.{na|}} left"`, `f"{total:{width}.{name}} left"`],
+    [`"{total:{na|"`, `f"{total:{name}"`],
+    [`"{total:{width}.{prec}f} {na|"`, `f"{total:{width}.{prec}f} {name}"`],
+    [`"{len(x)} {na|"`, `f"{len(x)} {name}"`],
+    [`"{d['k']} {a + b} {f({'a': 1})} {na|"`, `f"{d['k']} {a + b} {f({'a': 1})} {name}"`],
+    [`"{items[0]:>{na|}}"`, `f"{items[0]:>{name}}"`],
+    [`"{now:YYYY-MM-DD} {na|"`, `f"{now:YYYY-MM-DD} {name}"`],
+    [`r"C:\\run{run_id}-{na|"`, `fr"C:\\run{run_id}-{name}"`],
+    [`"run \\\\\\n{image} {na|"`, `f"run \\\\\\n{image} {name}"`],
+    [`"{day:%-d} {na|"`, `f"{day:%-d} {name}"`],
+    [`"{नाम} {na|"`, `f"{नाम} {name}"`],
+    [`"\\n{first} {na|"`, `f"\\n{first} {name}"`],
+    [`"{{literal}} {na|"`, `f"{{literal}} {name}"`],
+    [`"{{{na|}}}"`, `f"{{{name}}}"`],
+    [`"\\N{EM DASH} {na|"`, `f"\\N{EM DASH} {name}"`],
+  ])("keeps what is written for an f-string: %s", (from, to) => {
+    expect(converted(from)).toBe(to);
+  });
+
+  it.each([
+    `'{"user": na|}'`,
+    `'{"user": "na|"}'`,
+    `"{ {{na|"`,
+    `"{ id, na|"`,
+    `"{ user na| }"`,
+    `"{price:na|}"`,
+    `"{price!na|}"`,
+  ])("does not take text for a field: %s", (raw) => {
+    expect(converted(raw)).toBeNull();
+  });
+
+  it("reads a long string in one pass", () => {
+    const text = `s = r"""${"\\\\d{3} {a: [1]}\\n".repeat(8000)}{na"""`;
+    const start = performance.now();
+    expect(pythonFStringOccurrence(text, text.length - 3)?.textBraces).toHaveLength(32000);
+    expect(performance.now() - start).toBeLessThan(2000);
+  });
+
+  it("leaves a docstring plain", () => {
+    const docstrings = [`"""Doc {na|"""`, `def f():\n    """Doc {na|"""`, `class A:\n    # note\n    "Doc " "{na|"`];
+    for (const raw of docstrings) {
+      const { state, pos } = pythonSyntaxState(raw);
+      expect(pythonFStringOccurrenceInState(state, pos), raw).toBeNull();
+    }
+    const { state, pos } = pythonSyntaxState(`def f():\n    x = 1\n    "text {na|"`);
+    expect(pythonFStringOccurrenceInState(state, pos)).not.toBeNull();
+  });
+
+  it("finds the same braces in the syntax tree", () => {
+    const { state, text, pos } = pythonSyntaxState(`x = 1\ns = '{"id": {na|, "b": 1}'`);
+    const found = pythonFStringOccurrenceInState(state, pos);
+    expect(found?.textBraces).toEqual([text.indexOf("{"), text.indexOf("}")]);
+    expect(found).toEqual(pythonFStringOccurrence(text, pos));
+  });
+});
+
 describe("Python f-string virtual request", () => {
   it("adds the f prefix and inactive closing brace and maps item ranges to the real document", () => {
     const doc = `s = "hello {na"\n`;
@@ -316,7 +458,7 @@ describe("Python f-string virtual request", () => {
     const request = buildFStringVirtualRequest(doc, occurrence);
     expect(request.text).toBe(`s = f"hello {na}"\n`);
     expect(request.pos).toEqual({ line: 0, col: 15 });
-    expect(request.info).toEqual({ prefixFrom: 4, prefixTo: 4, insertPrefix: "f", closeAt: 14 });
+    expect(request.info).toEqual({ prefixFrom: 4, prefixTo: 4, insertPrefix: "f", closeAt: 14, textBraces: [] });
     const mapped = request.mapItem(
       item({
         replaceRange: { start: { line: 0, col: 13 }, end: { line: 0, col: 15 } },
@@ -342,13 +484,13 @@ describe("Python f-string virtual request", () => {
     const rawCaret = rawDoc.lastIndexOf('"');
     const raw = buildFStringVirtualRequest(rawDoc, pythonFStringOccurrence(rawDoc, rawCaret)!);
     expect(raw.text).toBe(`s = fr"hello {na}"\n`);
-    expect(raw.info).toEqual({ prefixFrom: 4, prefixTo: 5, insertPrefix: "fr", closeAt: 15 });
+    expect(raw.info).toEqual({ prefixFrom: 4, prefixTo: 5, insertPrefix: "fr", closeAt: 15, textBraces: [] });
 
     const unicodeDoc = `s = u"hello {na"\n`;
     const unicodeCaret = unicodeDoc.lastIndexOf('"');
     const unicode = buildFStringVirtualRequest(unicodeDoc, pythonFStringOccurrence(unicodeDoc, unicodeCaret)!);
     expect(unicode.text).toBe(`s = f"hello {na}"\n`);
-    expect(unicode.info).toEqual({ prefixFrom: 4, prefixTo: 5, insertPrefix: "f", closeAt: 15 });
+    expect(unicode.info).toEqual({ prefixFrom: 4, prefixTo: 5, insertPrefix: "f", closeAt: 15, textBraces: [] });
   });
 
   it("maps a multi-line triple-quoted literal with and without an inserted closing brace", () => {
@@ -357,14 +499,14 @@ describe("Python f-string virtual request", () => {
     const open = buildFStringVirtualRequest(openDoc, pythonFStringOccurrence(openDoc, openCaret)!);
     expect(open.text).toBe(`x = 1\ns = f"""hello\n{na}"""\ny = 2\n`);
     expect(open.pos).toEqual({ line: 2, col: 3 });
-    expect(open.info).toEqual({ prefixFrom: 10, prefixTo: 10, insertPrefix: "f", closeAt: 22 });
+    expect(open.info).toEqual({ prefixFrom: 10, prefixTo: 10, insertPrefix: "f", closeAt: 22, textBraces: [] });
 
     const closedDoc = `x = 1\ns = """hello\n{na}"""\ny = 2\n`;
     const closedCaret = closedDoc.indexOf("}");
     const closed = buildFStringVirtualRequest(closedDoc, pythonFStringOccurrence(closedDoc, closedCaret)!);
     expect(closed.text).toBe(`x = 1\ns = f"""hello\n{na}"""\ny = 2\n`);
     expect(closed.pos).toEqual({ line: 2, col: 3 });
-    expect(closed.info).toEqual({ prefixFrom: 10, prefixTo: 10, insertPrefix: "f", closeAt: null });
+    expect(closed.info).toEqual({ prefixFrom: 10, prefixTo: 10, insertPrefix: "f", closeAt: null, textBraces: [] });
   });
 
   it("maps multi-line raw and unicode prefixed literals", () => {
@@ -373,14 +515,14 @@ describe("Python f-string virtual request", () => {
     const raw = buildFStringVirtualRequest(rawDoc, pythonFStringOccurrence(rawDoc, rawCaret)!);
     expect(raw.text).toBe(`x = 1\ns = fr"""hello\n{na}"""\ny = 2\n`);
     expect(raw.pos).toEqual({ line: 2, col: 3 });
-    expect(raw.info).toEqual({ prefixFrom: 10, prefixTo: 11, insertPrefix: "fr", closeAt: 23 });
+    expect(raw.info).toEqual({ prefixFrom: 10, prefixTo: 11, insertPrefix: "fr", closeAt: 23, textBraces: [] });
 
     const unicodeDoc = `x = 1\ns = u"""hello\n{na"""\ny = 2\n`;
     const unicodeCaret = unicodeDoc.indexOf("na") + 2;
     const unicode = buildFStringVirtualRequest(unicodeDoc, pythonFStringOccurrence(unicodeDoc, unicodeCaret)!);
     expect(unicode.text).toBe(`x = 1\ns = f"""hello\n{na}"""\ny = 2\n`);
     expect(unicode.pos).toEqual({ line: 2, col: 3 });
-    expect(unicode.info).toEqual({ prefixFrom: 10, prefixTo: 11, insertPrefix: "f", closeAt: 23 });
+    expect(unicode.info).toEqual({ prefixFrom: 10, prefixTo: 11, insertPrefix: "f", closeAt: 23, textBraces: [] });
   });
 
   it("maps an unterminated single-quoted literal whose body ends at the newline", () => {
@@ -389,7 +531,7 @@ describe("Python f-string virtual request", () => {
     const request = buildFStringVirtualRequest(doc, pythonFStringOccurrence(doc, caret)!);
     expect(request.text).toBe(`s = f"hello {na}\nx = 1\n`);
     expect(request.pos).toEqual({ line: 0, col: 15 });
-    expect(request.info).toEqual({ prefixFrom: 4, prefixTo: 4, insertPrefix: "f", closeAt: 14 });
+    expect(request.info).toEqual({ prefixFrom: 4, prefixTo: 4, insertPrefix: "f", closeAt: 14, textBraces: [] });
   });
 
   it("maps item ranges before, inside and after a multi-line literal", () => {
@@ -541,6 +683,23 @@ describe("Python f-string completion in the editor", () => {
     await waitForLookup(v, "name");
     expect(acceptCompletion(v)).toBe(true);
     expect(v.state.doc.toString()).toBe(`s = fr"hello {name}"\n`);
+  });
+
+  it.each([
+    [`s = "Hello {na|, welcome"\n`, `s = f"Hello {na}, welcome"\n`, `s = f"Hello {name}, welcome"\n`],
+    [`s = "{na|me{3}"\n`, `s = f"{name}_3_"\n`, `s = f"{nameme}{{3}}"\n`],
+    [`s = '{"id": 1, "a": "{na|"}'\n`, `s = f'_"id": 1, "a": "{na}"_'\n`, `s = f'{{"id": 1, "a": "{name}"}}'\n`],
+  ])("keeps the text around the name: %s", async (from, virtual, to) => {
+    const { text, pos } = marked(from);
+    const { view: v, snapshotCalls, stats } = mountPython(text, pos, [item()], [], true);
+    explicitCompletion(v);
+    await vi.waitFor(() => expect(snapshotCalls).toHaveLength(1));
+    expect(snapshotCalls[0]!.text).toBe(virtual);
+    await waitForLookup(v, "name");
+    expect(acceptCompletion(v)).toBe(true);
+    expect(v.state.doc.toString()).toBe(to);
+    expect(v.state.selection.main.head).toBe(to.indexOf("{name") + (from.includes("|me") ? 5 : 6));
+    expect(stats.docTransactions).toBe(1);
   });
 
   it("asks the server with a virtual f-string from the syntax tree on a dict line", async () => {

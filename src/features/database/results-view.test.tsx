@@ -1,6 +1,8 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
+import { mockGridClipboard } from "./gridClipboardTestUtils";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ChangeSet, Text } from "@codemirror/state";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type {
   ChannelFrame,
   DbDriver,
@@ -14,6 +16,7 @@ import { usePairedHost } from "@/platform/hostCommands";
 import { disableRemote, enableRemote } from "@/platform/remote";
 import { useProject } from "@/platform/project";
 import { ContextMenuHost } from "@/ui";
+import { moveResults } from "@/editor/resultPositions";
 import { installCellActions } from "./cellActions";
 import { getContext } from "@/platform/context";
 import { ResultsContent, ResultsView } from "./ResultsView";
@@ -23,6 +26,7 @@ import {
   cancelResultLoad,
   closeResult,
   consoleHasPending,
+  consoleUsesManualCommit,
   countResult,
   executeConsole,
   explainConsole,
@@ -31,6 +35,7 @@ import {
   pinResult,
   readResultPage,
   readResultRow,
+  rebindConsole,
   rerunResult,
   runSql,
   setManualCommit,
@@ -43,8 +48,9 @@ import { ALL_ROWS, ALL_ROWS_CHUNK } from "./resultView";
 import { registerResultTabActions } from "./resultTabActions";
 import { activeTableEditor, installTableEditorFocus, type TableCommand } from "./tableEditorFocus";
 import { MessagesHost } from "@/workbench/messages";
+import * as messages from "@/workbench/messages";
 import * as contributions from "@/workbench/contributions";
-import { provideToolWindowService } from "@/workbench/contributions";
+import { provideEditorService, provideToolWindowService } from "@/workbench/contributions";
 
 const backend = vi.hoisted(() => ({
   driver: "postgres" as DbDriver,
@@ -65,6 +71,7 @@ const backend = vi.hoisted(() => ({
   schemas: vi.fn(),
   statements: vi.fn(),
   explain: vi.fn(),
+  probe: vi.fn(),
 }));
 
 vi.mock("@/platform/ipc", async (importOriginal) => {
@@ -113,6 +120,7 @@ vi.mock("@/platform/ipc", async (importOriginal) => {
       dbSchemas: backend.schemas,
       dbStatements: backend.statements,
       dbExplain: backend.explain,
+      fsProbe: backend.probe,
     },
   };
 });
@@ -257,6 +265,126 @@ describe("editable result grid", () => {
     } finally {
       usePairedHost.setState(null, true);
     }
+  });
+
+  it("pastes a copied rectangle from one cell and stages overflow as new rows", async () => {
+    const { writeText, clipboardData } = mockGridClipboard();
+    show(
+      "SELECT * FROM users",
+      [{ name: "id" }, { name: "name" }],
+      [
+        ["1", "North, East"],
+        ["2", 'Line\n"two"'],
+      ],
+    );
+    await act(async () => render(<ResultsView />));
+    const cells = screen.getAllByRole("gridcell");
+    const grid = screen.getByRole("grid");
+    fireEvent.mouseDown(cells[0]!, { button: 0 });
+    fireEvent.mouseEnter(cells[3]!);
+    fireEvent.mouseUp(window);
+    await act(async () => fireEvent.keyDown(grid, { key: "c", ctrlKey: true }));
+    expect(writeText).toHaveBeenCalledWith('1,"North, East"\r\n2,"Line\n""two"""');
+    fireEvent.click(screen.getByRole("button", { name: "Add Row" }));
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[4]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.paste(grid, { clipboardData });
+    expect(screen.getAllByRole("gridcell")).toHaveLength(8);
+    expect(backend.applyEdits).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Submit" })));
+    expect(backend.applyEdits.mock.calls[0]?.[3]).toEqual([
+      {
+        kind: "insert",
+        values: [
+          { column: "id", value: "1" },
+          { column: "name", value: "North, East" },
+        ],
+      },
+      {
+        kind: "insert",
+        values: [
+          { column: "id", value: "2" },
+          { column: "name", value: 'Line\n"two"' },
+        ],
+      },
+    ]);
+  });
+
+  it("keeps external multiline comma text in the selected column", async () => {
+    show(
+      "SELECT * FROM users",
+      [{ name: "id" }, { name: "name" }],
+      [
+        ["1", "Ann"],
+        ["2", "Bob"],
+      ],
+    );
+    await act(async () => render(<ResultsView />));
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells[0]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.paste(screen.getByRole("grid"), { clipboardData: { getData: () => "North, East\nSouth, West" } });
+    expect(cells.map((cell) => cell.textContent)).toEqual(["North, East", "Ann", "South, West", "Bob"]);
+  });
+
+  it("pastes one copied CSV row from a single cell without splitting unrelated prose", async () => {
+    const { clipboardData } = mockGridClipboard();
+    show(
+      "SELECT * FROM users",
+      [{ name: "id" }, { name: "name" }],
+      [
+        ["1", "Ann"],
+        ["2", "Bob"],
+      ],
+    );
+    await act(async () => render(<ResultsView />));
+    const cells = screen.getAllByRole("gridcell");
+    const grid = screen.getByRole("grid");
+    fireEvent.mouseDown(cells[0]!, { button: 0 });
+    fireEvent.mouseEnter(cells[1]!);
+    fireEvent.mouseUp(window);
+    await act(async () => fireEvent.keyDown(grid, { key: "c", ctrlKey: true }));
+    fireEvent.mouseDown(cells[2]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.paste(grid, { clipboardData: { getData: () => "North, East" } });
+    expect(cells[2]).toHaveTextContent("North, East");
+    expect(cells[3]).toHaveTextContent("Bob");
+    fireEvent.paste(grid, { clipboardData });
+    expect(cells[2]).toHaveTextContent("1");
+    expect(cells[3]).toHaveTextContent("Ann");
+  });
+
+  it("updates visible rows and appends overflow without losing empty TSV cells", async () => {
+    show(
+      "SELECT * FROM users",
+      [{ name: "id" }, { name: "name" }],
+      [
+        ["1", "Ann"],
+        ["2", "Bob"],
+      ],
+    );
+    await act(async () => render(<ResultsView />));
+    fireEvent.mouseDown(screen.getAllByRole("gridcell")[2]!, { button: 0 });
+    fireEvent.mouseUp(window);
+    fireEvent.paste(screen.getByRole("grid"), { clipboardData: { getData: () => "3\t\r\n4\tDana\r\n" } });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Submit" })));
+    expect(backend.applyEdits.mock.calls[0]?.[3]).toEqual([
+      {
+        kind: "update",
+        key: [{ column: "id", value: "2" }],
+        values: [
+          { column: "id", value: "3" },
+          { column: "name", value: "" },
+        ],
+      },
+      {
+        kind: "insert",
+        values: [
+          { column: "id", value: "4" },
+          { column: "name", value: "Dana" },
+        ],
+      },
+    ]);
   });
 
   it("keeps every cell of a pasted row in the submitted edits", async () => {
@@ -527,6 +655,43 @@ describe("editable result grid", () => {
     expect(backend.applyEdits).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["mysql", "USE shop", true],
+    ["postgres", "SET search_path TO shop", true],
+    ["postgres", "CREATE TEMP TABLE users AS SELECT * FROM public.users", true],
+    ["mysql", "CREATE TEMPORARY TABLE users (id INT)", false],
+    ["sqlServer", "USE shop", false],
+  ] as const)("keeps unqualified results read-only after %s session SQL %s", async (driver, sql, safeQualified) => {
+    const path = `session-${nextId++}.sql`;
+    useDatabase.setState({
+      sources: [{ id: "pg", name: "Local", driver }],
+      completion: { pg: { defaultSchema: "public", tables: [], foreignKeys: [] } },
+      consoles: { [path]: "pg" },
+      consoleSchemas: { [path]: "public" },
+      results: [],
+      details: {},
+    });
+    await executeConsole(path, sql, 0, sql.length);
+    const query = "SELECT * FROM users";
+    await executeConsole(path, query, 0, query.length);
+    await act(async () => render(<ResultsView />));
+    expect(await screen.findByRole("gridcell", { name: "Ann" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add Row" })).toBeDisabled();
+    expect(backend.details).not.toHaveBeenCalled();
+
+    const qualified = "SELECT * FROM public.users";
+    await act(async () => {
+      await executeConsole(path, qualified, 0, qualified.length);
+    });
+    if (safeQualified) {
+      expect(backend.details).toHaveBeenCalledWith("pg", "public", "users");
+      expect(screen.getByRole("button", { name: "Add Row" })).toBeEnabled();
+    } else {
+      expect(backend.details).not.toHaveBeenCalled();
+      expect(screen.getByRole("button", { name: "Add Row" })).toBeDisabled();
+    }
+  });
+
   it("uses the execution schema even after the console selection changes", async () => {
     const tab = show("SELECT * FROM users", [{ name: "id" }, { name: "name" }], [["1", "Ann"]]);
     Object.assign(tab, { schema: "s2" });
@@ -640,6 +805,25 @@ describe("editable result grid", () => {
     expect(screen.getByRole("button", { name: "Submit" }).hasAttribute("disabled")).toBe(false);
   });
 
+  it("fills editable cells without changing computed columns or submitting", async () => {
+    show(
+      "SELECT id, length(name) AS size, name FROM users",
+      [{ name: "id" }, { name: "size" }, { name: "name" }],
+      [
+        ["1", "3", "Ann"],
+        ["2", "3", "Bob"],
+      ],
+    );
+    await act(async () => render(<ResultsView />));
+    const cells = screen.getAllByRole("gridcell");
+    fireEvent.mouseDown(cells[1]!, { button: 0 });
+    fireEvent.mouseEnter(cells[5]!);
+    fireEvent.mouseUp(window);
+    fireEvent.paste(screen.getByRole("grid"), { clipboardData: { getData: () => "Ada" } });
+    expect(cells.map((cell) => cell.textContent)).toEqual(["1", "3", "Ada", "2", "3", "Ada"]);
+    expect(backend.applyEdits).not.toHaveBeenCalled();
+  });
+
   it("keeps an aliased column read-only while the plain ones stay editable", async () => {
     show("SELECT id, name AS n FROM users", [{ name: "id" }, { name: "n" }], [["1", "Ann"]]);
     await act(async () => render(<ResultsView />));
@@ -652,6 +836,17 @@ describe("editable result grid", () => {
     expect(screen.getByRole("gridcell", { name: "Ann" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Submit" }).hasAttribute("disabled")).toBe(true);
     expect(backend.applyEdits).not.toHaveBeenCalled();
+  });
+
+  it("takes nothing from the table for a computed column that is named like one of its columns", async () => {
+    show("SELECT id, length(name) AS name FROM users", [{ name: "id" }, { name: "name" }], [["1", "3"]]);
+    backend.details.mockResolvedValue({
+      status: "ok",
+      data: { ...details, columns: [details.columns[0]!, { ...details.columns[1]!, dataType: "varchar(20)" }] },
+    });
+    await act(async () => render(<ResultsView />));
+    const types = screen.getAllByRole("columnheader").flatMap((h) => h.title.split("\n")[0] || []);
+    expect(types).toEqual(["id: int4", "name: text"]);
   });
 });
 
@@ -863,6 +1058,121 @@ describe("SQL copied from a result", () => {
   });
 });
 
+it.each([
+  ["SELECT id, total FROM orders", "INSERT INTO orders (id) VALUES (1);"],
+  // An expression is not the table's column, also when it has its name.
+  ["SELECT id, id + 4 AS total FROM orders", "INSERT INTO orders (id, total) VALUES (1, 5);"],
+])("leaves the computed column of its table out of the INSERT of %s", async (text, insert) => {
+  const writeText = vi.fn((_text: string) => Promise.resolve());
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  const column = { dataType: "integer", nullable: true, default: null, primaryKey: false };
+  backend.details.mockResolvedValue({
+    status: "ok",
+    data: {
+      columns: [
+        { ...column, name: "id", primaryKey: true },
+        { ...column, name: "total", generation: "computed" },
+      ],
+      indexes: [],
+      foreignKeys: [],
+      triggers: [],
+    },
+  });
+  const tab = show(text, [{ name: "id" }, { name: "total" }], [["1", "5"]]);
+  for (const c of tab.outcome.result!.columns) c.typeName = "INT4";
+  await act(async () =>
+    render(
+      <>
+        <ResultsView />
+        <ContextMenuHost />
+      </>,
+    ),
+  );
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Export Data" })));
+  await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Copy as SQL Inserts" })));
+  expect(writeText.mock.calls).toEqual([[insert]]);
+});
+
+it("leaves the computed column of its table out of a duplicated row and of a pasted block", async () => {
+  onTestFinished(installTableEditorFocus());
+  const column = { dataType: "integer", nullable: true, default: null, primaryKey: false };
+  backend.driver = "sqlite";
+  backend.details.mockResolvedValue({
+    status: "ok",
+    data: {
+      columns: [
+        { ...column, name: "id", primaryKey: true },
+        { ...column, name: "price" },
+        { ...column, name: "doubled", generation: "computed" },
+        { ...column, name: "note", dataType: "text" },
+      ],
+      indexes: [],
+      foreignKeys: [],
+      triggers: [],
+    },
+  });
+  show(
+    "SELECT * FROM orders",
+    [{ name: "id" }, { name: "price" }, { name: "doubled" }, { name: "note" }],
+    [
+      ["1", "5", "10", "new"],
+      ["2", "6", "12", "paid"],
+    ],
+  );
+  await act(async () => render(<ResultsView />));
+  fireEvent.mouseDown(screen.getAllByRole("gridcell")[1]!, { button: 0 });
+  fireEvent.paste(screen.getByRole("grid"), { clipboardData: { getData: () => "7\t99\tsent" } });
+  act(() => screen.getByRole("grid").focus());
+  await act(async () => activeTableEditor()!.commands!.duplicateRows!.run([1]));
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Submit" })));
+  expect(backend.applyEdits.mock.lastCall?.[3]).toEqual([
+    {
+      kind: "update",
+      key: [{ column: "id", value: "1" }],
+      values: [
+        { column: "price", value: "7" },
+        { column: "note", value: "sent" },
+      ],
+    },
+    {
+      kind: "insert",
+      values: [
+        { column: "price", value: "6" },
+        { column: "note", value: "paid" },
+      ],
+    },
+  ]);
+});
+
+it("names the row as its page numbers it when a cell to export cannot be written as XML", async () => {
+  const writeText = vi.fn();
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  const notify = vi.fn();
+  const notifications = vi.spyOn(contributions, "notifications").mockReturnValue({ notify });
+  show("SELECT note FROM users", [{ name: "note" }], [["one"], ["a\u0001b"]]).page = 1;
+  await act(async () =>
+    render(
+      <>
+        <ResultsView />
+        <ContextMenuHost />
+      </>,
+    ),
+  );
+  await act(async () => fireEvent.click(screen.getByRole("button", { name: "Export Data" })));
+  await act(async () => fireEvent.click(screen.getByRole("menuitem", { name: "Copy as XML" })));
+  expect(notify.mock.calls).toEqual([
+    [
+      {
+        level: "error",
+        title: "Cannot export data",
+        body: "Row 502, column 'note' holds a character that XML cannot contain (U+0001).",
+      },
+    ],
+  ]);
+  expect(writeText).not.toHaveBeenCalled();
+  notifications.mockRestore();
+});
+
 describe("unsubmitted edits of a result", () => {
   const button = (name: string) => screen.getByRole("button", { name });
   const command = (name: TableCommand) => activeTableEditor()!.commands![name]!.run([]);
@@ -894,6 +1204,15 @@ describe("unsubmitted edits of a result", () => {
 
   it.each<[string, () => void, number, number]>([
     ["Rerun Query", () => fireEvent.click(button("Rerun Query")), 1, 500],
+    [
+      "Execute of the SQL button",
+      () => {
+        fireEvent.click(button("SQL"));
+        fireEvent.click(button("Execute"));
+      },
+      1,
+      500,
+    ],
     ["First Page", () => fireEvent.click(button("First Page")), 0, 500],
     ["Previous Page", () => fireEvent.click(button("Previous Page")), 0, 500],
     ["Next Page", () => fireEvent.click(button("Next Page")), 2, 500],
@@ -1220,6 +1539,114 @@ describe("read-only results with a reason", () => {
   });
 });
 
+describe("the SQL button of a query result", () => {
+  const statement = "SELECT id,\n  name\nFROM users";
+  const script = `SELECT 1;\n\n${statement};`;
+  const button = (name: string) => screen.getByRole("button", { name });
+  let text = Text.empty;
+  const edit = (changes: ChangeSet) => {
+    const before = text;
+    text = changes.apply(before);
+    moveResults(["a.sql"], before, changes, text, { id: 1, version: 1 });
+  };
+  /** Types a line above both statements. */
+  const addLine = () => edit(ChangeSet.of({ from: 0, insert: "-- report\n" }, text.length));
+
+  /** Runs the script and opens the popup of its second result, which is selected. */
+  async function openPopup() {
+    text = Text.of(script.split("\n"));
+    show("SELECT 0", [{ name: "v" }], [["0"]]);
+    useDatabase.setState({ consoles: { "a.sql": "pg" }, results: [], running: {}, executions: {} });
+    const from = script.indexOf(statement);
+    backend.statements.mockResolvedValue({
+      status: "ok",
+      data: [
+        { from: 0, to: 8, text: "SELECT 1" },
+        { from, to: from + statement.length, text: statement },
+      ],
+    });
+    await executeConsole("a.sql", script, 0, script.length);
+    await act(async () => render(<ResultsView />));
+    await userEvent.click(button("SQL"));
+  }
+
+  beforeEach(() => {
+    backend.probe.mockResolvedValue({ status: "ok", data: { size: 1, binary: false } });
+    backend.execute.mockImplementation((_r: unknown, _id: unknown, statements: SqlStatement[]) =>
+      Promise.resolve({
+        status: "ok",
+        data: statements.map((st) => ({ statement: st, result: result([{ name: "v" }], [["1"]]), error: null })),
+      }),
+    );
+  });
+
+  it("shows the result's own statement, copies exactly that, and gives the focus back on Escape", async () => {
+    const { writeText } = mockGridClipboard();
+    await openPopup();
+    expect(screen.getByRole("dialog", { name: "SQL" }).querySelector("pre")?.textContent).toBe(statement);
+    await act(async () => fireEvent.click(button("Copy")));
+    expect(writeText.mock.calls).toEqual([[statement]]);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    expect(screen.queryByRole("dialog", { name: "SQL" })).toBeNull();
+    expect(document.activeElement).toBe(button("SQL"));
+  });
+
+  it("Execute runs that statement again and closes the popup", async () => {
+    await openPopup();
+    backend.execute.mockImplementation((_r: unknown, _id: unknown, [st]: SqlStatement[]) =>
+      Promise.resolve({
+        status: "ok",
+        data: [{ statement: st, result: result([{ name: "v" }], [["2"]]), error: null }],
+      }),
+    );
+    await act(async () => fireEvent.click(button("Execute")));
+    expect(backend.execute.mock.lastCall?.[2].map((st: SqlStatement) => st.text)).toEqual([statement]);
+    expect(screen.queryByRole("dialog", { name: "SQL" })).toBeNull();
+    expect(screen.getAllByRole("gridcell").map((cell) => cell.textContent)).toEqual(["2"]);
+  });
+
+  it("Navigate to Source goes to where the statement is after edits during and since the run", async () => {
+    const openFile = vi.fn(() => Promise.resolve());
+    provideEditorService({ openFile } as never);
+    const execute = backend.execute.getMockImplementation()!;
+    backend.execute.mockImplementationOnce((...args) => {
+      addLine();
+      return execute(...args);
+    });
+    await openPopup();
+    addLine();
+    await act(async () => fireEvent.click(button("Navigate to Source")));
+    // The third line of the script, below the two added ones.
+    expect(openFile.mock.calls).toEqual([["a.sql", { selection: { line: 4, col: 0 }, focus: true }]]);
+    expect(screen.queryByRole("dialog", { name: "SQL" })).toBeNull();
+  });
+
+  it("does not offer Navigate to Source when the file no longer exists", async () => {
+    backend.probe.mockResolvedValue({ status: "error", error: { kind: "notFound", message: "a.sql" } });
+    await openPopup();
+    expect(backend.probe.mock.calls).toEqual([["a.sql"]]);
+    expect(button("Navigate to Source")).toBeDisabled();
+    expect(button("Execute")).toBeEnabled();
+  });
+
+  it("does not offer Navigate to Source while the statement is deleted from the file", async () => {
+    await openPopup();
+    const from = script.indexOf(statement);
+    const remove = ChangeSet.of({ from, to: script.length }, text.length);
+    const undo = remove.invert(text);
+    const reopen = async () => {
+      fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+      await userEvent.click(button("SQL"));
+    };
+    edit(remove);
+    await reopen();
+    expect(button("Navigate to Source")).toBeDisabled();
+    edit(undo);
+    await reopen();
+    expect(button("Navigate to Source")).toBeEnabled();
+  });
+});
+
 describe("result grid keyboard Submit / Revert (#2332)", () => {
   it("confirms the cell being edited, then submits; reverts pending edits", async () => {
     const uninstall = installTableEditorFocus();
@@ -1405,7 +1832,7 @@ describe("result tab reuse (IDEA: new results replace the console's unpinned tab
       return Promise.resolve({ status: "ok", data: statements });
     });
     backend.setConsoleManualCommit.mockResolvedValue({ status: "ok", data: false });
-    backend.finishConsoleTransaction.mockResolvedValue({ status: "ok", data: null });
+    backend.finishConsoleTransaction.mockResolvedValue({ status: "ok", data: "committed" });
     backend.execute.mockImplementation((_r: unknown, _id: unknown, statements: Array<{ text: string }>) =>
       Promise.resolve({
         status: "ok",
@@ -1910,6 +2337,114 @@ describe("result tab reuse (IDEA: new results replace the console's unpinned tab
     expect(consoleHasPending(useDatabase.getState(), "pg", "a.sql")).toBe(false);
   });
 
+  describe("manual transaction outcomes", () => {
+    const notify = vi.fn();
+    const pending = () => consoleHasPending(useDatabase.getState(), "pg", "a.sql");
+    const manual = () => consoleUsesManualCommit(useDatabase.getState(), "pg", "a.sql");
+    const noTransaction = "There is no open transaction. Check whether your changes were saved.";
+
+    beforeEach(async () => {
+      useDatabase.setState({
+        sources: [
+          { id: "pg", name: "Local", driver: "postgres", options: { transaction: "manual" } },
+          { id: "other", name: "Other", driver: "postgres" },
+        ],
+      });
+      await runIn("a.sql", "INSERT INTO t VALUES (1)");
+      expect(pending()).toBe(true);
+      useDatabase.setState({ output: [] });
+      const notifications = vi.spyOn(contributions, "notifications").mockReturnValue({ notify });
+      const ask = vi.spyOn(messages, "ask").mockResolvedValue({ button: "commit", checked: false });
+      return () => {
+        ask.mockRestore();
+        notifications.mockRestore();
+      };
+    });
+
+    function expectCommitError(body: string) {
+      const { output } = useDatabase.getState();
+      expect(output).toContainEqual(expect.objectContaining({ kind: "error", text: `[Local] ${body}`, path: "a.sql" }));
+      expect(output.map((line) => line.text)).not.toContain("Transaction committed");
+      expect(output.map((line) => line.text)).not.toContain("commit");
+      expect(notify).toHaveBeenLastCalledWith(
+        expect.objectContaining({ level: "error", title: "Cannot commit", body }),
+      );
+    }
+
+    describe.each([
+      {
+        outcome: "rolledBack",
+        body: "The transaction was aborted by an earlier error and has been rolled back. Changes made in it were not saved.",
+      },
+      { outcome: "noTransaction", body: noTransaction },
+    ])("commit returns $outcome", ({ outcome, body }) => {
+      beforeEach(() => {
+        backend.finishConsoleTransaction.mockResolvedValueOnce({ status: "ok", data: outcome });
+      });
+
+      it("reports the error and clears pending changes", async () => {
+        expect(await finishTransaction("pg", true, "a.sql")).toBe(false);
+        expect(pending()).toBe(false);
+        expectCommitError(body);
+      });
+
+      it("stops the switch to auto-commit and retries without asking", async () => {
+        await setManualCommit("pg", false, "a.sql");
+        expect(backend.finishConsoleTransaction).toHaveBeenCalledExactlyOnceWith("pg", "a.sql", true);
+        expect(manual()).toBe(true);
+        expect(pending()).toBe(false);
+        expectCommitError(body);
+        await setManualCommit("pg", false, "a.sql");
+        expect(manual()).toBe(false);
+        expect(messages.ask).toHaveBeenCalledOnce();
+      });
+
+      it("stops the data source switch and retries without asking", async () => {
+        expect(await rebindConsole("a.sql", "other")).toBe(false);
+        expect(backend.finishConsoleTransaction).toHaveBeenCalledExactlyOnceWith("pg", "a.sql", true);
+        expect(useDatabase.getState().consoles["a.sql"]).toBe("pg");
+        expect(pending()).toBe(false);
+        expectCommitError(body);
+        expect(await rebindConsole("a.sql", "other")).toBe(true);
+        expect(useDatabase.getState().consoles["a.sql"]).toBe("other");
+        expect(messages.ask).toHaveBeenCalledOnce();
+      });
+    });
+
+    it("keeps changes pending on a server error until the next commit returns noTransaction", async () => {
+      const message = "[23505] duplicate key value violates unique constraint";
+      backend.finishConsoleTransaction
+        .mockResolvedValueOnce({ status: "error", error: { kind: "invalidInput", message } })
+        .mockResolvedValueOnce({ status: "ok", data: "noTransaction" });
+      expect(await finishTransaction("pg", true, "a.sql")).toBe(false);
+      expect(pending()).toBe(true);
+      expectCommitError(message);
+      expect(await finishTransaction("pg", true, "a.sql")).toBe(false);
+      expect(pending()).toBe(false);
+      expectCommitError(noTransaction);
+    });
+
+    it.each(["committed", null])("accepts commit with %s", async (data) => {
+      backend.finishConsoleTransaction.mockResolvedValueOnce({ status: "ok", data });
+      expect(await finishTransaction("pg", true, "a.sql")).toBe(true);
+      expect(pending()).toBe(false);
+      expect(useDatabase.getState().output).toContainEqual(
+        expect.objectContaining({ kind: "result", text: "Transaction committed" }),
+      );
+      expect(notify).not.toHaveBeenCalled();
+    });
+
+    it("accepts rollback with noTransaction", async () => {
+      backend.finishConsoleTransaction.mockResolvedValueOnce({ status: "ok", data: "noTransaction" });
+      expect(await finishTransaction("pg", false, "a.sql")).toBe(true);
+      expect(pending()).toBe(false);
+      expect(useDatabase.getState().output).toContainEqual(
+        expect.objectContaining({ kind: "result", text: "Transaction rolled back" }),
+      );
+      expect(notify).not.toHaveBeenCalled();
+    });
+  });
+
   it("refuses a manual query on an older host and when the previous transaction is lost", async () => {
     useDatabase.setState({
       sources: [{ id: "pg", name: "Local", driver: "postgres", options: { transaction: "manual" } }],
@@ -2310,7 +2845,7 @@ describe("All rows", () => {
       project: { ...project, root: `/test/all-rows-${++projectId}` } as NonNullable<typeof project>,
     });
     backend.setConsoleManualCommit.mockReset().mockResolvedValue({ status: "ok", data: false });
-    backend.finishConsoleTransaction.mockReset().mockResolvedValue({ status: "ok", data: false });
+    backend.finishConsoleTransaction.mockReset().mockResolvedValue({ status: "ok", data: "committed" });
     backend.releaseConsole.mockReset().mockResolvedValue({ status: "ok", data: null });
     useDatabase.setState({
       maxRows: 500,
@@ -2600,6 +3135,31 @@ describe("All rows", () => {
     await act(async () => render(<ResultsView />));
     expect(screen.getByText("1-1 loaded")).toBeVisible();
     expect(screen.queryByText("1-1 of 1")).toBeNull();
+  });
+
+  it("groups the digits of the pager's range, total and page sizes", async () => {
+    backend.driver = "postgres";
+    const tab = show(
+      "SELECT n FROM audit_numbers ORDER BY n",
+      [{ name: "n" }],
+      Array.from({ length: 10 }, (_, i) => [String(1231 + i)]),
+    );
+    tab.page = 123;
+    tab.pageSize = 10;
+    tab.total = 6210;
+    tab.outcome.result!.hasMore = true;
+
+    await act(async () => render(<ResultsView />));
+
+    expect(screen.getByText("1,231-1,240 of 6,210")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Page size" }));
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "10",
+      "100",
+      "500",
+      "1,000",
+      "All",
+    ]);
   });
 
   it("offers All in the result pager, shows 1-N of N and disables paging", async () => {
