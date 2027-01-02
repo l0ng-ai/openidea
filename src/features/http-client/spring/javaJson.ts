@@ -5,12 +5,9 @@ import { showHint } from "@/editor/lsp/hint";
 import { registerActions } from "@/platform/actions";
 import { writeClipboardText } from "@/platform/clipboard";
 import { tx } from "@/platform/i18n";
-import { registerMenuGroup } from "@/workbench/contributions";
 import { bodyLookup, skeleton, type SourceReader } from "./request";
 import { parseSource, type Annotation } from "./source";
 import { sourceReader } from "./sourceReader";
-
-const GENERATE_JSON = "java.generateJson";
 
 /** Only a complete type reference or declaration, never a variable, comment or string. */
 export function selectedJavaType(state: EditorState): string | null {
@@ -81,11 +78,11 @@ async function copyJavaJson() {
   }
 }
 
-/** Contribute the same action to the Java editor popup and Find Action. */
+/** Expose JSON generation through Find Action for a selected Java type. */
 export function registerJavaJson() {
-  const disposeAction = registerActions([
+  return registerActions([
     {
-      id: GENERATE_JSON,
+      id: "java.generateJson",
       title: "Generate JSON",
       category: "Code",
       when: "textEditorActive && editorLangId == java && editorHasSelection && !embeddedEditorFocus",
@@ -93,17 +90,4 @@ export function registerJavaJson() {
       run: copyJavaJson,
     },
   ]);
-  const disposeMenu = registerMenuGroup({
-    id: GENERATE_JSON,
-    menus: ["editor"],
-    top: true,
-    items: (_menu, { paths }) => {
-      const selected = selectedClass();
-      return selected && selected.editor.ctx.path === paths[0] ? [{ kind: "action", action: GENERATE_JSON }] : [];
-    },
-  });
-  return () => {
-    disposeMenu();
-    disposeAction();
-  };
 }
