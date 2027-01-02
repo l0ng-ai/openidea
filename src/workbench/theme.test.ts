@@ -76,6 +76,7 @@ describe("window background", () => {
       "--bg-frame": "#eee8d5",
       "--fg-muted": "#657b83",
       "--fg-strong": "#073642",
+      "--bg-island": "#fdf6e3",
       "--accent": "#268bd2",
     };
     vi.spyOn(globalThis, "getComputedStyle").mockReturnValue({
@@ -87,6 +88,7 @@ describe("window background", () => {
       frame: "#eee8d5",
       fg: "#657b83",
       fgStrong: "#073642",
+      island: "#fdf6e3",
       accent: "#268bd2",
     });
   });

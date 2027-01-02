@@ -241,6 +241,7 @@ try {
   // The splash's frame, text and accent colours, resolved by theme.ts (splash.css).
   const colors = [
     ["--boot-frame", last?.frame],
+    ["--boot-island", last?.island],
     ["--boot-fg", last?.fg],
     ["--boot-fg-strong", last?.fgStrong],
     ["--boot-accent", last?.accent],

@@ -16,6 +16,7 @@ body {
 .splash {
   --splash-frame: var(--bg-frame, var(--boot-frame, #e9eaee));
   --splash-frame-tint: var(--splash-frame);
+  --splash-island: var(--bg-island, var(--boot-island, var(--splash-frame)));
   --splash-fg: var(--fg-muted, var(--boot-fg, #6c707e));
   --splash-border-size: var(--h-titlebar, 40px);
   --splash-island-radius: var(--island-radius, 10px);
@@ -115,7 +116,7 @@ body {
   box-sizing: border-box;
   padding-bottom: var(--splash-offset, 38px);
   border-radius: var(--splash-island-radius, 10px);
-  background-color: var(--bg-island, var(--splash-frame));
+  background-color: var(--splash-island);
   overflow: hidden;
 }
 :root[data-splash-image] .splash-island::after {
@@ -127,14 +128,14 @@ body {
   pointer-events: none;
 }
 :root[data-glass][data-splash-image] .splash-island {
-  background-color: var(--glass-ui-tint, color-mix(in srgb, var(--splash-frame) 70%, transparent));
+  background-color: var(--glass-ui-tint, color-mix(in srgb, var(--splash-island) 70%, transparent));
   -webkit-backdrop-filter: var(--glass-filter, blur(18px) saturate(150%));
   backdrop-filter: var(--glass-filter, blur(18px) saturate(150%));
 }
 @supports not (color: color-mix(in srgb, red 50%, blue)) {
   :root[data-splash-image] .splash-island,
   :root[data-glass][data-splash-image] .splash-island {
-    background-color: var(--splash-frame);
+    background-color: var(--splash-island);
   }
 }
 .splash-logo {
