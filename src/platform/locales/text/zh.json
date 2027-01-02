@@ -1,7 +1,9 @@
 {
   "Cached from {time} · Connecting…": "缓存于 {time} · 正在连接…",
+  "Cached from {time} · Not connected": "缓存于 {time} · 未连接",
   "Cached from {time} · Refreshing…": "缓存于 {time} · 正在刷新…",
   "Cached · Connecting…": "已缓存 · 正在连接…",
+  "Cached · Not connected": "已缓存 · 未连接",
   "Cached · Refreshing…": "已缓存 · 正在刷新…",
   "Notification volume": "通知音量",
   "Opens when connected": "连接后打开",

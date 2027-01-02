@@ -1,7 +1,9 @@
 {
   "Cached from {time} · Connecting…": "Cached from {time} · Connecting…",
+  "Cached from {time} · Not connected": "Cached from {time} · Not connected",
   "Cached from {time} · Refreshing…": "Cached from {time} · Refreshing…",
   "Cached · Connecting…": "Cached · Connecting…",
+  "Cached · Not connected": "Cached · Not connected",
   "Cached · Refreshing…": "Cached · Refreshing…",
   "Notification volume": "Notification volume",
   "Opens when connected": "Opens when connected",

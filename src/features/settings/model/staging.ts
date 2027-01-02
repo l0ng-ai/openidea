@@ -876,6 +876,12 @@ async function applyOn(
         const left = new Set(ids(useSettingsDialog.getState()));
         forgetSshConfigurations(ids(initial).filter((id) => !left.has(id)));
       }
+      const servers = (state: SettingsDialogState) =>
+        [state.base, state.globalBase].flatMap((b) => b.deployment.servers.map((server) => server.id));
+      const serversLeft = new Set(servers(useSettingsDialog.getState()));
+      const deleted = [...new Set(servers(initial))].filter((id) => !serversLeft.has(id));
+      if (deleted.length)
+        void import("@/platform/remoteHostCache").then((m) => m.forgetDeploymentServers(deleted)).catch(() => {});
       if (written.length && !desktop) {
         if (secrets.length) await loadGlobalBase();
         else void loadGlobalBase();
