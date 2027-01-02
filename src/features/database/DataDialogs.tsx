@@ -6,6 +6,7 @@ import { editorsFor } from "@/editor/api";
 import { Checkbox, Dialog, EmptyState, IconButton, Input, List, Select, T } from "@/ui";
 import { notifications } from "@/workbench/contributions";
 import { CodePreview } from "./CodePreview";
+import { SEPARATORS } from "./csvFormats";
 import { guessSeparator, importEdits, parseDelimited } from "./model";
 import { closeDialog, detailsKey, loadDetails, openConsoleWith, targetLabel, useDatabase } from "./store";
 import styles from "./Database.module.css";
@@ -120,13 +121,6 @@ export function HistoryDialog({ id, path }: { id: string; path: string | null })
   );
 }
 
-const SEPARATORS = [
-  { value: ",", label: "Comma" },
-  { value: "\t", label: "Tab" },
-  { value: ";", label: "Semicolon" },
-  { value: "|", label: "Pipe" },
-];
-
 /** Import Data from File: a CSV / TSV file inserted into a table in one transaction. */
 export function ImportDialog({ id, schema, table }: { id: string; schema: string; table: string }) {
   const [file, setFile] = useState<string | null>(null);
@@ -141,7 +135,14 @@ export function ImportDialog({ id, schema, table }: { id: string; schema: string
     // Once per table.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, schema, table]);
-  const columns = useMemo(() => (details?.status === "ok" ? details.value.columns.map((c) => c.name) : []), [details]);
+  // No database takes a value for a computed column, so a file that has one imports without it.
+  const columns = useMemo(
+    () =>
+      details?.status === "ok"
+        ? details.value.columns.flatMap((c) => (c.generation === "computed" ? [] : [c.name]))
+        : [],
+    [details],
+  );
   const rows = useMemo(() => (text ? parseDelimited(text, sep) : []), [text, sep]);
   const { edits, mapped } = useMemo(
     () => importEdits(rows, columns, header, emptyAsNull),

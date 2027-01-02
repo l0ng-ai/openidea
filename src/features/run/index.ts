@@ -3,11 +3,12 @@
  * test runner) and run/debug/stop actions.
  */
 import { registerEditorContribution } from "@/editor/api";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { executeAction, executeActionOrThrow, getAction, registerActions } from "@/platform/actions";
 import { initAndroidModules } from "@/platform/android";
 import { useBuildModel } from "@/platform/buildModel";
 import { getContext, setContext, useContextKeys } from "@/platform/context";
-import { call, commands, onIdeEvent, type RunConfig } from "@/platform/ipc";
+import { call, commands, isTauri, onIdeEvent, type RunConfig } from "@/platform/ipc";
 import { projectFolder, useProject } from "@/platform/project";
 import { watchSavesForAutoRerun } from "./autoRerun";
 import { parseRemoteLocation, projectLocation } from "@/platform/remote";
@@ -157,12 +158,20 @@ import { activateThreadDumps } from "./threadDump/actions";
 import { activateDotnetDiagnostics } from "./dotnetDiagnostics/actions";
 import { clearRuntimeCache } from "./runtimes";
 import {
+  openRunConfigsWindow,
+  RUN_CONFIGS_CHANGED,
+  RUN_CONFIGS_CLOSED,
+  type RunConfigsChangedPayload,
+  type RunConfigsClosedPayload,
+} from "./runConfigsWindow";
+import {
   adoptTemporary,
   applyConsoleSettings,
   CURRENT_FILE,
   currentFileSelected,
   prepareLaunch,
   rescheduleConsoleFlushes,
+  settlePendingModify,
   setBeforeLaunchRunner,
   loadConfigs,
   failedTests,
@@ -193,7 +202,6 @@ import { rerunFailedConfigs } from "./testing/rerun";
 import { recentTests, useRecentTests } from "./recentTests";
 import { TEST_TREE_FOCUS, testTree } from "./testTree";
 import { startAgentRun, trimAgentArchive, type AgentRunRequest } from "./agentRuns";
-import { selectedTarget } from "./sessionTargets";
 import { withChosenVariant } from "./androidVariantRun";
 import { loadDeviceProviders, onDevice } from "./devices";
 import { tx } from "@/platform/i18n";
@@ -291,15 +299,6 @@ async function runSelected(arg?: unknown) {
   const config = selectedConfig();
   if (!config) {
     useRun.setState({ chooserOpen: true, chooserMode: "run" });
-    return;
-  }
-  // As in IDEA, Run starts another instance of a configuration that allows multiple instances;
-  // otherwise it restarts the running one.
-  const target = config.allowParallel
-    ? null
-    : selectedTarget(config.id, useRun.getState().sessions, useDebugRunSessions.getState().sessions, config);
-  if (target) {
-    target.rerun?.();
     return;
   }
   await startRun(config);
@@ -720,8 +719,35 @@ function scheduleReload() {
 
 const useEditConfigsOpen = () => useRun((s) => s.editorOpen);
 
+function listenForRunConfigsWindow(): () => void {
+  if (!isTauri()) return () => {};
+  let disposed = false;
+  const unlisteners: Array<() => void> = [];
+  const win = getCurrentWebviewWindow();
+  void win
+    .listen<RunConfigsChangedPayload>(RUN_CONFIGS_CHANGED, async ({ payload }) => {
+      settlePendingModify(true);
+      await loadConfigs();
+      if (payload.selectedId) selectConfig(payload.selectedId);
+      if (payload.launch) {
+        void executeAction(payload.launch.debug ? "run.debugConfig" : "run.runConfig", payload.launch.id);
+      }
+    })
+    .then((u) => (disposed ? u() : unlisteners.push(u)));
+  void win
+    .listen<RunConfigsClosedPayload>(RUN_CONFIGS_CLOSED, ({ payload }) => {
+      settlePendingModify(payload.saved);
+    })
+    .then((u) => (disposed ? u() : unlisteners.push(u)));
+  return () => {
+    disposed = true;
+    unlisteners.forEach((u) => u());
+  };
+}
+
 export function activate(): () => void {
   const disposers: Array<() => void> = [
+    listenForRunConfigsWindow(),
     // The performance harness (`perf/`): a console streaming generated output.
     import.meta.env.DEV || import.meta.env.MODE === "perf"
       ? registerActions([
@@ -1288,10 +1314,13 @@ export function activate(): () => void {
         keywords: ["run configuration", "launch"],
         run: async ({ arg }) => {
           await ensureConfigs();
+          const target = typeof arg === "string" ? arg : null;
+          useRun.setState({ chooserOpen: false });
+          if (await openRunConfigsWindow({ target })) return;
           useRun.setState({
             editorOpen: true,
             chooserOpen: false,
-            editTarget: typeof arg === "string" ? arg : null,
+            editTarget: target,
           });
         },
       },
@@ -1473,6 +1502,51 @@ export function activate(): () => void {
             onFound: (points: RunPoint[]) => void;
           };
           onFound(await runPoints(path, text, line));
+        },
+      },
+      {
+        id: "run.pluginBuildBeforeDebug",
+        title: "Build Plugin Configuration",
+        category: "Run",
+        hidden: true,
+        when: "projectOpen",
+        run: async ({ arg }) => {
+          const { config, show, onBuilt } = arg as {
+            config: RunConfig;
+            show?: boolean;
+            onBuilt: (id: import("@/bindings").RunId) => void;
+          };
+          const build = JSON.parse(config.params?.["plugin.launchBuilt"] ?? "{}") as {
+            program: string;
+            args: string[];
+          };
+          if (!build.program || !Array.isArray(build.args)) throw new Error("Missing plugin build command");
+          const buildConfig: RunConfig = {
+            id: `${config.id}:launch-built-build`,
+            name: config.name,
+            kind: "plugin",
+            command: build.program,
+            args: build.args,
+            cwd: config.cwd,
+            env: config.env,
+            detected: false,
+            isTest: false,
+            debugAdapter: null,
+            allowParallel: false,
+          };
+          let finish!: (success: boolean) => void;
+          const exited = new Promise<boolean>((resolve) => (finish = resolve));
+          const session = await startRun(buildConfig, undefined, undefined, {
+            show,
+            prepared: true,
+            noDevice: true,
+            onExit: (code, stopped) => finish(code === 0 && !stopped),
+          });
+          if (session?.status === "finished") finish(session.exitCode === 0 && !session.stopped);
+          if (!session || session.status === "failed" || session.runId === null || !(await exited)) {
+            throw new Error("Plugin build failed");
+          }
+          onBuilt(session.runId);
         },
       },
       {

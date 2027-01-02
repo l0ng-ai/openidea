@@ -29,6 +29,8 @@ pub struct EditorGeneralSettings {
     pub soft_wrap_files: String,
     /// Wrapped parts keep the original line's indent.
     pub soft_wrap_indent: bool,
+    /// Soft-wrapped lines of the editor also break at the hard wrap column, not only at its edge.
+    pub soft_wrap_at_margin: bool,
     /// Show virtual space at the file bottom.
     pub scroll_past_end: bool,
     /// Remove trailing spaces on save from: `modified` lines | `all` lines.
@@ -57,6 +59,7 @@ impl Default for EditorGeneralSettings {
             word_move_stops: "current".into(),
             soft_wrap_files: "*.md; *.txt; *.rst; *.adoc".into(),
             soft_wrap_indent: true,
+            soft_wrap_at_margin: false,
             scroll_past_end: false,
             strip_trailing_scope: "modified".into(),
             keep_trailing_on_caret_line: true,
@@ -273,6 +276,8 @@ pub enum FoldingOutlineVisibility {
 pub struct EditorTabsSettings {
     /// `top` | `bottom` | `none`.
     pub placement: String,
+    /// With `placement` left or right: each module's tabs together, under the module's name.
+    pub group_by_module: bool,
     pub multiple_rows: bool,
     /// One row that doesn't fit: `scroll` the tabs panel | `squeeze` the tabs.
     pub one_row_overflow: String,
@@ -302,6 +307,7 @@ impl Default for EditorTabsSettings {
     fn default() -> Self {
         Self {
             placement: "top".into(),
+            group_by_module: false,
             multiple_rows: false,
             one_row_overflow: "scroll".into(),
             pinned_separate_row: false,
@@ -483,6 +489,8 @@ pub struct InlayHintsSettings {
     pub other: bool,
     /// The Dart server's closing labels (`// Column` after a widget's closing bracket).
     pub closing_labels: bool,
+    /// The globe before the URL path of a request mapping, with the actions for it.
+    pub url_paths: bool,
     pub disabled_languages: Vec<String>,
     /// Code vision as a whole (usages, author and language-server lenses); the switches below apply while it is on.
     pub code_vision: bool,
@@ -521,6 +529,7 @@ impl Default for InlayHintsSettings {
             parameters: true,
             other: true,
             closing_labels: true,
+            url_paths: true,
             disabled_languages: Vec::new(),
             code_vision: true,
             code_vision_usages: true,

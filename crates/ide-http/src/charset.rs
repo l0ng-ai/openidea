@@ -2,6 +2,7 @@
 //! the document itself declares.
 
 use encoding_rs::{DecoderResult, Encoding, UTF_8};
+use ide_core::{html_encoding, xml_encoding};
 
 /// The encoding the `charset` parameter of `content_type` names, when the Encoding Standard knows
 /// the name.
@@ -65,55 +66,12 @@ impl StreamDecoder {
 
 fn in_document(content_type: &str, bytes: &[u8]) -> Option<&'static Encoding> {
     let essence = content_type.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
-    let named = if essence == "text/html" {
-        meta_charset(bytes)
+    if essence == "text/html" {
+        html_encoding::meta_charset(bytes)
     } else if essence.ends_with("/xml") || essence.ends_with("+xml") {
-        xml_encoding(bytes)
+        xml_encoding::declared_encoding(bytes)
     } else {
         None
-    };
-    // Text that names its encoding in ASCII is not UTF-16, whatever the name says; HTML reads it as UTF-8.
-    named.map(Encoding::output_encoding)
-}
-
-/// `<meta charset="…">` or `<meta http-equiv="Content-Type" content="…; charset=…">` in the first
-/// 1024 bytes, where HTML's prescan looks for it.
-fn meta_charset(bytes: &[u8]) -> Option<&'static Encoding> {
-    let head = bytes[..bytes.len().min(1024)].to_ascii_lowercase();
-    head.split(|&b| b == b'<').skip(1).find_map(|tag| {
-        let attributes = tag.strip_prefix(b"meta")?;
-        if !attributes.first().is_some_and(|&b| b.is_ascii_whitespace() || b == b'/') {
-            return None;
-        }
-        let end = attributes.iter().position(|&b| b == b'>').unwrap_or(attributes.len());
-        named(&attributes[..end], b"charset")
-    })
-}
-
-/// The `encoding` of an XML declaration: `<?xml version="1.0" encoding="…"?>`.
-fn xml_encoding(bytes: &[u8]) -> Option<&'static Encoding> {
-    let declaration = bytes.strip_prefix(b"<?xml")?;
-    let end = declaration.windows(2).position(|w| w == b"?>")?;
-    named(&declaration[..end], b"encoding")
-}
-
-/// The encoding labelled by `name="…"`, `name='…'` or an unquoted `name=…` in `text`, found the way
-/// HTML extracts a charset from a `<meta>` element.
-fn named(text: &[u8], name: &[u8]) -> Option<&'static Encoding> {
-    let mut rest = text;
-    loop {
-        let at = rest.windows(name.len()).position(|w| w == name)?;
-        rest = rest[at + name.len()..].trim_ascii_start();
-        let Some(value) = rest.strip_prefix(b"=") else { continue };
-        let value = value.trim_ascii_start();
-        let label = match *value.first()? {
-            quote @ (b'"' | b'\'') => {
-                let value = &value[1..];
-                &value[..value.iter().position(|&b| b == quote)?]
-            }
-            _ => value.split(|&b| b.is_ascii_whitespace() || b";\"'".contains(&b)).next()?,
-        };
-        return Encoding::for_label_no_replacement(label);
     }
 }
 

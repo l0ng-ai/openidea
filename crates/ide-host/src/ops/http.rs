@@ -3,9 +3,10 @@
 use crate::Host;
 use crate::ops::Channel;
 use ide_command::command;
-use ide_core::{IdeResult, IpcPath, Location, RequestId};
+use ide_core::{CancellationToken, IdeResult, IpcPath, Location, RequestId};
 use ide_http::{
-    EnvSearch, HistoryEntry, HttpCookie, HttpEnvironmentSource, HttpExchange, HttpRequestBlock, HttpStreamEvent,
+    EnvSearch, HistoryEntry, HttpCookie, HttpEnvironmentSource, HttpExchange, HttpRequestBlock, HttpSignInAnswer,
+    HttpStreamEvent,
 };
 use std::path::{Path, PathBuf};
 
@@ -152,30 +153,42 @@ async fn execute_http(
     let cancel_prepare = cancel.clone();
     let cookies = project.http_cookies.clone();
     let cookies_prepare = cookies.clone();
+    let auth = project.http_auth.clone();
+    let auth_prepare = auth.clone();
+    // Only a window that follows the request can open the browser.
+    let show_sign_in = on_event.clone().map(|channel| {
+        move |sign_in| {
+            let _ = channel.send(HttpStreamEvent::SignIn(sign_in));
+        }
+    });
+    let runtime = tokio::runtime::Handle::current();
     let history = project.http_history.clone();
     let history_dir = history.dir().to_path_buf();
     // Scripts run on the blocking pool. The globals lock is not held across the send.
     let result = async {
-        let prepared = blocking(move || {
-            ide_http::prepare_run(
-                &ide_http::RunInput {
-                    text: &text,
-                    index,
-                    file: path_prepare.as_deref(),
-                    root: Some(&root),
-                    env: env.as_deref(),
-                    overrides: &overrides_prepare,
-                    env_file: env_path_prepare.as_deref(),
-                    env_mount: ctx.mount_root.as_deref(),
-                    env_dir: env_dir_prepare.as_deref(),
-                    cookies: Some(&cookies_prepare),
-                },
-                &globals_prepare,
-                &cancel_prepare,
-            )
+        let (prepared, configurations, tokens) = blocking(move || {
+            let input = ide_http::RunInput {
+                text: &text,
+                index,
+                file: path_prepare.as_deref(),
+                root: Some(&root),
+                env: env.as_deref(),
+                overrides: &overrides_prepare,
+                env_file: env_path_prepare.as_deref(),
+                env_mount: ctx.mount_root.as_deref(),
+                env_dir: env_dir_prepare.as_deref(),
+                cookies: Some(&cookies_prepare),
+                auth: None,
+            };
+            let configurations = ide_http::auth::plan(&input, &globals_prepare, &cancel_prepare)?;
+            let show = show_sign_in.as_ref().map(|show| show as ide_http::auth::ShowSignIn<'_>);
+            let tokens = runtime.block_on(auth_prepare.acquire(&configurations, show, &cancel_prepare))?;
+            let input = ide_http::RunInput { auth: Some(&tokens), ..input };
+            let prepared = ide_http::prepare_run(&input, &globals_prepare, &cancel_prepare)?;
+            Ok((prepared, configurations, tokens))
         })
         .await?;
-        match on_event {
+        let result = match on_event {
             Some(channel) => {
                 ide_http::execute_prepared_stream(
                     prepared,
@@ -201,7 +214,11 @@ async fn execute_http(
                 )
                 .await
             }
+        };
+        if let Ok((exchange, _)) = &result {
+            auth.forget_refused(&configurations, &tokens, exchange.response.as_ref());
         }
+        result
     }
     .await;
     host.end_request(request);
@@ -212,6 +229,12 @@ async fn execute_http(
         tracing::warn!("http history: {}", e.message);
     }
     Ok(exchange)
+}
+
+/// What came of the sign-in `state` that [`HttpStreamEvent::SignIn`] asked the window for.
+#[command(trust = trusted)]
+pub async fn http_sign_in_answer(host: &Host, window: &str, state: String, answer: HttpSignInAnswer) -> IdeResult<()> {
+    host.project(window)?.http_auth.answer(&state, answer)
 }
 
 /// Saves the raw response body of history entry `id` to `target` (chosen via the save dialog).
@@ -281,23 +304,25 @@ pub async fn http_curl(
     let ctx = env_context(host, window, path.as_deref());
     let project = host.project(window).ok();
     let globals = project.as_ref().map(|p| p.http_globals.lock().clone()).unwrap_or_default();
+    let auth = project.as_ref().map(|p| p.http_auth.clone()).unwrap_or_default();
     let cookies = project.map(|p| p.http_cookies.clone());
     blocking(move || {
-        ide_http::curl(
-            &ide_http::RunInput {
-                text: &text,
-                index,
-                file: path.as_deref(),
-                root: ctx.project_root.as_deref(),
-                env: env.as_deref(),
-                overrides: &[],
-                env_file: None,
-                env_mount: ctx.mount_root.as_deref(),
-                env_dir: env_dir.as_deref(),
-                cookies: cookies.as_ref(),
-            },
-            &globals,
-        )
+        let input = ide_http::RunInput {
+            text: &text,
+            index,
+            file: path.as_deref(),
+            root: ctx.project_root.as_deref(),
+            env: env.as_deref(),
+            overrides: &[],
+            env_file: None,
+            env_mount: ctx.mount_root.as_deref(),
+            env_dir: env_dir.as_deref(),
+            cookies: cookies.as_ref(),
+            auth: None,
+        };
+        // Copying neither signs in nor sends a client secret.
+        let tokens = auth.cached(&ide_http::auth::plan(&input, &globals, &CancellationToken::new())?)?;
+        ide_http::curl(&ide_http::RunInput { auth: Some(&tokens), ..input }, &globals)
     })
     .await
 }
@@ -333,6 +358,8 @@ mod tests {
     use super::*;
     use crate::{Host, HostConfig};
     use ide_core::RequestId;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -374,6 +401,129 @@ mod tests {
         let globals = host.project("main").unwrap().http_globals.lock().clone();
         assert_eq!(globals.get("fromPre").map(String::as_str), Some("1"));
         assert_eq!(globals.get("fromHandler").map(String::as_str), Some("1"));
+    }
+
+    /// Answers each connection with the next of `answers` (status, body); the count of connections.
+    async fn answering(answers: Vec<(u16, String)>) -> (std::net::SocketAddr, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        tokio::spawn(async move {
+            for (status, body) in answers {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                seen.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 4096];
+                let _ = socket.read(&mut buf).await;
+                let head =
+                    format!("HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = socket.write_all(format!("{head}{body}").as_bytes()).await;
+            }
+        });
+        (addr, count)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_oauth_token_is_kept_until_the_server_refuses_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let token = |name: &str| (200, format!(r#"{{"access_token":"{name}","expires_in":3600}}"#));
+        let (auth, fetched) = answering(vec![token("first"), token("second")]).await;
+        let (api, _) = answering([200, 401, 200].map(|status| (status, String::new())).to_vec()).await;
+        let environment = serde_json::json!({ "dev": { "Security": { "Auth": { "api": {
+            "Type": "OAuth2",
+            "Grant Type": "Client Credentials",
+            "Token URL": format!("http://{auth}/token"),
+            "Client ID": "id",
+            "Client Secret": "secret",
+        } } } } });
+        std::fs::write(root.join("http-client.env.json"), environment.to_string()).unwrap();
+        let text = format!("GET http://{api}/\nAuthorization: Bearer {{{{$auth.token(\"api\")}}}}\n");
+        let file: IpcPath = root.join("api.http").into();
+        std::fs::write(&*file, &text).unwrap();
+        let host = Host::new(HostConfig::for_test(tmp.path()));
+        host.open_project("main", &root).unwrap();
+        let env = || Some("dev".to_owned());
+
+        // Copying does not ask for a token.
+        let error = http_curl(&host, "main", Some(file.clone()), text.clone(), 0, env(), None).await.unwrap_err();
+        assert!(error.message.contains("send the request first"), "{}", error.message);
+        assert_eq!(fetched.load(Ordering::SeqCst), 0);
+
+        for (sent, connections) in [("first", 1), ("first", 1), ("second", 2)] {
+            let (path, text) = (Some(file.clone()), text.clone());
+            let exchange =
+                http_execute(&host, "main", RequestId::next(), path, text, 0, env(), None, vec![], None).await.unwrap();
+            let headers = &exchange.request.headers;
+            assert!(headers.contains(&("Authorization".to_owned(), format!("Bearer {sent}"))), "{headers:?}");
+            assert_eq!(fetched.load(Ordering::SeqCst), connections);
+        }
+        let curl = http_curl(&host, "main", Some(file), text, 0, env(), None).await.unwrap();
+        assert!(curl.contains("Bearer second"), "{curl}");
+        assert_eq!(fetched.load(Ordering::SeqCst), 2);
+        // The token requests are not in the history: they hold the client's secret.
+        assert_eq!(host.project("main").unwrap().http_history.list().len(), 3);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_window_signs_in_before_the_request_is_sent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        let (auth, fetched) = answering(vec![(200, r#"{"access_token":"t1"}"#.to_owned())]).await;
+        let (api, called) = answering(vec![(200, String::new())]).await;
+        let environment = serde_json::json!({ "dev": { "Security": { "Auth": { "api": {
+            "Grant Type": "Authorization Code",
+            "Auth URL": "https://auth.test/authorize",
+            "Token URL": format!("http://{auth}/token"),
+            "Client ID": "id",
+        } } } } });
+        std::fs::write(root.join("http-client.env.json"), environment.to_string()).unwrap();
+        let text = format!("GET http://{api}/\nAuthorization: Bearer {{{{$auth.token(\"api\")}}}}\n");
+        let file: IpcPath = root.join("api.http").into();
+        std::fs::write(&*file, &text).unwrap();
+        let host = Host::new(HostConfig::for_test(tmp.path()));
+        host.open_project("main", &root).unwrap();
+        let env = || Some("dev".to_owned());
+
+        // Nothing follows this run, so nobody would open the page.
+        let (path, copy) = (Some(file.clone()), text.clone());
+        let error =
+            http_execute(&host, "main", RequestId::next(), path, copy, 0, env(), None, vec![], None).await.unwrap_err();
+        assert!(error.message.contains("sign in first"), "{}", error.message);
+
+        let (shown, mut sign_ins) = tokio::sync::mpsc::unbounded_channel();
+        let channel = Channel::new(move |event| {
+            if let HttpStreamEvent::SignIn(sign_in) = event {
+                let _ = shown.send(sign_in);
+            }
+        });
+        let run = http_execute_stream(
+            &host,
+            "main",
+            RequestId::next(),
+            Some(file),
+            text,
+            0,
+            env(),
+            None,
+            vec![],
+            None,
+            channel,
+        );
+        let user = async {
+            let sign_in = sign_ins.recv().await.unwrap();
+            assert_eq!((fetched.load(Ordering::SeqCst), called.load(Ordering::SeqCst)), (0, 0));
+            let answer = HttpSignInAnswer::Returned {
+                redirect_uri: "http://127.0.0.1:1/callback".into(),
+                query: format!("code=c&state={}", sign_in.state),
+            };
+            http_sign_in_answer(&host, "main", sign_in.state, answer).await.unwrap();
+        };
+        let (exchange, ()) = tokio::join!(run, user);
+        let headers = exchange.unwrap().request.headers;
+        assert!(headers.contains(&("Authorization".to_owned(), "Bearer t1".to_owned())), "{headers:?}");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -844,5 +994,6 @@ ide_command::domain!(
     http_requests,
     http_run_steps,
     http_save_response,
+    http_sign_in_answer,
     http_variable_definitions,
 );

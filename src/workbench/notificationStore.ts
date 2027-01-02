@@ -5,7 +5,7 @@ import { call, commands, isTauri, onIdeEvent } from "@/platform/ipc";
 import { buildToolRecovery } from "@/platform/buildToolRecovery";
 import { tx, txTemplate } from "@/platform/i18n";
 import { useProject } from "@/platform/project";
-import { playTone } from "@/platform/sound";
+import { playSound } from "@/platform/sound";
 import type { NotificationService } from "./contributions";
 
 export type NotificationLevel = "info" | "warning" | "error";
@@ -205,11 +205,6 @@ function groupOf(n: { group?: string; key?: string }): string {
   return "system";
 }
 
-/** Short notification chime ("Play sound"). */
-function playSound() {
-  playTone({ fadeSec: 0.25 });
-}
-
 interface NotificationState {
   items: IdeNotification[];
 }
@@ -372,7 +367,8 @@ export function notify(n: Parameters<NotificationService["notify"]>[0]): number 
   const systemOn = useProject.getState().settings?.notifications?.systemNotifications !== false;
   const backgrounded = typeof document !== "undefined" && !document.hasFocus();
   const system = n.system !== false;
-  if (balloon && prefs.sound && !n.silent && !(backgrounded && (systemOn || !system))) playSound();
+  if (balloon && prefs.sound && !n.silent && !(backgrounded && (systemOn || !system)))
+    playSound("chime", useProject.getState().settings?.notifications?.volume ?? 50);
   if (balloon && system && isTauri()) {
     // In the UI language, as the balloon shows it; a plugin's own text stays as written.
     const shown = (text: string) => (n.verbatim ? text : txTemplate(text));

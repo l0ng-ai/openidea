@@ -42,11 +42,18 @@ export function contextAccepts(context: SearchContext, kind: LiteralKind | null)
 
 /** IDEA's "Preserve case" (same rules as the backend's `preserve_case`). */
 export function preserveCase(found: string, replacement: string): string {
-  const letters = [...found].filter((c) => c.toLowerCase() !== c.toUpperCase());
-  const first = letters[0];
-  if (!first || !replacement) return replacement;
+  const lettersOf = (text: string) => [...text].filter((c) => c.toLowerCase() !== c.toUpperCase());
   const isUpper = (c: string) => c === c.toUpperCase() && c !== c.toLowerCase();
-  if (letters.length > 1 && letters.every(isUpper)) return replacement.toUpperCase();
+  const letters = lettersOf(found);
+  const [first, ...tail] = letters;
+  if (!first || !replacement) return replacement;
+  if (tail.length && letters.every(isUpper)) return replacement.toUpperCase();
+  const cased = lettersOf(replacement);
+  if (!isUpper(letters.at(-1)!) && !tail.some(isUpper) && cased.length > 1 && cased.every(isUpper)) {
+    // `URL` for `link` is `url`, not `uRL`.
+    const lower = replacement.toLowerCase();
+    return isUpper(first) ? lower.replace(cased[0]!.toLowerCase(), cased[0]!) : lower;
+  }
   const [head = "", ...rest] = [...replacement];
   return (isUpper(first) ? head.toUpperCase() : head.toLowerCase()) + rest.join("");
 }

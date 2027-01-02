@@ -67,6 +67,7 @@ export interface GitSettingsValid {
   stashDiffTarget: StashDiffTarget;
   stagingArea: boolean;
   cliStatus: boolean;
+  shareWithContainers: boolean;
 }
 
 export interface CommitSettingsValid {
@@ -198,6 +199,8 @@ export interface DebuggerSettingsValid {
   debugServerPage: boolean;
   flutterHotReloadOnSave: boolean;
   hotSwapAfterCompile: HotSwapPolicy;
+  allowExternalLinks: boolean;
+  builtInServerEnabled: boolean;
   builtInServerPort: number;
   python: { attachSubprocess: boolean; gevent: boolean; showReturnValues: boolean };
   cpp: { gdbExecutable: string; lldbDapExecutable: string };
@@ -245,6 +248,7 @@ export interface TerminalSettingsValid {
   appTitleAsTabName: TerminalAppTitle;
   keepSshTabName: boolean;
   audibleBell: boolean;
+  bellVolume: number;
   closeOnExit: boolean;
   mouseReporting: boolean;
   copyOnSelection: boolean;
@@ -334,6 +338,7 @@ export const WORKFLOW_LIMITS = {
   terminationTimeoutMs: { min: 0, max: 600_000 },
   agentTabLimit: { min: 0, max: 1000 },
   agentArchiveLimit: { min: 0, max: 100_000 },
+  terminalBellVolume: { min: 0, max: 100 },
   terminalFontSize: { min: 6, max: 72 },
   terminalLineHeight: { min: 0.5, max: 3 },
   terminalColumnWidth: { min: 0.5, max: 2 },
@@ -396,6 +401,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
       stashDiffTarget: "local",
       stagingArea: false,
       cliStatus: false,
+      shareWithContainers: true,
     },
     commit: {
       nonModal: true,
@@ -485,6 +491,8 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     debugServerPage: false,
     flutterHotReloadOnSave: true,
     hotSwapAfterCompile: "ask",
+    allowExternalLinks: true,
+    builtInServerEnabled: true,
     builtInServerPort: 63342,
     cpp: { gdbExecutable: "", lldbDapExecutable: "" },
     python: { attachSubprocess: true, gevent: false, showReturnValues: false },
@@ -507,6 +515,7 @@ export const DEFAULT_WORKFLOW: WorkflowSettings = {
     appTitleAsTabName: "running",
     keepSshTabName: false,
     audibleBell: true,
+    bellVolume: 50,
     closeOnExit: true,
     mouseReporting: true,
     copyOnSelection: false,
@@ -609,6 +618,7 @@ export function validateVcs(raw: unknown): VcsSettingsValid {
       stashDiffTarget: oneOf(g.stashDiffTarget, ["local", "parent"] as const, d.git.stashDiffTarget),
       stagingArea: bool(g.stagingArea, d.git.stagingArea),
       cliStatus: bool(g.cliStatus, d.git.cliStatus),
+      shareWithContainers: bool(g.shareWithContainers, d.git.shareWithContainers),
     },
     commit: {
       nonModal: bool(c.nonModal, d.commit.nonModal),
@@ -746,6 +756,8 @@ export function validateDebugger(raw: unknown): DebuggerSettingsValid {
     debugServerPage: bool(v.debugServerPage, d.debugServerPage),
     flutterHotReloadOnSave: bool(v.flutterHotReloadOnSave, d.flutterHotReloadOnSave),
     hotSwapAfterCompile: oneOf(v.hotSwapAfterCompile, ["ask", "always", "never"] as const, d.hotSwapAfterCompile),
+    allowExternalLinks: bool(v.allowExternalLinks, d.allowExternalLinks),
+    builtInServerEnabled: bool(v.builtInServerEnabled, d.builtInServerEnabled),
     builtInServerPort: num(v.builtInServerPort, d.builtInServerPort, { min: 1024, max: 65535 }, true),
     python: {
       attachSubprocess: bool(py.attachSubprocess, d.python.attachSubprocess),
@@ -802,6 +814,7 @@ export function validateTerminal(raw: unknown): TerminalSettingsValid {
     appTitleAsTabName: oneOf(v.appTitleAsTabName, ["running", "always", "off"] as const, d.appTitleAsTabName),
     keepSshTabName: bool(v.keepSshTabName, d.keepSshTabName),
     audibleBell: bool(v.audibleBell, d.audibleBell),
+    bellVolume: num(v.bellVolume, d.bellVolume, WORKFLOW_LIMITS.terminalBellVolume, true),
     closeOnExit: bool(v.closeOnExit, d.closeOnExit),
     mouseReporting: bool(v.mouseReporting, d.mouseReporting),
     copyOnSelection: bool(v.copyOnSelection, d.copyOnSelection),

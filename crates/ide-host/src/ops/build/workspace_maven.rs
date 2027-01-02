@@ -188,7 +188,7 @@ pub(super) fn try_build(
             let workspace::Scope { root, cache, settings, .. } = scope;
             let java = java::ServiceBuild { service, data_dir, root, cache, settings, model };
             let target = module.map_or(Target::Project, Target::Module);
-            service_build_result(&java, target, kind, &|| {}, sink, token, &events)
+            service_build_result(&java, target, kind, &|| {}, reported, sink, token, &events)
         };
         // A project rebuild already cleans linked reactors in dependency order.
         // Running each member separately would clean and compile those outputs again.
@@ -273,6 +273,7 @@ fn workspace_maven_build(
         duration_ms: 0.0,
         messages: Vec::new(),
         output_dirs: Vec::new(),
+        engine_changes: None,
     };
     let mut pending: Vec<_> = members.iter().collect();
     while !pending.is_empty() {
@@ -314,6 +315,8 @@ mod tests {
         assert_eq!(linked_group(&pair.iter().collect::<Vec<_>>()), (0, vec![0]));
         let path = std::env::current_dir().unwrap();
         pair[0].0.root = path.join("lib");
+        // Both absolute: a mise config above the checkout then applies to both.
+        pair[1].0.root = path.join("app");
         pair[1].1.maven.as_mut().unwrap().projects.push(ide_build::MavenProject {
             pom: path.join("lib/pom.xml").to_string_lossy().into_owned(),
             ..Default::default()
@@ -373,6 +376,7 @@ mod tests {
                     duration_ms: 0.0,
                     messages: Vec::new(),
                     output_dirs: Vec::new(),
+                    engine_changes: None,
                 },
                 group,
             ))
@@ -479,6 +483,7 @@ mod tests {
                 BuildKind::Build,
                 None,
                 None,
+                false,
                 RequestId::next(),
                 vec![],
                 Channel::new(move |event| match event {
@@ -598,6 +603,7 @@ mod tests {
                 kind,
                 None,
                 None,
+                false,
                 RequestId::next(),
                 vec![],
                 Channel::new(move |event| {
@@ -669,6 +675,7 @@ mod tests {
                 BuildKind::Build,
                 file,
                 None,
+                false,
                 RequestId::next(),
                 vec![],
                 Channel::new(|event| {

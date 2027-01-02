@@ -305,6 +305,10 @@ pub struct FormatOptions {
     #[serde(default)]
     #[specta(optional)]
     pub lsp_only: bool,
+    /// The indent was chosen for the file in the status bar: a formatting profile doesn't replace it.
+    #[serde(default)]
+    #[specta(optional)]
+    pub indent_chosen: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

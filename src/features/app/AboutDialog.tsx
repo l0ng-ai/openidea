@@ -7,10 +7,13 @@ import { t as translate, tEnglish, useT, type Translate } from "@/platform/i18n"
 import { commands, isTauri, type AppInfo, type BuildInfo } from "@/platform/ipc";
 import { openExternalUrl } from "@/platform/openUrl";
 import clsx from "clsx";
-import { Dialog, IconButton, selectableText } from "@/ui";
+import { Dialog, IconButton, lazyComponent, selectableText } from "@/ui";
+import { releaseArtSeed } from "@/ui/releaseArtSeed";
 import { useAppIcon } from "@/platform/appIcon";
-import { buildInfo, guessOs } from "./host";
+import { buildInfo, currentBuildInfo, guessOs } from "./host";
 import styles from "./app.module.css";
+
+const ReleaseArt = lazyComponent(() => import("@/ui/ReleaseArtView").then((m) => m.ReleaseArt));
 
 export const useAbout = create<{ open: boolean }>(() => ({ open: false }));
 
@@ -50,7 +53,7 @@ export function AboutOverlay() {
 function AboutDialog({ onClose }: { onClose: () => void }) {
   const logo = useAppIcon();
   const t = useT();
-  const [build, setBuild] = useState<BuildInfo | null>(null);
+  const [build, setBuild] = useState<BuildInfo | null>(() => currentBuildInfo());
   const [app, setApp] = useState<AppInfo | null>(null);
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -89,8 +92,21 @@ function AboutDialog({ onClose }: { onClose: () => void }) {
       }
       buttons={[{ label: t("common.close"), role: "default", onClick: onClose, autoFocus: true }]}
     >
+      <div className={styles.aboutHero}>
+        <ReleaseArt seed={releaseArtSeed(build)} className={styles.aboutArt} />
+        <div className={styles.heroContent}>
+          <img className={styles.heroLogo} src={logo} alt="" width={48} height={48} draggable={false} />
+          <div className={styles.heroText}>
+            <div className={styles.heroTitle}>OpenIDEA</div>
+            {build && (
+              <div className={styles.heroSubtitle}>
+                {t("app.about.version")} {build.version}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
       <div className={styles.about}>
-        <img className={styles.logo} src={logo} alt="" width={64} height={64} />
         <div className={styles.aboutBody}>
           <div className={clsx(styles.productName, selectableText)}>OpenIDEA {build?.version ?? ""}</div>
           {build && (

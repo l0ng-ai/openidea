@@ -160,7 +160,13 @@ pub(crate) async fn discover(
                 (model.id.clone(), levels)
             })
             .collect();
-        Ok(crate::catalogs::Discovered { resumed_without_models: false, config, commands: None, levels })
+        Ok(crate::catalogs::Discovered {
+            resumed_without_models: false,
+            config,
+            commands: None,
+            subagent_types: Vec::new(),
+            levels,
+        })
     })
     .await
     .map_err(|_| "Codex model discovery timed out".to_owned())?
@@ -567,6 +573,10 @@ impl CodexShim {
                     return Ok(Value::Null);
                 }
                 Ok(state.update_limits(snapshot, false).unwrap_or_default())
+            }
+            "_openidea/account" => {
+                let response = self.call("account/read", json!({ "refreshToken": false })).await?;
+                Ok(response["account"]["email"].clone())
             }
             "_openidea/steer" => self.steer(&params).await,
             "_openidea/rollback" => self.rollback(&params).await,

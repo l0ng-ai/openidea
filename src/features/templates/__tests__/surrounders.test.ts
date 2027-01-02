@@ -67,6 +67,51 @@ describe("surround with entries", () => {
     ]);
   });
 
+  it.each([
+    [
+      "shellscript",
+      ["if", "if / else", "while", "until", "for", "function", "{ }", "( )", "# region...# endregion Comments"],
+      ["$(command)"],
+    ],
+    [
+      "lua",
+      [
+        "if",
+        "if / else",
+        "while",
+        "repeat / until",
+        "for",
+        "for...in",
+        "function",
+        "do / end",
+        "-- region...-- endregion Comments",
+      ],
+      ["(expr)", "not (expr)"],
+    ],
+    [
+      "powershell",
+      [
+        "if",
+        "if / else",
+        "while",
+        "do / while",
+        "do / until",
+        "for",
+        "foreach",
+        "try / catch",
+        "try / finally",
+        "try / catch / finally",
+        "function",
+        "#region...#endregion Comments",
+      ],
+      ["(expr)", "-not (expr)"],
+    ],
+  ])("offers the statements and expressions of %s", (language, statements, expressions) => {
+    const labels = (lines: boolean) => surroundersFor(language, { lines, inline: !lines }).map((s) => s.description);
+    expect(labels(true)).toEqual(statements);
+    expect(labels(false)).toEqual(expressions);
+  });
+
   it.each(["c", "cpp", "csharp", "scala", "dart", "objective-c"])("keeps do / while for %s", (language) => {
     const labels = surroundersFor(language, { lines: true, inline: false }).map((s) => s.description);
     expect(labels).toEqual(["if", "if / else", "while", "do / while", "{ }"]);

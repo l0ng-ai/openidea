@@ -75,7 +75,11 @@ export function dispositionFilename(headers: readonly [string, string][]): strin
     const parts = rawValue.split("'");
     const encoded = parts.length >= 3 ? parts.slice(2).join("'") : rawValue;
     try {
-      const decoded = sanitizeFilename(decodeURIComponent(encoded));
+      const latin1 = parts.length >= 3 && parts[0]?.toLowerCase() === "iso-8859-1";
+      const value = latin1
+        ? encoded.replace(/%([0-9a-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+        : decodeURIComponent(encoded);
+      const decoded = sanitizeFilename(value);
       if (decoded) return decoded;
     } catch {
       const fallback = sanitizeFilename(encoded);

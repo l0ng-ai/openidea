@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import clsx from "clsx";
 import { BarButton, Icon, IconButton, Menu, Spinner, type MenuItem } from "@/ui";
-import { executeAction } from "@/platform/actions";
+import { executeActionFrom } from "@/platform/actions";
 import { useContextKeys } from "@/platform/context";
 import { useTx } from "@/platform/i18n";
 import { shortcutLabel } from "@/platform/keymap";
@@ -53,7 +53,7 @@ export function RunWidget() {
   const processCount = runCount + debug.length;
   const count = processCount + (building ? 1 : 0);
   const stopping = running.some((s) => s.status === "stopping") || debug.some((s) => s.status === "stopping");
-  const stop = () => void executeAction("run.stop", "widget");
+  const stop = () => void executeActionFrom("toolbar", "run.stop", "widget");
   const targetStopping =
     selected?.kind === "flutter"
       ? target?.status === "stopping"
@@ -96,7 +96,7 @@ export function RunWidget() {
         aria-expanded={chooserOpen}
         data-run-chooser=""
         data-toolbar-icon-dropdown={selected ? "" : undefined}
-        onClick={() => void executeAction("run.chooseConfig", "select")}
+        onClick={() => void executeActionFrom("toolbar", "run.chooseConfig", "select")}
       >
         {selected && (
           // IDEA: the configuration's type icon, with a status dot on its top-right corner while active.
@@ -144,7 +144,8 @@ export function RunWidget() {
           </>
         ) : active && !selected?.allowParallel ? (
           <>
-            {target?.paused && (
+            {target?.paused ? (
+              // Paused: Resume takes the other executor's slot, as in IDEA.
               <IconButton
                 icon="resume"
                 size="large"
@@ -154,17 +155,48 @@ export function RunWidget() {
                 shortcut={shortcutLabel("debug.resume")}
                 onClick={() => target.resume()}
               />
+            ) : (
+              debugging && (
+                // Running in Debug mode keeps the Run slot visible, as in IDEA.
+                <IconButton
+                  icon="run"
+                  size="large"
+                  iconSize={iconSize}
+                  className={clsx(styles.widgetButton, styles.widgetRun)}
+                  title={selected ? tx`Run '${selectedName}'` : "Run"}
+                  shortcut={shortcutLabel("run.run")}
+                  disabled={debugOnly}
+                  onClick={() => void launch("run.run")}
+                />
+              )
             )}
             <IconButton
               icon={debugging ? "restart-debug-filled" : "rerun-filled"}
               size="large"
               iconSize={16}
               className={clsx(styles.widgetButton, styles.widgetFilled, styles.widgetFilledRun)}
-              title={tx`Rerun '${selected?.name ?? target?.name ?? ""}'`}
-              shortcut={shortcutLabel("run.run")}
+              title={
+                debugging
+                  ? tx`Restart Debug '${selected?.name ?? target?.name ?? ""}'`
+                  : tx`Rerun '${selected?.name ?? target?.name ?? ""}'`
+              }
+              shortcut={shortcutLabel(debugging ? "run.debug" : "run.run")}
               disabled={!!target && (!target.rerun || targetStopping)}
-              onClick={() => void launch("run.run")}
+              onClick={() => void launch(debugging ? "run.debug" : "run.run")}
             />
+            {!debugging && (
+              // Running in Run mode keeps the Debug slot visible, as in IDEA.
+              <IconButton
+                icon="debug"
+                size="large"
+                iconSize={iconSize}
+                className={styles.widgetButton}
+                title={selected ? tx`Debug '${selectedName}'` : "Debug"}
+                shortcut={shortcutLabel("run.debug")}
+                disabled={debugUnavailable}
+                onClick={() => void launch("run.debug")}
+              />
+            )}
           </>
         ) : (
           <>
@@ -263,22 +295,24 @@ function useLaunchFeedback(
   const [pendingLaunches, setPendingLaunches] = useState<{ configId: string | null; debug: boolean }[]>([]);
   const launching = useRef(new Set<string | null>());
   const pending = pendingLaunches.find((launch) => launch.configId === selectedId);
-  const debugging = pending ? pending.debug : !!target?.debug;
+  const active = !!target || compoundRunning.length > 0;
+  // Don't replace a live toolbar button with a spinner while a rerun confirmation dialog is open.
+  const showPending = !!pending && !active;
+  const debugging = showPending ? pending.debug : !!target?.debug;
   const starting =
-    !!pending || target?.status === "starting" || compoundRunning.some((session) => session.status === "starting");
+    showPending || target?.status === "starting" || compoundRunning.some((session) => session.status === "starting");
   const stopping = target?.status === "stopping" || compoundRunning.some((session) => session.status === "stopping");
   const launch = async (action: "run.run" | "run.debug") => {
     if (launching.current.has(selectedId)) return;
     launching.current.add(selectedId);
     setPendingLaunches((pending) => [...pending, { configId: selectedId, debug: action === "run.debug" }]);
     try {
-      await executeAction(action, "widget");
+      await executeActionFrom("toolbar", action, "widget");
     } finally {
       launching.current.delete(selectedId);
       setPendingLaunches((pending) => pending.filter((launch) => launch.configId !== selectedId));
     }
   };
-  const active = !!target || compoundRunning.length > 0;
   const showLoading = !stopping && starting;
   return { active, debugging, showLoading, launch };
 }

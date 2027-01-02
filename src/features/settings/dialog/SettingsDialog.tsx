@@ -499,8 +499,11 @@ export function SettingsLayout() {
 
 /** OK / Cancel / Apply, ordered per platform by the dialog primitive. */
 function useSettingsButtons(): DialogButton[] {
-  const { staged, stagedSecrets, stagedExternal, base, globalBase, saving } = useSettingsDialog();
-  const pending = useMemo(() => pendingChanges({ base, globalBase, staged }).length > 0, [base, globalBase, staged]);
+  const { staged, stagedSecrets, stagedExternal, base, globalBase, desktopBase, saving } = useSettingsDialog();
+  const pending = useMemo(
+    () => pendingChanges({ base, globalBase, desktopBase, staged }).length > 0,
+    [base, globalBase, desktopBase, staged],
+  );
   const ok = async () => {
     if (await applySettings()) closeSettings();
   };

@@ -239,6 +239,12 @@ export function inLiteral(lexed: Lexed, pos: number): "string" | "quoted" | "com
   return null;
 }
 
+/** The string literal around `pos`, not at its edge. */
+export function stringAt(lexed: Lexed, pos: number): Token | null {
+  const t = lastBefore(lexed.tokens, pos);
+  return t?.kind === "string" && (pos < t.to || !closed(t)) ? t : null;
+}
+
 /** Whether a quoted token has its closing quote. */
 function closed(t: Token): boolean {
   if (t.text.length < 2) return false;

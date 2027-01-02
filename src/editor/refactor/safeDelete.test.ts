@@ -60,6 +60,11 @@ vi.mock("@/platform/ipc", async (orig) => {
     commands: {
       ...actual.commands,
       lspGoto,
+      lspGotoDefinition: async () => {
+        const answer = await lspGoto();
+        if (answer.status !== "ok") return answer;
+        return { status: "ok" as const, data: { targets: answer.data, origin: null } };
+      },
       docOutline,
       docPythonOutlineAt,
       lspReferences,

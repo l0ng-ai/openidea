@@ -1346,7 +1346,7 @@ pub fn configure_gradle_import(
     }
 }
 
-pub(crate) fn merge_init_options(cfg: &mut LanguageServerConfig, layer: Value) {
+pub fn merge_init_options(cfg: &mut LanguageServerConfig, layer: Value) {
     let mut current =
         cfg.initialization_options.as_ref().and_then(|v| serde_json::to_value(v).ok()).unwrap_or_else(|| json!({}));
     if !current.is_object() {
@@ -2138,6 +2138,9 @@ pub fn configure_server_with_trust(
     }
     if name == crate::arduino::SERVER {
         crate::arduino::configure(cfg, root, server_root, s);
+    }
+    if matches!(name, crate::docker::MODERN_SERVER | crate::docker::LEGACY_SERVER) {
+        crate::docker::configure(cfg, root, server_root, s);
     }
 }
 

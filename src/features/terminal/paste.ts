@@ -66,6 +66,9 @@ function filePaths(transfer: DataTransfer): string[] {
   return paths;
 }
 
+const pngBlob = (base64: string) =>
+  new Blob([Uint8Array.from(atob(base64), (c) => c.charCodeAt(0))], { type: "image/png" });
+
 async function pasteMedia(media: Blob, target: TerminalPasteTarget, paste: (text: string) => void) {
   try {
     if (media.size > MAX_MEDIA_BYTES) throw new Error(tx`Clipboard media is too large to paste (limit ${20} MB).`);
@@ -134,11 +137,18 @@ export async function pasteTerminalClipboard(paste: (text: string) => void, getT
   const target = getTarget?.();
   try {
     // WebKitGTK pastes nothing from a menu through either WebView path; the native
-    // clipboard has the text. An image-only clipboard still takes the paths below.
-    if (target && usePlatform.getState().os === "linux") {
+    // clipboard has the text or the image. Anything else still takes the paths below.
+    const linux = usePlatform.getState().os === "linux";
+    if (target && linux) {
       const text = await readClipboardPlainText().catch(() => "");
       if (text) {
         if (target.current()) paste(text);
+        return;
+      }
+      const png = await readClipboardPng().catch(() => null);
+      if (!target.current()) return;
+      if (png) {
+        await pasteMedia(pngBlob(png), target, paste);
         return;
       }
     }
@@ -155,12 +165,7 @@ export async function pasteTerminalClipboard(paste: (text: string) => void, getT
       }
       const png = await readClipboardPng();
       if (!target.current()) return;
-      if (png)
-        await pasteMedia(
-          new Blob([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))], { type: "image/png" }),
-          target,
-          paste,
-        );
+      if (png) await pasteMedia(pngBlob(png), target, paste);
       else if (paths.length) paste(paths.join("\n"));
       return;
     }
@@ -184,7 +189,8 @@ export async function pasteTerminalClipboard(paste: (text: string) => void, getT
     if (!target) return;
     if (images) {
       const result = await images;
-      if ("error" in result) throw result.error;
+      // WebKitGTK refuses this read. What is left is a clipboard the native reads found empty.
+      if ("error" in result) throw linux ? new Error(tx("The clipboard has no text or image.")) : result.error;
       if (!target.current()) return;
       for (const item of result.items) {
         const mime = item.types.find(isMedia);

@@ -1,4 +1,4 @@
-/** Reopen in Container: the local project's dev container, opened as a remote project. */
+/** Reopen in Container: the project's dev container, opened as a remote project. */
 import { executeAction } from "@/platform/actions";
 import { t, tx } from "@/platform/i18n";
 import {
@@ -28,17 +28,21 @@ function readLocalDir(path: string): Promise<FileEntry[]> {
   return isTauri() ? callDesktop("fs_read_dir", { path }) : call(commands.fsReadDir(path));
 }
 
-export async function findDevContainerConfigs(folder: string): Promise<string[]> {
-  const entries = await readLocalDir(folder);
+async function defaultConfigs(folder: string, readDir: typeof readLocalDir) {
+  const entries = await readDir(folder);
   const dir = entries.find((entry) => entry.name === DIRECTORY && (entry.targetKind ?? entry.kind) === "dir");
   const rootFile = entries.some((entry) => entry.name === ROOT_CONFIG && (entry.targetKind ?? entry.kind) === "file");
-  if (!dir) return rootFile ? [ROOT_CONFIG] : [];
-  const contents = await readLocalDir(dir.path);
+  const contents = dir ? await readDir(dir.path) : [];
   const configs: string[] = [];
   if (contents.some((entry) => entry.name === FILE && (entry.targetKind ?? entry.kind) === "file")) {
     configs.push(DEFAULT_CONFIG);
   }
   if (rootFile) configs.push(ROOT_CONFIG);
+  return { configs, contents };
+}
+
+export async function findDevContainerConfigs(folder: string): Promise<string[]> {
+  const { configs, contents } = await defaultConfigs(folder, readLocalDir);
   const groups = await Promise.all(
     contents
       .filter((entry) => (entry.targetKind ?? entry.kind) === "dir")
@@ -173,12 +177,35 @@ function editorConfig(path: string, folder: string): string | null {
 
 export async function reopenInContainer(fromFile?: string): Promise<void> {
   const project = useProject.getState().project;
-  if (!project || isRemoteWindow()) return;
+  const { session } = useRemote.getState();
+  if (
+    !project ||
+    (session && (session.target.kind !== "ssh" || session.os !== "linux" || session.root !== project.root))
+  )
+    return;
   const folder = fromFile ? projectFolder(project, fromFile)?.root : project.root;
   if (!folder) return;
   const selected = fromFile ? editorConfig(fromFile, folder) : null;
   if (fromFile && !selected) return;
   try {
+    if (session?.target.kind === "ssh") {
+      if (folder !== session.root) return;
+      const current = () => {
+        const state = useRemote.getState();
+        return state.session === session && !state.lost && !state.reconnecting && !state.takenOver;
+      };
+      await confirmProjectTrust(folder, "current", true, current);
+      if (!current()) return;
+      // The root file is the default only when .devcontainer/devcontainer.json is absent.
+      const configs =
+        selected === ROOT_CONFIG
+          ? (await defaultConfigs(folder, async (path) => (current() ? call(commands.fsReadDir(path)) : []))).configs
+          : [DEFAULT_CONFIG];
+      if (!current()) return;
+      const config = selected ? devContainerTargetConfig(configs, selected) : "";
+      await openRemoteProject({ kind: "sshDevContainer", ssh: session.target.config, folder, config }, folder);
+      return;
+    }
     const configs = selected ? await findDevContainerConfigs(folder) : [];
     await openDevContainer(folder, selected ? devContainerTargetConfig(configs, selected) : "");
   } catch (e) {
@@ -197,9 +224,10 @@ export function registerDevContainerBanner(): () => void {
     id: "remote.devContainer",
     useBanner(path) {
       const project = useProject((state) => state.project);
-      const remote = useRemote((state) => state.session !== null);
+      const remote = useRemote((state) => state.session);
       const folder = projectFolder(project, path)?.root;
-      if (remote || isWebMode() || !folder || !editorConfig(path, folder)) return null;
+      if (remote && (remote.target.kind !== "ssh" || remote.os !== "linux" || remote.root !== folder)) return null;
+      if (isWebMode() || !folder || !editorConfig(path, folder)) return null;
       return {
         text: "This file configures a dev container.",
         actions: [{ label: "Reopen in Container", run: () => void executeAction(REOPEN, path) }],

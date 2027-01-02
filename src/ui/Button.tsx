@@ -1,6 +1,6 @@
 import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from "react";
 import clsx from "clsx";
-import { getAction, executeAction, useRunningActions } from "@/platform/actions";
+import { getAction, executeActionFrom, useRunningActions } from "@/platform/actions";
 import { shortcutLabel } from "@/platform/keymap";
 import { Icon, type IconName } from "./icons";
 import { Spinner } from "./Spinner";
@@ -105,7 +105,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(functio
       onClick={(e) => {
         if (busy) return;
         onClick?.(e);
-        if (!e.defaultPrevented && action) void executeAction(action, actionArg);
+        if (!e.defaultPrevented && action) void executeActionFrom("toolbar", action, actionArg);
       }}
       {...tooltipAttrs(label, keys, true)}
       {...rest}

@@ -205,7 +205,7 @@ const MAGIC_METHODS: readonly MagicMethod[] = [
 const magicBlock = (m: MagicMethod): Block =>
   method(`public ${m.static ? "static " : ""}function ${m.name}${m.signature}`, m.body);
 
-/** Cut short by the end of the text, or by syntax the grammar does not know (`private(set)`). */
+/** Cut short by the end of the text, or by syntax the grammar does not know. */
 function unfinished(member: SyntaxNode): boolean {
   let node: SyntaxNode | null = member;
   while (node && !node.type.isError) node = node.lastChild;

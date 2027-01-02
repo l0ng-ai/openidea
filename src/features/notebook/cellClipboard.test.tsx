@@ -9,6 +9,7 @@ import { hostBinding } from "@/platform/keymap";
 import { _setFocusedCellEditor } from "@/editor/api";
 import { provideNotificationService } from "@/workbench/contributions";
 import { notificationServiceImpl, useNotifications } from "@/workbench/notificationStore";
+import { useContextMenuStore } from "@/ui";
 import { activate } from ".";
 import { NotebookEditor } from "./NotebookEditor";
 import { NotebookSession, notebookBackend } from "./session";
@@ -443,4 +444,77 @@ it("does not cut a cell another window has edited", async () => {
   await run("notebook.cutCell");
   expect(sources()).toEqual(["newer", "b"]);
   expect(session.getState().error).toContain("reload the notebook");
+});
+
+describe("Copy Cell Output actions and context menu", () => {
+  beforeEach(() => {
+    useNotifications.setState({ items: [] });
+  });
+
+  it("copies normal and error outputs separately for the selected cell", async () => {
+    await open([
+      cell("a", "code", "print(1)", {
+        outputs: [
+          { output_type: "stream", name: "stdout", text: "normal\n" },
+          { output_type: "execute_result", data: { "text/plain": "42" } },
+          { output_type: "stream", name: "stderr", text: "warn\n" },
+          { output_type: "error", traceback: ["\x1b[31mBoom\x1b[0m"] },
+        ],
+      }),
+      cell("b", "code", "x = 1"),
+    ]);
+
+    select(1);
+    expect(enabled("notebook.copyOutput")).toBe(true);
+    expect(enabled("notebook.copyErrorOutput")).toBe(true);
+
+    await run("notebook.copyOutput");
+    expect(held.clipboard).toBe("normal\n42");
+    expect(useNotifications.getState().items[0]?.title).toBe("Copied to the clipboard");
+
+    await run("notebook.copyErrorOutput");
+    expect(held.clipboard).toBe("warn\nBoom");
+
+    select(2);
+    expect(enabled("notebook.copyOutput")).toBe(false);
+    expect(enabled("notebook.copyErrorOutput")).toBe(false);
+  });
+
+  it("offers per-block Copy Output and Copy Error Output in the output context menu", async () => {
+    await open([
+      cell("a", "code", "print(1)", {
+        outputs: [
+          { output_type: "stream", name: "stdout", text: "stdout text" },
+          { output_type: "error", ename: "RuntimeError", evalue: "failed" },
+        ],
+      }),
+    ]);
+
+    const blocks = region(1).querySelectorAll<HTMLElement>("[data-output-index]");
+    expect(blocks).toHaveLength(2);
+
+    fireEvent.contextMenu(blocks[0]!);
+    const normalMenu = useContextMenuStore.getState().menu!.items as Array<{ label?: string; run?: () => void }>;
+    const copyNormal = normalMenu.find((item) => item.label === "Copy Output");
+    expect(copyNormal).toBeDefined();
+    act(() => copyNormal!.run?.());
+    await settle();
+    expect(held.clipboard).toBe("stdout text");
+
+    fireEvent.contextMenu(blocks[1]!);
+    const errorMenu = useContextMenuStore.getState().menu!.items as Array<{ label?: string; run?: () => void }>;
+    const copyError = errorMenu.find((item) => item.label === "Copy Error Output");
+    expect(copyError).toBeDefined();
+    act(() => copyError!.run?.());
+    await settle();
+    expect(held.clipboard).toBe("RuntimeError: failed");
+  });
+
+  it("reports a clipboard error when copying cell output fails", async () => {
+    await open([cell("a", "code", "print(1)", { outputs: [OUTPUT] })]);
+    select(1);
+    held.refuse = true;
+    await run("notebook.copyOutput");
+    expect(useNotifications.getState().items.map((n) => n.title)).toEqual(["Cannot copy the output"]);
+  });
 });

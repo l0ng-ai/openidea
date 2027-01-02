@@ -406,6 +406,10 @@ export const intellijMacos: Record<string, string[]> = {
   // Rerun in the Find / Find Usages tool windows only (when).
   "find.rerun": ["Meta+R"],
   "usages.rerun": ["Meta+R"],
+  "find.expandAll": ["Meta+=", "Meta+Shift+="],
+  "find.collapseAll": ["Meta+-", "Meta+Shift+-"],
+  "usages.expandAll": ["Meta+=", "Meta+Shift+="],
+  "usages.collapseAll": ["Meta+-", "Meta+Shift+-"],
   "run.chooseConfig": ["Ctrl+Alt+R"],
   "run.chooseDebugConfig": ["Ctrl+Alt+D"],
   "run.editConfigs": ["Ctrl+Alt+Shift+R"],

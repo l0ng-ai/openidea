@@ -10,7 +10,7 @@ import clsx from "clsx";
 import { editorsFor } from "@/editor/api";
 import { useTabs } from "@/editor/core/controller";
 import { useContextKeys } from "@/platform/context";
-import { tx } from "@/platform/i18n";
+import { tx, txNumber } from "@/platform/i18n";
 import { bindingsFor, isFindStroke, normalizeBinding, registerKeyClaim } from "@/platform/keymap";
 import { Checkbox, IconButton, Tabs, T, type MenuItem } from "@/ui";
 import {
@@ -198,7 +198,7 @@ function CsvData({ path }: { path: string }) {
         <Checkbox label="First row is header" checked={table.header} onChange={setHeader} />
         <span className={styles.spacer} />
         <span className={styles.csvSummary}>
-          {tx`Delimiter: ${delimiter}`} · {tx`${count} rows`}
+          {tx`Delimiter: ${delimiter}`} · {tx`${txNumber(count)} rows`}
         </span>
       </div>
       <div className={styles.fill}>

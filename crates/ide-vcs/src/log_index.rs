@@ -14,9 +14,10 @@ use std::time::SystemTime;
 
 // v3: summaries follow git's subject (the first paragraph on one line), not the first line.
 // v4 and messages v2: text is decoded from the encoding the commit names, not always UTF-8.
-pub(crate) const COMMITS: TableDefinition<&str, &[u8]> = TableDefinition::new("summaries-v4");
-const STALE_COMMITS: [TableDefinition<&str, &[u8]>; 2] =
-    [TableDefinition::new("summaries-v2"), TableDefinition::new("summaries-v3")];
+// v5: subjects preserve indentation and Unicode spaces like git log --format=%s.
+pub(crate) const COMMITS: TableDefinition<&str, &[u8]> = TableDefinition::new("summaries-v5");
+const STALE_COMMITS: [TableDefinition<&str, &[u8]>; 3] =
+    [TableDefinition::new("summaries-v2"), TableDefinition::new("summaries-v3"), TableDefinition::new("summaries-v4")];
 const MESSAGES: TableDefinition<&str, &str> = TableDefinition::new("messages-v2");
 const STALE_MESSAGES: TableDefinition<&str, &str> = TableDefinition::new("messages-v1");
 const MAX_MEMORY_COMMITS: usize = 4096;
@@ -449,9 +450,9 @@ impl LogIndex {
             let committer = commit.committer().map_err(gx)?;
             let encoding = commit_encoding(&commit);
             let text = |bytes: &[u8]| commit_text(bytes.trim().as_bstr(), encoding);
-            let message = text(commit.message_raw_sloppy());
+            let message = commit_text(commit.message_raw_sloppy(), encoding);
             let summary_text = subject(message.as_bytes().as_bstr());
-            let message_truncated = message != summary_text;
+            let message_truncated = message.trim_end() != summary_text;
             let record = Arc::new(Commit {
                 id: key.clone(),
                 short_id: key[..key.len().min(8)].to_string(),
@@ -570,12 +571,12 @@ pub(crate) fn matches_user(query: &str, name: &str, email: &str) -> bool {
 }
 
 /// git's subject (`%s`, `git log --oneline`): the message's first paragraph on one line.
-/// A whitespace-only line ends the paragraph, as in git; `\r\n` endings count as newlines.
+/// Git strips trailing spaces, tabs and CR from each line. Unicode spaces are part of the subject.
 pub(crate) fn subject(message: &gix::bstr::BStr) -> String {
-    let lines = message.lines().map(|l| l.trim_end()).skip_while(|l| l.is_empty());
+    let lines =
+        message.lines().map(|l| l.trim_end_with(|c| matches!(c, ' ' | '\t' | '\r'))).skip_while(|l| l.is_empty());
     let paragraph: Vec<String> = lines.take_while(|l| !l.is_empty()).map(|l| to_string(l.as_bstr())).collect();
-    // git skips leading whitespace (blank lines and the first line's indent) before the subject.
-    paragraph.join(" ").trim_start().to_owned()
+    paragraph.join(" ")
 }
 
 /// Drops tables an older version wrote, so outdated summaries don't stay on disk.
@@ -670,6 +671,32 @@ mod tests {
     }
 
     #[test]
+    fn old_trimmed_summaries_are_rebuilt_on_open() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        git(dir, &["init", "-q"]);
+        let id = commit(dir, "a.txt", "  Indented");
+        let repo = gix::open(dir).unwrap();
+        let mut old = LogIndex::default().get(&repo, id).unwrap().as_ref().clone();
+        old.summary = "Indented".to_owned();
+        old.message = old.summary.clone();
+        {
+            let db = Database::create(dir.join("commits.redb")).unwrap();
+            let txn = db.begin_write().unwrap();
+            let table = TableDefinition::<&str, &[u8]>::new("summaries-v4");
+            txn.open_table(table)
+                .unwrap()
+                .insert(old.id.as_str(), serde_json::to_vec(&old).unwrap().as_slice())
+                .unwrap();
+            txn.commit().unwrap();
+        }
+        let mut index = LogIndex::default();
+        index.open(dir);
+        assert!(index.db.is_some());
+        assert_eq!(index.get(&repo, id).unwrap().summary, "  Indented");
+    }
+
+    #[test]
     fn summary_is_git_subject_first_paragraph_on_one_line() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
@@ -680,6 +707,9 @@ mod tests {
             "Subject only",
             "Subject\n\nBody that stays in the details",
             "Wrapped subject\ncontinues here\n\nBody",
+            "Summary\n\u{a0}\ncontinued\n\nBody",
+            "  Indented subject\n",
+            "\u{3000}Title\u{3000}\nNext line\n\nBody",
             "CRLF subject\r\nsecond line\r\n\r\nBody",
             "Ends at a blank line\n   \t\nBody",
             "\n\n  Leading blank lines  \nand   indent kept\n",
@@ -696,10 +726,12 @@ mod tests {
         let repo = gix::open(dir).unwrap();
         let mut index = LogIndex::default();
         for (id, message) in ids.iter().zip(messages) {
-            let expected = git(dir, &["log", "-1", "--format=%s", &id.to_string()]);
+            // Keep the test helper's trim() from hiding spaces in the subject.
+            let formatted = git(dir, &["log", "-1", "--format=[%s]", &id.to_string()]);
+            let expected = &formatted[1..formatted.len() - 1];
             let commit = index.get(&repo, *id).unwrap();
             assert_eq!(commit.summary, expected, "{message:?}");
-            assert_eq!(commit.message_truncated, message.trim() != expected, "{message:?}");
+            assert_eq!(commit.message_truncated, message.trim_end() != expected, "{message:?}");
         }
         assert_eq!(index.get(&repo, ids[0]).unwrap().summary, messages[0].replace('\n', " "));
     }

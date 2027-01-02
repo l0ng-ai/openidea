@@ -100,10 +100,10 @@ export function endpointsFor(endpoints: readonly EndpointEntry[], method: string
   const sameMethod = endpoints.filter((e) =>
     isCustom ? e.method === method : e.method === method || e.method === "*",
   );
-  const exact = sameMethod.filter((e) => matches(request, segments(e.url)));
+  const exact = sameMethod.filter((e) => matches(request, segments(e.matchUrl ?? e.url)));
   if (exact.length) return exact;
   for (let skip = 1; skip < request.length; skip++) {
-    const found = sameMethod.filter((e) => matches(request.slice(skip), segments(e.url)));
+    const found = sameMethod.filter((e) => matches(request.slice(skip), segments(e.matchUrl ?? e.url)));
     if (found.length) return found;
   }
   return [];
@@ -112,7 +112,12 @@ export function endpointsFor(endpoints: readonly EndpointEntry[], method: string
 export async function urlTargets(doc: Text, offset: number): Promise<NavigationMatch | null> {
   const at = requestPathAt(doc, offset);
   if (!at) return null;
-  const endpoints = await searchEndpoints(useProject.getState().project?.root ?? null);
+  const project = useProject.getState().project;
+  if (!project) return null;
+  const endpoints = await searchEndpoints(project.root);
+  const current = useProject.getState().project;
+  if (current?.root !== project.root || current.trusted !== project.trusted || current.workspace !== project.workspace)
+    return null;
   const found = endpointsFor(endpoints, at.method, at.path);
   if (!found.length) return null;
   return {
@@ -120,7 +125,10 @@ export async function urlTargets(doc: Text, offset: number): Promise<NavigationM
     to: at.to,
     targets: found.map((e) => ({
       path: e.path,
-      range: { start: { line: e.line, col: e.col }, end: { line: e.line, col: e.col + e.methodName.length } },
+      range: {
+        start: { line: e.line, col: e.col },
+        end: { line: e.line, col: e.col + (e.declarationLength ?? e.methodName.length) },
+      },
       name: e.handler ?? `${e.controller}.${e.methodName}`,
     })),
   };
