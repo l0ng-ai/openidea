@@ -36,9 +36,11 @@ export function withMavenRunnerToggles(config: RunConfig): RunConfig {
   const args = [...config.args];
   if (mavenOffline && !args.some((a) => a === "-o" || a === "--offline")) args.push("-o");
   if (mavenSkipTests && !args.some((a) => /^-D(skipTests|maven\.test\.skip)(=|$)/.test(a))) args.push("-DskipTests");
+  // Whether the run that is launched really skips its tests: a configuration can ask for them with `-DskipTests=false`.
+  const skips = args.some((a) => /^-D(?:skipTests|maven\.test\.skip)(?:=true)?$/i.test(a));
   return args.length === config.args.length
     ? config
-    : { ...config, args, isTest: mavenSkipTests ? false : config.isTest };
+    : { ...config, args, isTest: mavenSkipTests && skips ? false : config.isTest };
 }
 
 export const isGradleRun = (config: Pick<RunConfig, "kind" | "command">) =>
