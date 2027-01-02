@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { McpProbeResult, McpServer, McpSignIn } from "@/bindings";
 import { _resetI18nForTests, setLocale } from "@/platform/i18n";
 import * as openUrl from "@/platform/openUrl";
-import * as webBridge from "@/platform/webBridge";
+import * as phoneApp from "@/platform/phoneApp";
 import { SettingsPageFocusContext, type SettingsPageFocus } from "@/workbench/contributions";
 import type { McpBackend } from "./mcpModel";
 import { McpServersPage } from "./McpServersPage";
@@ -48,7 +48,7 @@ function backendWith(servers: McpServer[], signIns: McpSignIn[] = []) {
     importWorkspace: async () => servers,
     testServer: vi.fn(async () => probe(null)),
     signIns: vi.fn(async () => current),
-    signIn: vi.fn((_id: string, onPage: (url: string) => void, signal: AbortSignal) => {
+    signIn: vi.fn((_id: string, onPage: Parameters<NonNullable<McpBackend["signIn"]>>[1], signal: AbortSignal) => {
       onPage(PAGE);
       return new Promise<McpSignIn[]>((resolve, reject) => {
         answer = {
@@ -93,6 +93,27 @@ describe("sign-in to a remote MCP server", () => {
     fireEvent.click(await button("Sign Out"));
     await waitFor(async () => expect(await section()).toHaveTextContent("Not signed in"));
     expect(screen.queryByText("list_issues"), "the tools of the ended sign-in").toBeNull();
+  });
+
+  it("takes the address the browser ended up at when it can't come back", async () => {
+    const { backend, answer } = backendWith([server({})]);
+    const take = vi.fn((address: string) => address === "http://127.0.0.1:50000/callback?code=1&state=1");
+    const signIn = backend.signIn.getMockImplementation()!;
+    backend.signIn.mockImplementation((id, onPage, signal) => signIn(id, (url) => onPage(url, take), signal));
+    render(<McpServersPage backend={backend} />);
+    fireEvent.click(await button("Sign In…"));
+    const field = await screen.findByRole("textbox", { name: "Address of the page" });
+    expect(await button("Finish Sign-In")).toBeDisabled();
+    fireEvent.change(field, { target: { value: PAGE } });
+    fireEvent.click(await button("Finish Sign-In"));
+    expect(screen.getByRole("alert")).toHaveTextContent("not the address this sign-in ended at");
+    fireEvent.change(field, { target: { value: "http://127.0.0.1:50000/callback?code=1&state=1" } });
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(await button("Finish Sign-In"));
+    expect(take).toHaveBeenCalledTimes(2);
+    await act(async () => answer().resolve([SIGNED_IN]));
+    expect(await section()).toHaveTextContent("Signed in at auth.example.com");
+    expect(screen.queryByRole("textbox", { name: "Address of the page" })).toBeNull();
   });
 
   it("can be cancelled, and shows why it failed", async () => {
@@ -159,7 +180,7 @@ describe("sign-in to a remote MCP server", () => {
     expect(screen.queryByTestId("mcp-sign-in")).toBeNull();
   });
 
-  it("is not offered by a host of an older version, and points browsers to the desktop app", async () => {
+  it("is not offered by a host of an older version, and points the phone app to the desktop app", async () => {
     const old = backendWith([server({})]).backend;
     old.signIns.mockRejectedValue(new Error("unknown command"));
     const { unmount } = render(<McpServersPage backend={old} />);
@@ -167,7 +188,7 @@ describe("sign-in to a remote MCP server", () => {
     expect(screen.queryByTestId("mcp-sign-in")).toBeNull();
     unmount();
 
-    vi.spyOn(webBridge, "isWebMode").mockReturnValue(true);
+    vi.spyOn(phoneApp, "isPhoneApp").mockReturnValue(true);
     render(<McpServersPage backend={backendWith([server({})]).backend} />);
     expect(await section()).toHaveTextContent("open this project in the OpenIDEA desktop app");
     expect(within(await section()).queryByRole("button")).toBeNull();
