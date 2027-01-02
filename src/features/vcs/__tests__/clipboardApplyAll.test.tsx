@@ -50,7 +50,7 @@ it("leaves the file untouched when a clipboard preview is closed", async () => {
 it("applies the edited clipboard by keyboard in one undo step and keeps the file's line endings", async () => {
   const user = userEvent.setup();
   manager.byPath.get(path)!.setMeta({ lineEnding: "crLf" });
-  const data = clipboardDiffData(path, "new\nsame\nend", null);
+  const data = clipboardDiffData(path, "new\nsame\nend\n", null);
   render(<DiffEditor input={diffInput(data)} />);
   await waitFor(() => expect(apply()).toBeEnabled());
   act(() => pane(0).dispatch({ changes: { from: 0, insert: "edited " } }));
@@ -71,17 +71,31 @@ it("applies the edited clipboard by keyboard in one undo step and keeps the file
   expect(apply()).toBeEnabled();
 });
 
-it("preserves a missing final newline and does not offer to apply the same clipboard again", async () => {
-  file.edit({ from: original.length - 1, to: original.length });
-  render(<DiffEditor input={diffInput(clipboardDiffData(path, "new\ntext\n\n", null))} />);
+it.each([
+  ["old", "new\ntext\n\n"],
+  ["old\n", "new\ntext"],
+  ["", "new\n"],
+])("leaves no difference in the last lines (%j to %j)", async (from, clipboard) => {
+  file.edit({ from: 0, to: original.length, insert: from });
+  render(<DiffEditor input={diffInput(clipboardDiffData(path, clipboard, null))} />);
   await waitFor(() => expect(apply()).toBeEnabled());
   fireEvent.click(apply());
-  expect(file.text()).toBe("new\ntext");
+  expect(file.text()).toBe(clipboard);
   expect(apply()).toBeDisabled();
 });
 
+it("keeps the positions on lines that don't change", async () => {
+  const clipboard = original.replace("old", "much newer").replace("last", "end");
+  render(<DiffEditor input={diffInput(clipboardDiffData(path, clipboard, null))} />);
+  await waitFor(() => expect(apply()).toBeEnabled());
+  act(() => pane(1).dispatch({ selection: { anchor: original.indexOf("same") } }));
+  fireEvent.click(apply());
+  expect(pane(1).state.selection.main.head).toBe(clipboard.indexOf("same"));
+  expect(undoDepth(pane(1).state)).toBe(1);
+});
+
 it.each(["split", "unified"] as const)("applies to the tracked selection after swapping in %s mode", async (mode) => {
-  const data = clipboardDiffData(path, "new\r\nsame\r\nchanged\r\n", selection());
+  const data = clipboardDiffData(path, "new\r\nsame\r\nchanged", selection());
   render(<DiffEditor input={diffInput({ ...data, mode })} />);
   await waitFor(() => expect(apply()).toBeEnabled());
   act(() => file.edit({ from: 0, insert: "prefix " }));

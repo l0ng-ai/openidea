@@ -41,6 +41,7 @@ import {
   type DocumentAttachment,
   type WorkingCopyTarget,
 } from "@/editor/api";
+import { minimalChanges } from "@/editor/core/sync/diff";
 import { findChangedRanges } from "@/editor/core/cm/find";
 import { openExternalUrl } from "@/platform/openUrl";
 import { codeSoftWraps } from "@/editor/core/cm/prefs";
@@ -323,23 +324,11 @@ function displayedDoc(views: Views, side: Side): Text {
   return side === mainSide(views) ? views.b.state.doc : getOriginalDoc(views.b.state);
 }
 
-/** CodeMirror uses logical lines. Leave the destination's final line break outside the edit. */
+/** The file's side and what Apply All turns it into: the clipboard side as it is now. Null if they are equal. */
 function clipboardChange(views: Views, source: Side) {
   const target = source === "b" && views.a ? views.a : views.b;
-  if (target.state.readOnly || !getChunks(views.b.state)?.chunks.length) return null;
-  const clipboard = displayedDoc(views, source);
-  const current = target.state.doc;
-  const finalBreak = current.iter(-1).next().lineBreak;
-  const to = finalBreak ? current.length - 1 : current.length;
-  const tail = clipboard.iter(-1);
-  let end = clipboard.length;
-  while (tail.next().lineBreak) {
-    end--;
-    if (finalBreak) break;
-  }
-  const insert = clipboard.slice(0, end);
-  if (end === to && insert.eq(current.slice(0, to))) return null;
-  return { target, changes: { from: 0, to, insert } };
+  const text = displayedDoc(views, source);
+  return target.state.readOnly || text.eq(target.state.doc) ? null : { target, text };
 }
 
 /** Selects `pos` and scrolls it to the middle, first expanding the collapsed unchanged lines holding it. */
@@ -2395,12 +2384,17 @@ function TwoPaneDiff({
     if (!clipboardSide || applyDisabled) return;
     const edit = clipboardEdit();
     if (!edit) return;
-    const { target, changes } = edit;
+    const { target, text } = edit;
     const file = attached?.[opposite(clipboardSide)];
     if (fragment ? fragment.readOnly : !file || file.readOnly) return;
     const current = fragment?.text ?? file?.contents();
     if (!current?.eq(target.state.doc)) return;
-    target.dispatch({ changes, userEvent: "revert", annotations: isolateHistory.of("full") });
+    // Only what differs is replaced, so bookmarks and breakpoints on other lines keep their place.
+    target.dispatch({
+      changes: minimalChanges(target.state.doc.toString(), text.toString()),
+      userEvent: "revert",
+      annotations: isolateHistory.of("full"),
+    });
     target.focus();
   };
   const file = (dir: 1 | -1) => {
