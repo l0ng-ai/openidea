@@ -40,6 +40,7 @@ languages = ["markdown"]          # 编辑器语言 id；"*" 表示任意语言�
 | `code-actions`                                                                                                                                                                                             | `providers`、`file-actions`  | 见 [诊断](/zh/plugins/guides/diagnostics)                  | 1.0  |
 | `semantic-tokens`                                                                                                                                                                                          | `semantic-tokens-provider`   | `semantic_tokens::SemanticTokens`，`semantic_tokens`       | 1.3  |
 | `hover`                                                                                                                                                                                                    | `hover-provider`             | `hover::HoverProvider`，`hover`                            | 1.3  |
+| 带项目内图片的 `hover`                                                                                                                                                                                     | `hover-image-provider`       | `hover::HoverProvider`，`hover_image`                      | 1.28 |
 | `inlay-hints`                                                                                                                                                                                              | `inlay-hints-provider`       | `inlay_hints::InlayHints`，`inlay_hints`                   | 1.3  |
 | `diagnostics`                                                                                                                                                                                              | `diagnostics-provider`       | 见 [诊断](/zh/plugins/guides/diagnostics)                  | 1.3  |
 | `formatting`、`signature-help`、`document-highlights`、`document-links`、`code-lenses`、`selection-ranges`、`folding`、`colors`、`document-symbols`、`implementation`、`type-definition`、`gutter-actions` | `language-features`          | `language_features::LanguageFeatures`，`language_features` | 1.4  |
@@ -188,6 +189,18 @@ impl SemanticTokens for MyPlugin {
 `hover`（API 1.3）在悬停提示中追加 Markdown。宿主同时询问语言服务器和插件，先显示服务器的内容，
 再用分隔线依次显示各插件的内容。`Hover::new(markdown).range(range)` 指明悬停描述的文本范围（服务器没给范围时使用）。
 每个插件最多 64 KiB Markdown。
+
+要在文本下方显示项目内的图片（API 1.28），请重写 `hover_image` 并注册：`register_plugin!(T, hover_image)`。
+
+```rust
+fn hover_image(&mut self, doc: &Document, at: Position) -> Option<ImageHover> {
+    self.hover(doc, at).map(|hover| hover.image("assets/logo.png"))
+}
+```
+
+路径可以是绝对路径，也可以相对于项目根目录。图片由 IDE 读取：插件不返回 HTML，也不支持网络地址。
+需要 `project.read` 权限，且项目受信任。支持不超过 10 MiB、3200 万像素的 PNG、JPEG、GIF 和 WebP；
+其他情况以及项目外的路径只显示文本。
 
 ## 嵌入提示
 

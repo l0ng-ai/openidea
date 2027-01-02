@@ -3,10 +3,13 @@ import { registerActions, type ActionContext } from "@/platform/actions";
 import { getContext, setContext, type ContextKeys } from "@/platform/context";
 import { writeClipboardText } from "@/platform/clipboard";
 import { AGGREGATE_ROWS, aggregateText, shownAggregate, type Aggregates } from "./resultView";
+import type { OwnFormat } from "./export";
 import type { CopyFormat } from "./Grid";
 import { clearGridClipboard } from "./gridClipboard";
 
-export type CellCopy = CopyFormat | "rowsTsv" | "rowsCsv";
+/** The formats with a command; those of the user's own are only in the menus. */
+type CommandFormat = Exclude<CopyFormat, OwnFormat>;
+export type CellCopy = CommandFormat | "rowsTsv" | "rowsCsv";
 
 /** The Copy Reference surface of a grid, or a context-menu target for one column. */
 export interface CopyReferenceTarget {
@@ -102,11 +105,11 @@ export function activeCellGrid(ctx: ContextKeys = getContext()): CellActions | n
 }
 
 /**
- * The copy command of each format, in the order of the grid's Copy as menu, where `label` names it. A new
- * format does not compile without one: users' keymaps hold the ids and the text catalogs the titles, so
+ * The copy command of each built-in format, in the order of the grid's Copy as menu, where `label` names it. A
+ * new format does not compile without one: users' keymaps hold the ids and the text catalogs the titles, so
  * neither is made from the format's name.
  */
-export const COPY_AS: Readonly<Record<CopyFormat, { id: string; title: string; label: string }>> = {
+export const COPY_AS: Readonly<Record<CommandFormat, { id: string; title: string; label: string }>> = {
   tsv: { id: "db.copyAsTsv", title: "Copy as TSV", label: "TSV" },
   tsvHeader: { id: "db.copyWithHeader", title: "Copy with Header", label: "TSV with header" },
   csv: { id: "db.copyAsCsv", title: "Copy as CSV", label: "CSV" },

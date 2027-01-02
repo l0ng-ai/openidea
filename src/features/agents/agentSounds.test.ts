@@ -24,10 +24,25 @@ afterEach(() => {
 
 it("plays the sound of the event with Play sound off, and none for an event without one", () => {
   expect(playAgentSound("one:finished:1", "finished")).toBe(true);
-  expect(playSound).toHaveBeenCalledExactlyOnceWith("rising");
+  expect(playSound).toHaveBeenCalledExactlyOnceWith("rising", 50);
   expect(playAgentSound("one:input:1", "input")).toBe(false);
   expect(playAgentSound("one:failed:1", "failed")).toBe(false);
   expect(playSound).toHaveBeenCalledTimes(1);
+});
+
+it("plays at the notification volume, staying silent at 0% without falling back", () => {
+  useProject.setState({
+    settings: { notifications: { sound: true, volume: 80, agentSounds: { finished: "rising" } } } as typeof before,
+  });
+  expect(playAgentSound("one:finished:1", "finished")).toBe(true);
+  expect(playSound).toHaveBeenCalledExactlyOnceWith("rising", 80);
+  playSound.mockClear();
+  useProject.setState({
+    settings: { notifications: { sound: true, volume: 0, agentSounds: { finished: "rising" } } } as typeof before,
+  });
+  // Still claims the event, so the notification is silent rather than playing the chime.
+  expect(playAgentSound("one:finished:2", "finished")).toBe(true);
+  expect(playSound).toHaveBeenCalledExactlyOnceWith("rising", 0);
 });
 
 it("plays in one of the windows that receive an event", () => {

@@ -1592,6 +1592,9 @@ impl Default for DateFormatSettings {
 pub struct NotificationSettings {
     pub balloons: bool,
     pub sound: bool,
+    /// Volume of the IDE chime and the agent sounds, in percent. 50 preserves the original sound
+    /// level (the same curve as the terminal bell's volume).
+    pub volume: u8,
     /// Sounds of agent events, whatever `sound` and the popup type of their group say.
     pub agent_sounds: AgentSoundSettings,
     /// Mirror balloon notifications to the OS when no OpenIDEA window is focused.
@@ -1631,6 +1634,7 @@ impl Default for NotificationSettings {
         Self {
             balloons: true,
             sound: false,
+            volume: 50,
             agent_sounds: AgentSoundSettings::default(),
             system_notifications: true,
             flash_taskbar_on_agent_request: true,
@@ -3459,6 +3463,30 @@ mod tests {
         let set = serde_json::to_value(&set).unwrap();
         assert_eq!(set["database"]["skipComputedColumns"], false);
         assert_eq!(set["database"]["skipGeneratedColumns"], true);
+    }
+
+    #[test]
+    fn csv_formats_are_none_in_older_settings_and_round_trip() {
+        let old: Settings = serde_json::from_str(r#"{"database":{"skipComputedColumns":false}}"#).unwrap();
+        assert_eq!(serde_json::to_value(&old).unwrap()["database"]["csvFormats"], serde_json::json!([]));
+
+        let format = serde_json::json!({
+            "id": "f1", "name": "Orders", "valueSeparator": "\t", "rowSeparator": "\r\n", "nullText": "NULL",
+            "rowPrefix": "<", "rowSuffix": ">", "quote": "'", "quoteEscape": "backslash", "quoting": "always",
+            "columnHeader": true, "rowHeader": true
+        });
+        let set: Settings = serde_json::from_value(serde_json::json!({"database": {"csvFormats": [format]}})).unwrap();
+        assert_eq!(serde_json::to_value(&set).unwrap()["database"]["csvFormats"], serde_json::json!([format]));
+
+        // A value this version does not know reads as the default and leaves the rest of the file readable.
+        let newer: Settings = serde_json::from_str(
+            r#"{"database":{"csvFormats":[{"id":"f1","quoting":"textOnly"}],"alternateRowColors":true}}"#,
+        )
+        .unwrap();
+        let newer = serde_json::to_value(&newer).unwrap();
+        assert_eq!(newer["database"]["csvFormats"][0]["quoting"], "whenNeeded");
+        assert_eq!(newer["database"]["csvFormats"][0]["valueSeparator"], ",");
+        assert_eq!(newer["database"]["alternateRowColors"], true);
     }
 
     #[test]

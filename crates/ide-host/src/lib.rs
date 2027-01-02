@@ -24,6 +24,7 @@ pub mod environment;
 mod formatter;
 #[cfg(target_os = "linux")]
 pub mod forward_socket;
+pub mod git_logins;
 pub mod github_auth;
 mod go_fix;
 mod java_runtime;

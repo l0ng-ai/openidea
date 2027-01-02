@@ -163,7 +163,7 @@ export function headRefName(baseRepo: GHRepositoryCoordinates, headRepo: GHRepos
 /** `head` of the REST pull request search: always `owner:branch`. */
 export const searchHead = (headRepo: GHRepositoryCoordinates, branch: string) => `${headRepo.owner}:${branch}`;
 
-/** `GitPushUtil.findPushTarget`: the tracked branch when it is on the head's remote. */
+/** Only reuse an upstream with the same name on the head's remote. */
 export function pushTarget(
   branches: readonly Branch[],
   local: string,
@@ -171,7 +171,7 @@ export function pushTarget(
   remotes: readonly string[],
 ): RemoteBranchRef | null {
   const upstream = upstreamOf(branches, local, remotes);
-  return upstream?.remote === headRemote ? upstream : null;
+  return upstream?.remote === headRemote && upstream.name === local ? upstream : null;
 }
 
 /** Whether the local branch differs from its push target (or the target does not exist yet). */

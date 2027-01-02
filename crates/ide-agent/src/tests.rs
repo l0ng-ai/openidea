@@ -21082,6 +21082,41 @@ exit $code
         }
     }
 
+    /// An agent stopped in a turn it began itself does not report the end: an update ends the
+    /// record, but not one that had read the files before the agent was done.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn what_an_agent_wrote_last_in_its_own_turn_is_not_lost_to_an_update_under_way() {
+        let (repo, mgr) = setup();
+        let _down = ShutDown(&mgr);
+        let id = start(&mgr).await;
+        finish(&mgr, &id).await;
+        let task = mgr.task(&id).unwrap();
+        task.set_autonomous(true, task.shared.shutdown_epoch());
+        task.on_update(
+            None,
+            &json!({"sessionUpdate":"tool_call", "toolCallId":"command",
+            "kind":"execute", "title":"Write", "status":"in_progress"}),
+        );
+        let updates = Arc::new(AtomicU32::new(0));
+        let (count, path, stopped) = (updates.clone(), repo.dir.join("b"), task.clone());
+        // Asked once by each update, when it has read the files.
+        mgr.set_review_documents(move |_| {
+            if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                std::fs::write(&path, "agent\n").unwrap();
+                let mut state = stopped.state.lock();
+                state.busy = false;
+                state.autonomous = AutonomousTurn::Idle;
+            }
+            BTreeSet::new()
+        });
+        mgr.shared.review_changed(&[], true);
+        until(|| updates.load(Ordering::SeqCst) == 1).await;
+        mgr.shared.review_changed(&[], true);
+        until(|| updates.load(Ordering::SeqCst) >= 2).await;
+        until(|| tokio::task::block_in_place(|| mgr.review_files().len()) == 1).await;
+        assert_eq!(mgr.review_files().len(), 1);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn no_report_is_lost_as_an_update_ends_or_panics() {
         let (repo, mgr) = setup();

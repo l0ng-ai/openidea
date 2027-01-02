@@ -19,12 +19,13 @@ import {
   documentSynced,
   isExternalChange,
   remoteChange,
+  restoresVcsText,
   transientChange,
   type DocumentAttachment,
   type DocumentAttachmentOptions,
   type TextEditorHandle,
 } from "@/editor/api";
-import { restoresVcsText, useDocMeta, type DocAttachmentTarget, type DocumentManager } from "./document";
+import { useDocMeta, type DocAttachmentTarget, type DocumentManager } from "./document";
 import { isRemote } from "../cm/lineMarks";
 import { TransientDoc } from "./transient";
 import { saveOnBlur } from "../saveOnBlur";

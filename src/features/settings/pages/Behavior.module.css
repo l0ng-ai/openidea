@@ -293,3 +293,27 @@
   width: 32px;
   height: 32px;
 }
+
+/* "[x] Play sound  [=====] [speaker]", like the terminal bell row. */
+.inlineRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 28px;
+  padding: 2px 6px;
+  margin: 0 -6px;
+  border-radius: var(--radius-row);
+}
+.soundControls {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: 1 1 132px;
+  max-width: 192px;
+  min-width: 0;
+}
+.soundControls > :first-child {
+  flex: 1;
+  min-width: 0;
+}

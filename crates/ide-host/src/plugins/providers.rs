@@ -1185,6 +1185,8 @@ impl PluginHost {
         .collect()
     }
 
+    /// The plugins' hovers at `at`. A picture is a file of the project, so one named
+    /// without the `project.read` grant is dropped and the text stays.
     pub fn provide_hover(&self, doc: &ProviderDocument, at: ide_core::Pos) -> Vec<PluginHover> {
         self.feature_documents(doc, Some(at))
             .into_iter()
@@ -1192,7 +1194,11 @@ impl PluginHost {
                 let d = Arc::new(doc.clone());
                 self.document_calls(ProviderKind::Hover, &doc, move |rt, timeout| rt.provide_hover(&d, at, timeout))
                     .into_iter()
-                    .filter_map(|(_, h)| h)
+                    .filter_map(|(p, h)| {
+                        let h = h?;
+                        let image = h.image.filter(|_| p.meta.lock().granted.contains(&Capability::ProjectRead));
+                        Some(PluginHover { image, ..h })
+                    })
                     .filter(move |h| h.range.is_none_or(|r| bounds.contains(r)))
             })
             .collect()
